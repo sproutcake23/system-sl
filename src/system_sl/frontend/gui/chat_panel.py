@@ -396,6 +396,18 @@ class LLMSettingsPage(QWidget):
         self.max_tokens_spin.setAccessibleDescription("Limit the length of model responses. 0 means use the model's default limit")
         form.addRow("Max tokens:", self.max_tokens_spin)
 
+        # Web search (opt-in: queries leave the machine)
+        self.web_search_check = QCheckBox("Enable live web search")
+        self.web_search_check.setToolTip(
+            "Let the mentor search the web for current facts. Off by default; "
+            "queries are sent to a public search service."
+        )
+        self.web_search_check.setAccessibleName("Enable live web search")
+        self.web_search_check.setAccessibleDescription(
+            "Allow the AI to look up current information on the web when needed"
+        )
+        form.addRow("Web search:", self.web_search_check)
+
         # Custom system prompt addendum
         self.system_prompt_addendum_edit = QTextEdit()
         self.system_prompt_addendum_edit.setPlaceholderText("Additional instructions to append to the system prompt (optional)")
@@ -524,6 +536,7 @@ class LLMSettingsPage(QWidget):
             _TEMPERATURE_DEFAULT if temperature is None else temperature
         )
         self.max_tokens_spin.setValue(self._config.max_tokens or 0)
+        self.web_search_check.setChecked(bool(self._config.web_search_enabled))
         self.system_prompt_addendum_edit.setPlainText(self._config.system_prompt_addendum or "")
 
         # Try to load cached models for current provider (detect from base_url if needed)
@@ -781,6 +794,7 @@ class LLMSettingsPage(QWidget):
             ),
             max_tokens=self.max_tokens_spin.value() or None,
             system_prompt_addendum=self.system_prompt_addendum_edit.toPlainText().strip(),
+            web_search_enabled=self.web_search_check.isChecked(),
         )
 
     def _test_connection(self) -> None:

@@ -1385,7 +1385,31 @@ def _run_vector_check():
         else f"Vector check passed ({description})"
     )
     _finish_check("--check-vector", not problems, details)
+def _run_web_search_check():
+    """Verify the frozen build carries ddgs and its native primp backend."""
+    problems = []
+    try:
+        from ddgs import DDGS
+        import primp
 
+        from system_sl.chatbot.web_search import run_web_search
+
+        if not callable(getattr(DDGS, "text", None)):
+            problems.append("ddgs has no text search")
+        if not hasattr(primp, "Client"):
+            problems.append("primp native backend is unavailable")
+        if not callable(run_web_search):
+            problems.append("web search tool helper is missing")
+    except Exception as e:
+        problems.append(f"{type(e).__name__}: {e}")
+
+    ok = not problems
+    details = (
+        "Web search check failed: " + "; ".join(problems)
+        if problems
+        else "Web search check passed"
+    )
+    _finish_check("--check-web-search", ok, details)
 
 def _run_gui_check():
     """Exercise what trimming the bundle could break, and exit with the result."""
@@ -1461,7 +1485,8 @@ def main():
         _run_theme_check()
     if "--check-vector" in sys.argv:
         _run_vector_check()
-
+    if "--check-web-search" in sys.argv:
+        _run_web_search_check()
     if "--bg" in sys.argv:
         from system_sl.frontend.gui.notifier import main as notifier_main
         return notifier_main()

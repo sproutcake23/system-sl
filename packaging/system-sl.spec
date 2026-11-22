@@ -104,7 +104,9 @@ else:
 # cannot add ~100 MB of dead weight to the bundle.
 EXCLUDED_PACKAGES = ["spacy", "spacy_legacy", "thinc", "en_core_web_md"]
 
-for package in ("certifi", "pillow_heif"):
+# ddgs and its native primp HTTP backend power web search. primp ships an
+# abi3 .so that PyInstaller's import scanner cannot discover on its own.
+for package in ("certifi", "pillow_heif", "ddgs", "primp"):
     package_datas, package_binaries, package_imports = collect_all(package)
     datas += package_datas
     binaries += package_binaries
