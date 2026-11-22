@@ -98,7 +98,9 @@ else:
     binaries.append((str(wallust), "."))
 
 datas += collect_data_files("spellchecker")
-for package in ("en_core_web_md", "certifi", "pillow_heif"):
+# ddgs and its native primp HTTP backend power web search. primp ships an
+# abi3 .so that PyInstaller's import scanner cannot discover on its own.
+for package in ("en_core_web_md", "certifi", "pillow_heif", "ddgs", "primp"):
     package_datas, package_binaries, package_imports = collect_all(package)
     datas += package_datas
     binaries += package_binaries

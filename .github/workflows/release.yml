@@ -176,6 +176,13 @@ jobs:
           HOME="$test_home" dist/system-sl --check-theme
           HOME="$test_home" dist/system-sl-*-x86_64.AppImage --appimage-extract-and-run --check-theme
 
+      - name: Check web search works in the frozen builds
+        run: |
+          test_home="$RUNNER_TEMP/search-home"
+          mkdir -p "$test_home"
+          HOME="$test_home" dist/system-sl --check-web-search
+          HOME="$test_home" dist/system-sl-*-x86_64.AppImage --appimage-extract-and-run --check-web-search
+
       - name: Upload Linux binary
         uses: actions/upload-artifact@v7
         with:
@@ -295,6 +302,17 @@ jobs:
           if (Test-Path $report) { Get-Content $report }
           if ($run.ExitCode -ne 0) {
             Write-Output "::error::Theme check failed with exit code $($run.ExitCode)."
+            exit 1
+          }
+
+      - name: Check web search works in the frozen build
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "web-search-report.txt"
+          $run = Start-Process dist/system-sl.exe -ArgumentList "--check-web-search", "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($run.ExitCode -ne 0) {
+            Write-Output "::error::Web search check failed with exit code $($run.ExitCode)."
             exit 1
           }
 
