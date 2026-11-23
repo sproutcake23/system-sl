@@ -332,8 +332,9 @@ def web_search(query: str) -> str:
     # again here so a cached agent from before the toggle cannot search.
     if not load_config().web_search_enabled:
         return (
-            "Web search is disabled. Tell the Player they can enable it in "
-            "Settings, and answer from your own knowledge."
+            "Web search is disabled. Tell the Player they can switch it on "
+            "with the globe button beside the message input, and answer from "
+            "your own knowledge."
         )
     return run_web_search(query)
 

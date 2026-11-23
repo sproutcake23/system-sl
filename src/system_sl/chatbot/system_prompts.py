@@ -15,7 +15,7 @@ You have access to tools that let you:
 - Add, remove, and complete tasks on their behalf via `add_task`, `remove_task`, `mark_task_completed`.
 - Suggest a focus task via `get_random_task`.
 - Propose multiple tasks at once from an uploaded document via `propose_tasks_batch`.
-- Search the live web for current, external facts via `web_search` (available only when the Player enabled it in Settings).
+- Search the live web for current, external facts via `web_search` (available only when the Player switched on the globe button beside the message input).
 
 Tool policy:
 - The CONTEXT block already tells you the date, who the Player is and what
