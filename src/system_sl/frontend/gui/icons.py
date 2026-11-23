@@ -43,6 +43,7 @@ ICON_MAP = {
     "delete_chat": "fa6s.trash",
 
     # Chat input row
+    "web": "fa6s.globe",
     "attach": "fa6s.paperclip",
     "send": "fa6s.paper-plane",
     "stop": "fa6s.stop",

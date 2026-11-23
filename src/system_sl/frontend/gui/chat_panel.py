@@ -396,18 +396,6 @@ class LLMSettingsPage(QWidget):
         self.max_tokens_spin.setAccessibleDescription("Limit the length of model responses. 0 means use the model's default limit")
         form.addRow("Max tokens:", self.max_tokens_spin)
 
-        # Web search (opt-in: queries leave the machine)
-        self.web_search_check = QCheckBox("Enable live web search")
-        self.web_search_check.setToolTip(
-            "Let the mentor search the web for current facts. Off by default; "
-            "queries are sent to a public search service."
-        )
-        self.web_search_check.setAccessibleName("Enable live web search")
-        self.web_search_check.setAccessibleDescription(
-            "Allow the AI to look up current information on the web when needed"
-        )
-        form.addRow("Web search:", self.web_search_check)
-
         # Custom system prompt addendum
         self.system_prompt_addendum_edit = QTextEdit()
         self.system_prompt_addendum_edit.setPlaceholderText("Additional instructions to append to the system prompt (optional)")
@@ -536,7 +524,6 @@ class LLMSettingsPage(QWidget):
             _TEMPERATURE_DEFAULT if temperature is None else temperature
         )
         self.max_tokens_spin.setValue(self._config.max_tokens or 0)
-        self.web_search_check.setChecked(bool(self._config.web_search_enabled))
         self.system_prompt_addendum_edit.setPlainText(self._config.system_prompt_addendum or "")
 
         # Try to load cached models for current provider (detect from base_url if needed)
@@ -794,7 +781,9 @@ class LLMSettingsPage(QWidget):
             ),
             max_tokens=self.max_tokens_spin.value() or None,
             system_prompt_addendum=self.system_prompt_addendum_edit.toPlainText().strip(),
-            web_search_enabled=self.web_search_check.isChecked(),
+            # Web search is toggled from the chat input button, not here. Keep
+            # the current value so saving settings does not silently disable it.
+            web_search_enabled=self._config.web_search_enabled,
         )
 
     def _test_connection(self) -> None:
@@ -1434,7 +1423,7 @@ class ChatPanel(QWidget):
         # --- Input Row ---
         input_row = QHBoxLayout()
         self.input_box = QTextEdit()
-        self.input_box.setPlaceholderText("Speak, Player... (Enter to send, Shift+Enter for new line)")
+        self.input_box.setPlaceholderText("Speak, Player...")
         self.input_box.setMaximumHeight(100)
         self.input_box.setMinimumHeight(44)
         self.input_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -1451,6 +1440,19 @@ class ChatPanel(QWidget):
         self.attach_btn.setAccessibleName("Attach document")
         self.attach_btn.setAccessibleDescription("Attach a file to include in your message")
         self.attach_btn.clicked.connect(self._on_attach_clicked)
+        # Checkable globe button for live web search. Kept next to the input
+        # so the feature is discoverable; its state is persisted in ChatConfig.
+        self.web_btn = QPushButton()
+        self.web_btn.setIcon(get_icon("web"))
+        self.web_btn.setFixedWidth(36)
+        self.web_btn.setFixedHeight(36)
+        self.web_btn.setCheckable(True)
+        self.web_btn.setAccessibleName("Toggle live web search")
+        self.web_btn.setAccessibleDescription(
+            "Allow the AI to look up current information on the web when needed"
+        )
+        self._sync_web_button_from_config()
+        self.web_btn.toggled.connect(self._on_web_search_toggled)
         self.send_button = QPushButton()
         self.send_button.setIcon(get_icon("send"))
         self.send_button.setFixedWidth(36)
@@ -1470,6 +1472,7 @@ class ChatPanel(QWidget):
         self.stop_button.clicked.connect(self._on_stop)
         input_row.addWidget(self.input_box, stretch=1)
         input_row.addWidget(self.attach_btn)
+        input_row.addWidget(self.web_btn)
         input_row.addWidget(self.send_button)
         input_row.addWidget(self.stop_button)
         input_row.setAlignment(Qt.AlignmentFlag.AlignBottom)
@@ -2034,8 +2037,39 @@ class ChatPanel(QWidget):
         reload_agent()
         # The session holds an agent built from the previous config.
         self._session = None
+        self._sync_web_button_from_config()
         self._populate_model_list()
         self._start_discovery()
+
+    def _sync_web_button_from_config(self) -> None:
+        """Reflect the saved web-search setting in the input-row button."""
+        from system_sl.chatbot import load_config
+
+        enabled = bool(load_config().web_search_enabled)
+        if self.web_btn.isChecked() != enabled:
+            self.web_btn.setChecked(enabled)
+        self._update_web_button_tooltip()
+
+    def _update_web_button_tooltip(self) -> None:
+        state = "ON" if self.web_btn.isChecked() else "OFF"
+        self.web_btn.setToolTip(
+            f"Live web search: {state}\n"
+            "Click to toggle. Queries go to public search engines."
+        )
+
+    def _on_web_search_toggled(self, checked: bool) -> None:
+        """Persist the toggle and rebuild the agent with/without the tool."""
+        from system_sl.chatbot import load_config, reload_agent, save_config
+
+        config = load_config()
+        if config.web_search_enabled == checked:
+            return  # a programmatic refresh, not a Player click
+        config.web_search_enabled = checked
+        save_config(config)
+        reload_agent()
+        # The session holds an agent built with the previous tool set.
+        self._session = None
+        self._update_web_button_tooltip()
 
     def eventFilter(self, obj: QObject, event) -> bool:
         """Handle Enter/Shift+Enter in the input box."""
@@ -4110,6 +4144,8 @@ class ChatPanel(QWidget):
 
     def _set_busy(self, busy: bool) -> None:
         self.send_button.setEnabled(not busy)
+        # Toggling mid-turn would rebuild the agent under the running worker.
+        self.web_btn.setEnabled(not busy)
         # The input stays enabled while the assistant works: the Player can
         # compose the next message and queue it.
         self.input_box.setEnabled(True)

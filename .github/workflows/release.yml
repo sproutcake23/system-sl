@@ -257,6 +257,7 @@ jobs:
           mkdir -p "$test_home"
           HOME="$test_home" dist/system-sl --check-web-search
           HOME="$test_home" dist/system-sl-*-x86_64.AppImage --appimage-extract-and-run --check-web-search
+
       - name: Upload Linux binary
         uses: actions/upload-artifact@v7
         with:
@@ -292,7 +293,6 @@ jobs:
         run: uv sync --extra build
 
       # The embedding model is not bundled (see build-linux comment).
-          }
 
       - name: Bundle wallust 3.5.2
         shell: pwsh
