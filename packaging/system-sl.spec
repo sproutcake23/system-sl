@@ -70,6 +70,8 @@ hiddenimports = ["pytesseract", "pdf2image", "pdf2image.pdf2image"]
 # importlib, which PyInstaller's import scanner cannot follow. Bundle every
 # system_sl module so those lookups don't fail only in the frozen app.
 hiddenimports += collect_submodules("system_sl")
+hiddenimports += collect_submodules("goal_engine")
+hiddenimports += collect_submodules("priority_engine")
 
 
 def wallust_binary():
@@ -96,8 +98,6 @@ elif IS_WINDOWS:
     datas.append((str(wallust), "."))
 else:
     binaries.append((str(wallust), "."))
-
-datas += collect_data_files("spellchecker")
 
 # Persona vectors use all-MiniLM-L6-v2 via sentence-transformers. spaCy is no
 # longer a dependency; exclude it so a build machine that happens to have it
@@ -177,7 +177,7 @@ if not IS_WINDOWS:
 
 a = Analysis(
     [str(ROOT / "src/system_sl/frontend/gui/entry.py")],
-    pathex=[str(ROOT / "src")],
+    pathex=[str(ROOT / "src"), str(ROOT)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

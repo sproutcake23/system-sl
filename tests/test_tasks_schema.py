@@ -1,11 +1,10 @@
-"""Optional importance fields on stored tasks: defaults, migration and edits."""
+"""Task schema, validation, safe legacy migration, and completion history tests."""
 
 import json
 
 import pytest
 
 import system_sl.core.tasks as tasks
-from system_sl.core.ranking_config import DEFAULT_IMPORTANCE
 
 
 def _isolate(tmp_path, monkeypatch):
@@ -24,154 +23,126 @@ def _stored_task(tmp_path):
 # ── add_tasks ────────────────────────────────────────────────────────────────
 
 
-def test_add_without_priority_fields_stores_defaults(tmp_path, monkeypatch):
+def test_add_without_new_fields_stores_safe_defaults(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
 
     tasks.add_tasks("study", "Read a paper")
 
     task = tasks.load_tasks()[0]
-    assert task["importance"] == DEFAULT_IMPORTANCE
-    assert task["importance_source"] == "default"
-    assert task["matched_goal"] is None
-    assert task["effort_minutes"] is None
+    assert task["description"] == ""
+    assert task["cognitive_weight"] == "medium"
+    assert task["vector"] is None
+    assert task["goal_id"] is None
+    assert task["goal_match_score"] is None
+    assert task["goal_source"] == "none"
 
 
-def test_add_with_priority_fields_stores_them(tmp_path, monkeypatch):
+def test_add_with_cognitive_weight_and_goal_fields_stores_them(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
 
     tasks.add_tasks(
         "study",
         "Read a paper",
-        importance=4,
-        importance_source="suggested",
-        matched_goal="publish papers",
-        effort_minutes=45,
+        cognitive_weight="heavy",
+        description="Deep dive",
+        goal_id="g1",
+        goal_match_score=0.62,
+        goal_source="auto",
+        vector=[1.0, 0.0],
     )
 
     task = tasks.load_tasks()[0]
-    assert task["importance"] == 4
-    assert task["importance_source"] == "suggested"
-    assert task["matched_goal"] == "publish papers"
-    assert task["effort_minutes"] == 45
+    assert task["cognitive_weight"] == "heavy"
+    assert task["description"] == "Deep dive"
+    assert task["goal_id"] == "g1"
+    assert task["goal_match_score"] == pytest.approx(0.62)
+    assert task["goal_source"] == "auto"
+    assert task["vector"] == [1.0, 0.0]
 
 
-def test_add_with_importance_but_no_source_uses_user(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("raw_weight", "expected"),
+    [
+        (1, "light"),
+        (2, "medium"),
+        (3, "heavy"),
+        ("LIGHT", "light"),
+        (" Medium ", "medium"),
+        ("heavy", "heavy"),
+    ],
+)
+def test_cognitive_weight_accepts_int_and_strings(
+    tmp_path, monkeypatch, raw_weight, expected
+):
     _isolate(tmp_path, monkeypatch)
 
-    tasks.add_tasks("study", "Read a paper", importance=2)
+    tasks.add_tasks("study", "Task A", cognitive_weight=raw_weight)
 
-    task = tasks.load_tasks()[0]
-    assert task["importance"] == 2
-    assert task["importance_source"] == "user"
+    assert tasks.load_tasks()[0]["cognitive_weight"] == expected
 
 
 # ── edit_task ────────────────────────────────────────────────────────────────
 
 
-def test_edit_each_priority_field(tmp_path, monkeypatch):
+def test_edit_updates_new_schema_fields_and_clears_goal(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
-    tasks.add_tasks("study", "Read a paper")
+    tasks.add_tasks(
+        "study",
+        "Read a paper",
+        cognitive_weight="light",
+        goal_id="g1",
+        goal_match_score=0.55,
+        goal_source="auto",
+    )
     task_id = tasks.load_tasks()[0]["id"]
 
     tasks.edit_task(
         None,
         "Read a paper",
         task_id=task_id,
-        importance=5,
-        importance_source="suggested",
-        matched_goal="publish papers",
-        effort_minutes=30,
+        cognitive_weight="heavy",
+        description="Updated notes",
+        goal_id="g2",
+        goal_source="manual",
     )
+    updated = tasks.load_tasks()[0]
+    assert updated["cognitive_weight"] == "heavy"
+    assert updated["description"] == "Updated notes"
+    assert updated["goal_id"] == "g2"
+    assert updated["goal_source"] == "manual"
 
-    task = tasks.load_tasks()[0]
-    assert task["importance"] == 5
-    assert task["importance_source"] == "suggested"
-    assert task["matched_goal"] == "publish papers"
-    assert task["effort_minutes"] == 30
+    tasks.edit_task(None, "Read a paper", task_id=task_id, clear_goal=True)
+    cleared = tasks.load_tasks()[0]
+    assert cleared["goal_id"] is None
+    assert cleared["goal_match_score"] is None
+    assert cleared["goal_source"] == "none"
 
 
-def test_edit_none_leaves_priority_fields_unchanged(tmp_path, monkeypatch):
+def test_edit_none_leaves_fields_unchanged(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
     tasks.add_tasks(
         "study",
         "Read a paper",
-        importance=5,
-        importance_source="suggested",
-        matched_goal="publish papers",
-        effort_minutes=30,
+        cognitive_weight="heavy",
+        goal_id="g1",
+        goal_match_score=0.58,
+        goal_source="confirmed",
     )
     task_id = tasks.load_tasks()[0]["id"]
 
     tasks.edit_task(None, "Read a paper (renamed)", task_id=task_id)
 
     task = tasks.load_tasks()[0]
-    assert task["importance"] == 5
-    assert task["importance_source"] == "suggested"
-    assert task["matched_goal"] == "publish papers"
-    assert task["effort_minutes"] == 30
+    assert task["cognitive_weight"] == "heavy"
+    assert task["goal_id"] == "g1"
+    assert task["goal_match_score"] == pytest.approx(0.58)
+    assert task["goal_source"] == "confirmed"
 
 
-def test_edit_importance_alone_leaves_source_and_goal_unchanged(
-    tmp_path, monkeypatch
-):
-    _isolate(tmp_path, monkeypatch)
-    tasks.add_tasks(
-        "study",
-        "Read a paper",
-        importance=3,
-        importance_source="suggested",
-        matched_goal="publish papers",
-    )
-    task_id = tasks.load_tasks()[0]["id"]
-
-    tasks.edit_task(None, "Read a paper", task_id=task_id, importance=4)
-
-    task = tasks.load_tasks()[0]
-    assert task["importance"] == 4
-    assert task["importance_source"] == "suggested"
-    assert task["matched_goal"] == "publish papers"
+# ── migration & completion ───────────────────────────────────────────────────
 
 
-def test_matched_goal_clears_when_source_moves_away_from_suggested(
-    tmp_path, monkeypatch
-):
-    _isolate(tmp_path, monkeypatch)
-    tasks.add_tasks(
-        "study",
-        "Read a paper",
-        importance=3,
-        importance_source="suggested",
-        matched_goal="publish papers",
-    )
-    task_id = tasks.load_tasks()[0]["id"]
-
-    tasks.edit_task(None, "Read a paper", task_id=task_id, importance_source="default")
-
-    task = tasks.load_tasks()[0]
-    assert task["importance_source"] == "default"
-    assert task["matched_goal"] is None
-
-
-def test_clear_effort_wins_over_supplied_value(tmp_path, monkeypatch):
-    _isolate(tmp_path, monkeypatch)
-    tasks.add_tasks("study", "Read a paper", effort_minutes=30)
-    task_id = tasks.load_tasks()[0]["id"]
-
-    tasks.edit_task(
-        None,
-        "Read a paper",
-        task_id=task_id,
-        effort_minutes=60,
-        clear_effort=True,
-    )
-
-    assert tasks.load_tasks()[0]["effort_minutes"] is None
-
-
-# ── migration ────────────────────────────────────────────────────────────────
-
-
-def test_list_format_migration_adds_defaults_and_preserves_source_id(
+def test_legacy_task_migration_adds_defaults_and_preserves_source_id(
     tmp_path, monkeypatch
 ):
     _isolate(tmp_path, monkeypatch)
@@ -182,22 +153,24 @@ def test_list_format_migration_adds_defaults_and_preserves_source_id(
         "deadline": None,
         "category": "study",
         "source_id": "google-42",
+        "importance": 4,
+        "importance_source": "user",
     }
     tasks.save_tasks([old_task])
 
     loaded = tasks.load_tasks()
 
-    assert loaded[0] == {
-        **old_task,
-        "importance": DEFAULT_IMPORTANCE,
-        "importance_source": "default",
-        "matched_goal": None,
-        "effort_minutes": None,
-    }
-    assert _stored_task(tmp_path)["source_id"] == "google-42"
+    assert loaded[0]["source_id"] == "google-42"
+    assert loaded[0]["cognitive_weight"] == "medium"
+    assert loaded[0]["description"] == ""
+    assert loaded[0]["vector"] is None
+    assert loaded[0]["goal_id"] is None
+    assert loaded[0]["goal_match_score"] is None
+    assert loaded[0]["goal_source"] == "none"
+    assert _stored_task(tmp_path)["cognitive_weight"] == "medium"
 
 
-def test_legacy_dict_format_is_flat_list_with_defaults(tmp_path, monkeypatch):
+def test_legacy_dict_format_migrates_to_flat_list_with_defaults(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
     (tmp_path / "tasks.json").write_text(
         json.dumps(
@@ -213,14 +186,8 @@ def test_legacy_dict_format_is_flat_list_with_defaults(tmp_path, monkeypatch):
 
     assert isinstance(loaded, list)
     assert loaded[0]["title"] == "Old dict task"
-    assert loaded[0]["importance"] == DEFAULT_IMPORTANCE
-    assert loaded[0]["importance_source"] == "default"
-    assert loaded[0]["matched_goal"] is None
-    assert loaded[0]["effort_minutes"] is None
-
-    stored = json.loads((tmp_path / "tasks.json").read_text())
-    assert isinstance(stored, list)
-    assert stored[0]["importance_source"] == "default"
+    assert loaded[0]["cognitive_weight"] == "medium"
+    assert loaded[0]["goal_source"] == "none"
 
 
 def test_migration_is_idempotent_and_does_not_rewrite_unchanged_file(
@@ -233,7 +200,6 @@ def test_migration_is_idempotent_and_does_not_rewrite_unchanged_file(
     first = tasks.load_tasks()
     first_on_disk = (tmp_path / "tasks.json").read_text()
 
-    # A second read has nothing to migrate, so save_tasks must not run.
     def fail_save(_tasks):
         raise AssertionError("load_tasks rewrote an already-migrated file")
 
@@ -243,100 +209,59 @@ def test_migration_is_idempotent_and_does_not_rewrite_unchanged_file(
     assert (tmp_path / "tasks.json").read_text() == first_on_disk
 
 
-def test_fully_migrated_file_is_read_without_writing(tmp_path, monkeypatch):
+def test_mark_task_completed_preserves_goal_id_and_metadata(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
-    tasks.save_tasks(
-        [
-            {
-                "id": "fixed-id",
-                "title": "Old task",
-                "category": "study",
-                "importance": 3,
-                "importance_source": "default",
-                "matched_goal": None,
-                "effort_minutes": None,
-            }
-        ]
+    tasks.add_tasks(
+        "study",
+        "Build Docker container",
+        cognitive_weight="heavy",
+        goal_id="goal-docker",
+        goal_match_score=0.71,
+        goal_source="auto",
     )
+    task_id = tasks.load_tasks()[0]["id"]
 
-    def fail_save(_tasks):
-        raise AssertionError("load_tasks rewrote a fully migrated file")
+    tasks.mark_task_completed(task_id=task_id)
 
-    monkeypatch.setattr(tasks, "save_tasks", fail_save)
-
-    assert tasks.load_tasks()[0]["title"] == "Old task"
-
-
-def test_schema_only_migration_does_not_write_completed_tasks(tmp_path, monkeypatch):
-    _isolate(tmp_path, monkeypatch)
-    tasks.save_tasks(
-        [{"id": "fixed-id", "title": "Old task", "category": "study"}]
-    )
-
-    tasks.load_tasks()
-
-    assert not (tmp_path / "completed_tasks.json").exists()
+    completed = tasks.load_completed_tasks()
+    assert len(completed) == 1
+    assert completed[0]["id"] == task_id
+    assert completed[0]["goal_id"] == "goal-docker"
+    assert completed[0]["goal_source"] == "auto"
+    assert completed[0]["goal_match_score"] == pytest.approx(0.71)
+    assert completed[0]["cognitive_weight"] == "heavy"
 
 
 # ── validation ───────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("importance", [0, -3, 1, 5, 6, 99])
-def test_importance_integers_are_clamped(tmp_path, monkeypatch, importance):
-    _isolate(tmp_path, monkeypatch)
-
-    tasks.add_tasks("study", "Read a paper", importance=importance)
-
-    assert tasks.load_tasks()[0]["importance"] == max(1, min(5, importance))
-
-
-@pytest.mark.parametrize("importance", ["3", 3.0, 2.5, True, False])
-def test_non_integer_importance_is_rejected(tmp_path, monkeypatch, importance):
+@pytest.mark.parametrize("weight", [0, 4, "extreme", True, False, None])
+def test_invalid_cognitive_weight_is_rejected(tmp_path, monkeypatch, weight):
     _isolate(tmp_path, monkeypatch)
 
     with pytest.raises(ValueError):
-        tasks.add_tasks("study", "Read a paper", importance=importance)
+        tasks.add_tasks("study", "Read a paper", cognitive_weight=weight)
 
 
-@pytest.mark.parametrize("effort", [0, -1, "30", 1.5, True, False])
-def test_invalid_effort_is_rejected(tmp_path, monkeypatch, effort):
+def test_invalid_goal_source_is_rejected(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
 
     with pytest.raises(ValueError):
-        tasks.add_tasks("study", "Read a paper", effort_minutes=effort)
+        tasks.add_tasks("study", "Read a paper", goal_source="guess")
 
 
-def test_invalid_importance_source_is_rejected(tmp_path, monkeypatch):
+def test_edit_rejects_invalid_values_without_changing_task(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
-
-    with pytest.raises(ValueError):
-        tasks.add_tasks(
-            "study", "Read a paper", importance=3, importance_source="guess"
-        )
-
-
-def test_invalid_matched_goal_is_rejected(tmp_path, monkeypatch):
-    _isolate(tmp_path, monkeypatch)
-
-    with pytest.raises(ValueError):
-        tasks.add_tasks("study", "Read a paper", importance=3, matched_goal=5)
-
-
-def test_edit_rejects_invalid_values_without_changing_the_task(tmp_path, monkeypatch):
-    _isolate(tmp_path, monkeypatch)
-    tasks.add_tasks("study", "Read a paper")
+    tasks.add_tasks("study", "Read a paper", cognitive_weight="light")
     task_id = tasks.load_tasks()[0]["id"]
 
     with pytest.raises(ValueError):
-        tasks.edit_task(None, "Read a paper", task_id=task_id, importance="4")
-    with pytest.raises(ValueError):
-        tasks.edit_task(None, "Read a paper", task_id=task_id, effort_minutes=0)
-    with pytest.raises(ValueError):
         tasks.edit_task(
-            None, "Read a paper", task_id=task_id, importance_source="guess"
+            None, "Read a paper", task_id=task_id, cognitive_weight="invalid"
         )
+    with pytest.raises(ValueError):
+        tasks.edit_task(None, "Read a paper", task_id=task_id, goal_source="guess")
 
     task = tasks.load_tasks()[0]
-    assert task["importance"] == DEFAULT_IMPORTANCE
-    assert task["importance_source"] == "default"
-    assert task["effort_minutes"] is None
+    assert task["cognitive_weight"] == "light"
+    assert task["goal_source"] == "none"

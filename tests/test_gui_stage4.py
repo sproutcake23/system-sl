@@ -1,0 +1,266 @@
+"""Stage 4 tests for PySide6 GUI integration with goal_engine and priority_engine."""
+
+from __future__ import annotations
+
+import os
+from datetime import date, datetime, timedelta
+
+import numpy as np
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+import system_sl.core.goals as goals_mod  # noqa: E402
+import system_sl.core.priority_engine_new as engine  # noqa: E402
+import system_sl.core.tasks as tasks  # noqa: E402
+import system_sl.core.vector_converter as vc  # noqa: E402
+import system_sl.utils as utils  # noqa: E402
+from system_sl.utils import worker_threads  # noqa: E402
+
+
+class FakeSentenceTransformer:
+    def __init__(self, vectors: dict[str, list[float]]):
+        self.vectors = vectors
+
+    def encode(self, text: str, normalize_embeddings: bool = True):
+        assert normalize_embeddings is True
+        return np.asarray(
+            self.vectors.get(text, [0.0, 0.0, 1.0]), dtype=np.float32
+        )
+
+
+def _pump(cond, timeout_s: float = 3.0) -> bool:
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        if cond():
+            return True
+        time.sleep(0.01)
+    return cond()
+
+
+@pytest.fixture
+def gui_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(tasks, "TASKS_FILE_PATH", str(tmp_path / "tasks.json"))
+    monkeypatch.setattr(tasks, "TASK_ORDER_FILE_PATH", str(tmp_path / "task_order.json"))
+    monkeypatch.setattr(
+        tasks, "COMPLETED_TASKS_FILE_PATH", str(tmp_path / "completed_tasks.json")
+    )
+    monkeypatch.setattr(tasks, "TASKS_LOCK_PATH", str(tmp_path / "tasks.lock"))
+    monkeypatch.setattr(goals_mod, "GOALS_FILE_PATH", str(tmp_path / "goals.json"))
+    monkeypatch.setattr(
+        goals_mod, "GOAL_SETTINGS_FILE_PATH", str(tmp_path / "goal_settings.json")
+    )
+    monkeypatch.setattr(
+        goals_mod,
+        "PRIORITY_SETTINGS_FILE_PATH",
+        str(tmp_path / "priority_settings.json"),
+    )
+    monkeypatch.setattr(
+        goals_mod, "PRIORITY_STATE_FILE_PATH", str(tmp_path / "priority_state.json")
+    )
+    monkeypatch.setattr(goals_mod, "GOALS_LOCK_PATH", str(tmp_path / "tasks.lock"))
+    monkeypatch.setattr(
+        engine, "PRIORITIZE_FILE_PATH", str(tmp_path / "prioritize.json")
+    )
+    monkeypatch.setattr(
+        utils, "get_tasks_file_path", lambda name: str(tmp_path / name)
+    )
+    QApplication.instance() or QApplication([])
+    yield tmp_path
+    assert worker_threads.wait_for_workers(5000)
+    _pump(lambda: not worker_threads._live, 2.0)
+
+
+def test_stage2_shims_are_removed():
+    import importlib
+
+    for mod_name in (
+        "system_sl.core.ranking_config",
+        "system_sl.core.importance",
+    ):
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(mod_name)
+
+    assert not hasattr(tasks, "load_display_order")
+    assert not hasattr(tasks, "save_manual_order")
+    assert not hasattr(tasks, "load_manual_order")
+
+
+def test_tasks_window_add_suggest_banner_and_strict_ranking(gui_env):
+    from system_sl.frontend.gui.popup_windows import TasksWindow
+
+    vectors = {
+        "Learn Docker": [1.0, 0.0, 0.0],
+        "Build Dockerfile": [0.55, float(np.sqrt(1 - 0.55**2)), 0.0],
+        "Docker network notes": [0.49, float(np.sqrt(1 - 0.49**2)), 0.0],
+        "Pay electric bill": [0.1, float(np.sqrt(1 - 0.1**2)), 0.0],
+    }
+    embedder = vc.make_embedder(FakeSentenceTransformer(vectors))
+    goal = goals_mod.add_goal(
+        "Learn Docker", 5, embedder=embedder, today=date.today() - timedelta(days=10)
+    )
+
+    window = TasksWindow(embedder=embedder)
+    window.show()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    # 1. AUTO match
+    window.title_input.setText("Build Dockerfile")
+    idx_heavy = window.weight_combo.findData("heavy")
+    window.weight_combo.setCurrentIndex(idx_heavy)
+    window._on_add()
+    assert not window.goal_suggest_bar.isVisible()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    # 2. SUGGEST match -> non-blocking 1-click confirmation banner
+    window.title_input.setText("Docker network notes")
+    idx_light = window.weight_combo.findData("light")
+    window.weight_combo.setCurrentIndex(idx_light)
+    window._on_add()
+    assert window.goal_suggest_bar.isVisible()
+    assert "Learn Docker" in window.goal_suggest_label.text()
+
+    # Clicking [Link] confirms the match via confirm_task_goal()
+    window._on_confirm_suggested_goal()
+    assert not window.goal_suggest_bar.isVisible()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    stored = {t["title"]: t for t in tasks.load_tasks()}
+    assert stored["Build Dockerfile"]["goal_id"] == goal.id
+    assert stored["Build Dockerfile"]["goal_source"] == "auto"
+    assert stored["Docker network notes"]["goal_id"] == goal.id
+    assert stored["Docker network notes"]["goal_source"] == "confirmed"
+
+    # 3. Add imminent task (due in 2h, low alignment -> Q3 but IMMINENT -> #1)
+    tasks.add_tasks(
+        "general",
+        "Pay electric bill",
+        deadline=(datetime.now() + timedelta(hours=2)).isoformat(),
+        cognitive_weight="light",
+    )
+    window._refresh_list()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    # Toggle Low-Energy ON
+    window._on_toggle_low_energy()
+    assert goals_mod.is_low_energy_active() is True
+    assert "Low-Energy: ON" in window.low_energy_button.text()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    # Strict rank_tasks() order: imminent task #1 first, then light fits_now task above heavy off-fit task
+    titles_in_order = [t["title"] for t in window._order]
+    assert titles_in_order[0] == "Pay electric bill"
+    assert titles_in_order.index("Docker network notes") < titles_in_order.index(
+        "Build Dockerfile"
+    )
+
+    row_texts = [
+        window.tasks_list_widget.item(i).text()
+        for i in range(window.tasks_list_widget.count())
+    ]
+    assert "[IMMINENT]" in row_texts[0]
+    assert any("[STALLED BOOST]" in txt for txt in row_texts)
+    assert any("[HEAVY FIT]" in txt for txt in row_texts)
+    assert window.context_badge.text() in ("GROWTH", "PRESSURE", "RECOVERY")
+
+    window.shutdown(timeout_ms=2000)
+    window.close()
+    window.deleteLater()
+
+
+def test_tasks_window_manual_goal_link_and_unlink(gui_env):
+    from system_sl.frontend.gui.popup_windows import TasksWindow, _REASON_ROLE
+
+    embedder = vc.make_embedder(
+        FakeSentenceTransformer({"Learn Docker": [1.0, 0.0, 0.0]})
+    )
+    goal = goals_mod.add_goal("Learn Docker", 4, embedder=embedder)
+    tasks.add_tasks("study", "Write notes", cognitive_weight="light")
+    task_id = tasks.load_tasks()[0]["id"]
+
+    tasks.set_task_goal(task_id, goal.id)
+    assert tasks.load_tasks()[0]["goal_id"] == goal.id
+    assert tasks.load_tasks()[0]["goal_source"] == "manual"
+
+    window = TasksWindow(embedder=embedder)
+    window.show()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+    assert "goal: Learn Docker" in window.tasks_list_widget.item(0).data(_REASON_ROLE)
+
+    tasks.set_task_goal(task_id, None)
+    assert tasks.load_tasks()[0]["goal_id"] is None
+    assert tasks.load_tasks()[0]["goal_source"] == "manual"
+    window.shutdown(timeout_ms=2000)
+    window.close()
+    window.deleteLater()
+
+
+def test_goals_manager_window_crud_and_live_states(gui_env):
+    from system_sl.frontend.gui.popup_windows import GoalsManagerWindow
+
+    embedder = vc.make_embedder(
+        FakeSentenceTransformer({"Learn Rust": [1.0, 0.0, 0.0]})
+    )
+    window = GoalsManagerWindow(embedder=embedder)
+
+    window.goal_input.setText("Learn Rust")
+    idx_5 = window.impact_combo.findData(5)
+    window.impact_combo.setCurrentIndex(idx_5)
+    window._on_add_goal()
+
+    goals = goals_mod.load_goals()
+    assert len(goals) == 1
+    assert goals[0].text == "Learn Rust"
+    assert goals[0].impact == 5
+    assert window.goals_table.rowCount() == 1
+    assert window.goals_table.item(0, 2).text() == "ON TRACK"
+
+    # Simulate 10 days later with a pending task -> STALLED
+    tasks.add_tasks("study", "Read Rust book", goal_id=goals[0].id, goal_source="manual")
+    window.refresh_goals(today=date.today() + timedelta(days=10))
+    assert window.goals_table.item(0, 2).text() == "STALLED"
+    assert window.goals_table.item(0, 3).text() == "1"
+
+    # Delete goal unlinks task
+    window.delete_goal_by_id(goals[0].id)
+    assert goals_mod.load_goals() == []
+    assert tasks.load_tasks()[0]["goal_id"] is None
+    window.deleteLater()
+
+
+def test_main_window_startup_reminders_and_snooze(gui_env):
+    from system_sl.frontend.gui.main import MainWindow
+
+    embedder = vc.make_embedder(
+        FakeSentenceTransformer({"Ship MVP": [1.0, 0.0, 0.0]})
+    )
+    old_day = date(2026, 5, 1)
+    goal = goals_mod.add_goal("Ship MVP", 5, embedder=embedder, today=old_day)
+
+    main_win = MainWindow()
+    day_8 = date(2026, 5, 9)
+    dialog = main_win.check_startup_reminders(today=day_8)
+    assert dialog is not None
+
+    updated = goals_mod.load_goals()[0]
+    assert updated.last_reminded_at == day_8
+
+    # Snooze for 7 days from reminder dialog
+    dialog.snooze_goal_for(goal.id, 7)
+    snoozed = goals_mod.load_goals()[0]
+    assert snoozed.snooze_until == day_8 + timedelta(days=7)
+
+    # Rate-limited & snoozed: second check on next day yields None
+    assert main_win.check_startup_reminders(today=day_8 + timedelta(days=1)) is None
+
+    dialog.close()
+    main_win._shutdown_for_quit()
+    main_win.deleteLater()

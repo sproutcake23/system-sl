@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="420" viewBox="0 0 760 420" role="img" aria-label="Live importance normalization">
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="380.0" y="30" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="19" font-weight="bold" fill="#334155" text-anchor="middle">Live importance normalization</text>
+<line x1="141.4" y1="64.0" x2="141.4" y2="358.0" stroke="#E2E8F0" stroke-width="1"/>
+<line x1="272.2" y1="64.0" x2="272.2" y2="358.0" stroke="#E2E8F0" stroke-width="1"/>
+<line x1="403.0" y1="64.0" x2="403.0" y2="358.0" stroke="#E2E8F0" stroke-width="1"/>
+<line x1="533.8" y1="64.0" x2="533.8" y2="358.0" stroke="#E2E8F0" stroke-width="1"/>
+<line x1="664.6" y1="64.0" x2="664.6" y2="358.0" stroke="#E2E8F0" stroke-width="1"/>
+<line x1="76.0" y1="358.0" x2="730.0" y2="358.0" stroke="#E2E8F0" stroke-width="1"/>
+<line x1="76.0" y1="288.0" x2="730.0" y2="288.0" stroke="#E2E8F0" stroke-width="1"/>
+<line x1="76.0" y1="218.0" x2="730.0" y2="218.0" stroke="#E2E8F0" stroke-width="1"/>
+<line x1="76.0" y1="148.0" x2="730.0" y2="148.0" stroke="#E2E8F0" stroke-width="1"/>
+<line x1="76.0" y1="78.0" x2="730.0" y2="78.0" stroke="#E2E8F0" stroke-width="1"/>
+<rect x="113.4" y="358.0" width="56.0" height="0.0" fill="#2563EB" fill-opacity="0.82" stroke="none" rx="5"/>
+<text x="141.4" y="348.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle" font-weight="bold">0.00</text>
+<text x="141.4" y="378.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">1</text>
+<rect x="244.2" y="288.0" width="56.0" height="70.0" fill="#2563EB" fill-opacity="0.82" stroke="none" rx="5"/>
+<text x="272.2" y="278.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle" font-weight="bold">0.25</text>
+<text x="272.2" y="378.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">2</text>
+<rect x="375.0" y="218.0" width="56.0" height="140.0" fill="#2563EB" fill-opacity="0.82" stroke="none" rx="5"/>
+<text x="403.0" y="208.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle" font-weight="bold">0.50</text>
+<text x="403.0" y="378.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">3</text>
+<rect x="505.8" y="148.0" width="56.0" height="210.0" fill="#2563EB" fill-opacity="0.82" stroke="none" rx="5"/>
+<text x="533.8" y="138.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle" font-weight="bold">0.75</text>
+<text x="533.8" y="378.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">4</text>
+<rect x="636.6" y="78.0" width="56.0" height="280.0" fill="#2563EB" fill-opacity="0.82" stroke="none" rx="5"/>
+<text x="664.6" y="68.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle" font-weight="bold">1.00</text>
+<text x="664.6" y="378.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">5</text>
+<line x1="76.0" y1="218.0" x2="730.0" y2="218.0" stroke="#64748B" stroke-width="1.2" stroke-dasharray="4 5"/>
+<text x="726.0" y="210.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">default importance 3 → 0.50</text>
+<line x1="76.0" y1="358.0" x2="730.0" y2="358.0" stroke="#334155" stroke-width="1.6"/>
+<line x1="76.0" y1="64.0" x2="76.0" y2="358.0" stroke="#334155" stroke-width="1.6"/>
+<line x1="71.0" y1="358.0" x2="76.0" y2="358.0" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="362.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">0</text>
+<line x1="71.0" y1="288.0" x2="76.0" y2="288.0" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="292.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">0.25</text>
+<line x1="71.0" y1="218.0" x2="76.0" y2="218.0" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="222.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">0.5</text>
+<line x1="71.0" y1="148.0" x2="76.0" y2="148.0" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="152.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">0.75</text>
+<line x1="71.0" y1="78.0" x2="76.0" y2="78.0" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="82.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">1</text>
+<text x="403.0" y="404" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle">Stored importance (1..5)</text>
+<text x="18" y="211.0" transform="rotate(-90 18 211.0)" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle">Normalized importance I (0..1)</text>
+</svg>

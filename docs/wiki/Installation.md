@@ -46,7 +46,7 @@ uv sync
 uv run system-sl
 ```
 
-`uv sync` installs all dependencies automatically, including the spaCy model `en_core_web_md` pinned in `pyproject.toml`.
+`uv sync` installs all dependencies automatically, including `sentence-transformers` and CPU-only `torch`. The `all-MiniLM-L6-v2` model is downloaded on first use, or bundled with release builds.
 
 To read scanned PDFs attached in chat, also install `tesseract` and `poppler` with your system's package manager. Release builds already include them.
 

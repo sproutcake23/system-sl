@@ -24,7 +24,7 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 - **Persona Builder** — An optional 10-step onboarding process that builds your Player Profile from your real-world ambitions. Edit it any time from Settings.
 - **Task Management** — Add, edit, complete, and drag to reorder quests with deadlines. Your drag order is saved and used as the display order.
 - **Priority Engine** — Context-aware scoring (PRESSURE / GROWTH / RECOVERY) of what to work on next.
-- **NLP Vectorizer** — spaCy-powered persona vectors built from your responses and task history, with temporal decay.
+- **NLP Vectorizer** — `all-MiniLM-L6-v2` persona vectors built from your responses and task history, with temporal decay.
 - **AI Chatbot** — Talk to the System, an AI mentor with task-aware tools, streaming replies, and live markdown. It asks before adding a quest you didn't explicitly request.
 - **Your Choice of Model** — Google Gemini, Ollama, LM Studio, OpenRouter, Groq, Together AI, or any OpenAI-compatible endpoint. Switch models from the chat panel.
 - **Document Attachments** — Attach or drag in a PDF, DOCX, HTML, or text file and review the tasks found in it before they're added. Scanned PDFs are read with OCR.

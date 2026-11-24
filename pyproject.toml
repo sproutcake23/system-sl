@@ -56,7 +56,8 @@ dependencies = [
   "openai>=2.38.0",
   "protobuf>=7.35.0",
   "click>=8.4.1",
-  "pyspellchecker",
+  "rich>=13.0",
+  "questionary>=2.0",
   "Pillow==12.3.0",
   "imagecodecs>=2025.3.30,<2026",
   "requests>=2.31.0",
@@ -107,10 +108,12 @@ select = ["E9", "F"]
 
 [project.scripts]
 system-sl = "system_sl.frontend.gui.entry:main"
+system-sl-cli = "system_sl.frontend.cli:main"
 build-sl = "system_sl.utils.build:main"
 
 [tool.setuptools]
 include-package-data = true
+package-dir = {"" = "src", "goal_engine" = "goal_engine", "priority_engine" = "priority_engine"}
 
 # The version lives in one place only: system_sl.__version__. A frozen
 # PyInstaller build has no package metadata to read, and the auto-updater
@@ -119,8 +122,8 @@ include-package-data = true
 version = {attr = "system_sl.__version__"}
 
 [tool.setuptools.packages.find]
-where = ["src"]
-include = ["system_sl*"]
+where = ["src", "."]
+include = ["system_sl*", "goal_engine", "priority_engine"]
 
 [tool.setuptools.package-data]
 "*" = ["*.html", "*.css", "*.mp3", "*.wav", "*.svg", "*.png", "*.gif"]

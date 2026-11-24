@@ -1,17 +1,24 @@
 import logging
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
+from goal_engine import (
+    GoalState,
+    GoalStatus,
+    MatchOutcome,
+    evaluate_goal,
+    is_snoozed,
+)
 from PySide6.QtCore import (
     QDate,
     QObject,
+    QRegularExpression,
     QSize,
     Qt,
     QThread,
     Signal,
-    Slot,
-    QTimer,
-    QRegularExpression,
 )
-from pathlib import Path
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -22,49 +29,60 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QStackedWidget,
-    QStyledItemDelegate,
     QStyle,
+    QStyledItemDelegate,
     QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
-    QHeaderView,
-    QMessageBox,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette
-from system_sl.frontend.gui.icons import get_icon
-from system_sl.core.importance import suggest_importance
+
+from system_sl.core.goals import (
+    add_goal,
+    get_low_energy_since,
+    is_low_energy_active,
+    load_goal_settings,
+    load_goals,
+    load_priority_settings,
+    remove_goal,
+    set_low_energy,
+    snooze_goal,
+    update_goal,
+)
 from system_sl.core.onboarding import ONBOARDING_QUESTIONS, PersonaStorageHandler
-from system_sl.core.ranking_config import DEFAULT_IMPORTANCE, QUADRANTS
+from system_sl.core.priority_engine_new import QUADRANTS, run_prioritization
 from system_sl.core.tasks import (
-    add_tasks,
+    confirm_task_goal,
+    create_task_with_goal_match,
     edit_task,
-    load_display_order,
+    load_all_goal_tasks,
     load_tasks,
     mark_task_completed,
     remove_tasks,
-    save_manual_order,
+    set_task_goal,
 )
-from system_sl.core.priority_engine_new import run_prioritization  # we are importing run_prioritization from api section(priority_engine_new)
-from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.frontend.gui.data_issue_reporter import (
     drain_data_issues,
     latest_data_issue_summary,
 )
+from system_sl.frontend.gui.icons import get_icon
+from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.utils.data_health import DataIssue, record_issue
+from system_sl.utils.i18n import tr
 from system_sl.utils.paths import get_tasks_file_path
 from system_sl.utils.worker_threads import new_worker_thread
-from system_sl.utils.i18n import tr
-
 
 # GUI-added tasks no longer carry a user-chosen category — the model assigns one
 # later. Until then they land in this default bucket.
@@ -79,14 +97,31 @@ _ROW_KIND_ROLE = Qt.UserRole + 1
 _QUADRANT_ROLE = Qt.UserRole + 2
 _REASON_ROLE = Qt.UserRole + 3
 
-_EFFORT_OPTIONS = (
-    ("unknown", None),
-    ("15 minutes", 15),
-    ("30 minutes", 30),
-    ("60 minutes", 60),
-    ("120 minutes", 120),
-    ("240 minutes", 240),
+_WEIGHT_OPTIONS = (
+    ("Light", "light"),
+    ("Medium", "medium"),
+    ("Heavy", "heavy"),
 )
+
+_IMPACT_OPTIONS = (
+    ("5 — Core / highest impact", 5),
+    ("4 — High impact", 4),
+    ("3 — Medium impact", 3),
+    ("2 — Supporting", 2),
+    ("1 — Low impact", 1),
+)
+
+_CONTEXT_COLORS = {
+    "growth": "#22c55e",
+    "pressure": "#ef4444",
+    "recovery": "#c084fc",
+}
+
+_GOAL_STATE_DISPLAY = {
+    GoalState.ON_TRACK: ("ON TRACK", "#22c55e"),
+    GoalState.STALLED: ("STALLED", "#f59e0b"),
+    GoalState.EMPTY: ("EMPTY", "#ef4444"),
+}
 
 
 def _select_combo_value(combo: QComboBox, value) -> None:
@@ -94,31 +129,29 @@ def _select_combo_value(combo: QComboBox, value) -> None:
     combo.setCurrentIndex(index if index >= 0 else 0)
 
 
-def _make_importance_combo(value) -> QComboBox:
+def _make_weight_combo(value: str = "medium") -> QComboBox:
     combo = QComboBox()
-    for level in range(1, 6):
-        combo.addItem(str(level), level)
-    if not isinstance(value, int) or isinstance(value, bool):
-        value = DEFAULT_IMPORTANCE
-    _select_combo_value(combo, max(1, min(5, value)))
+    for label, weight in _WEIGHT_OPTIONS:
+        combo.addItem(label, weight)
+    normalized = str(value or "medium").lower()
+    if normalized not in ("light", "medium", "heavy"):
+        normalized = "medium"
+    _select_combo_value(combo, normalized)
     return combo
 
 
-def _make_effort_combo(value) -> QComboBox:
+def _make_impact_combo(value: int = 3) -> QComboBox:
     combo = QComboBox()
-    known = set()
-    for label, minutes in _EFFORT_OPTIONS:
-        combo.addItem(label, minutes)
-        known.add(minutes)
-    # Preserve a stored value the six standard choices cannot represent.
-    if value is not None and value not in known:
-        combo.addItem(f"{value} minutes", value)
+    for label, level in _IMPACT_OPTIONS:
+        combo.addItem(label, level)
+    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 5:
+        value = 3
     _select_combo_value(combo, value)
     return combo
 
 
 class _TaskRowDelegate(QStyledItemDelegate):
-    """Draw a task as a bold title line plus a smaller muted reason line."""
+    """Draw a task as a bold title+badges line plus a smaller muted metrics line."""
 
     def paint(self, painter, option, index):
         if index.data(_ROW_KIND_ROLE) != "task":
@@ -166,129 +199,12 @@ class _TaskRowDelegate(QStyledItemDelegate):
         size = super().sizeHint(option, index)
         if index.data(_ROW_KIND_ROLE) == "task":
             metrics = QFontMetrics(option.font)
-            size.setHeight(max(size.height(), metrics.height() * 2 + 10))
+            size.setHeight(max(size.height(), metrics.height() * 2 + 12))
         return size
 
 
-class _ImportanceSuggestionWorker(QObject):
-    """Run ``suggest_importance`` away from the GUI thread."""
-
-    finished = Signal(object)  # (title, importance | None, matched_goal | None)
-
-    def __init__(self, title: str, parent=None):
-        super().__init__(parent)
-        self.title = title
-
-    def run(self) -> None:
-        try:
-            importance, matched_goal, _relevance = suggest_importance(self.title)
-        except Exception:
-            log.debug("importance suggestion failed", exc_info=True)
-            self.finished.emit((self.title, None, None))
-            return
-        self.finished.emit((self.title, importance, matched_goal))
-
-
-class _SuggestionReceiver(QObject):
-    """Queued GUI-thread target for a suggestion worker result."""
-
-    def __init__(self, handler, parent=None):
-        super().__init__(parent)
-        self._handler = handler
-        self.closed = False
-
-    @Slot(object)
-    def on_finished(self, payload) -> None:
-        if self.closed:
-            return
-        title, importance, matched_goal = payload
-        self._handler(title, importance, matched_goal)
-
-
-def _start_importance_suggestion(title: str, receiver: _SuggestionReceiver) -> None:
-    worker = _ImportanceSuggestionWorker(title)
-    thread = new_worker_thread(worker)
-    worker.finished.connect(receiver.on_finished)
-    thread.start()
-
-
-class ReorderableTaskList(QListWidget):
-    """Task list the user can drag to re-rank.
-
-    Emits ``reordered(moved_text, old_rank, new_rank, new_texts, new_titles)``
-    after a valid same-quadrant drag. Ranks and the two lists contain only task
-    rows, never section headers. A drop into another quadrant emits
-    ``reorderRejected`` and the caller restores the previous order.
-    """
-
-    reordered = Signal(str, int, int, list, list)
-    reorderRejected = Signal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setDragDropMode(QAbstractItemView.InternalMove)
-        self.setItemDelegate(_TaskRowDelegate(self))
-
-    def _task_items(self) -> list[QListWidgetItem]:
-        return [
-            self.item(row)
-            for row in range(self.count())
-            if self.item(row).data(_ROW_KIND_ROLE) == "task"
-        ]
-
-    def _quadrant_at(self, row: int):
-        """Return the quadrant of the nearest header at or above ``row``."""
-        for current in range(row, -1, -1):
-            item = self.item(current)
-            if item is not None and item.data(_ROW_KIND_ROLE) == "header":
-                return item.data(_QUADRANT_ROLE)
-        return None
-
-    def dropEvent(self, event):
-        moved_item = self.currentItem()
-        if moved_item is None or moved_item.data(_ROW_KIND_ROLE) != "task":
-            event.ignore()
-            return
-
-        moved_key = moved_item.data(Qt.UserRole)
-        source_quadrant = moved_item.data(_QUADRANT_ROLE)
-        old_keys = [item.data(Qt.UserRole) for item in self._task_items()]
-
-        super().dropEvent(event)
-
-        keyed_rows = [
-            (row, self.item(row))
-            for row in range(self.count())
-            if self.item(row).data(_ROW_KIND_ROLE) == "task"
-            and self.item(row).data(Qt.UserRole) == moved_key
-        ]
-        if not keyed_rows:
-            return
-        moved_row, moved_item = keyed_rows[0]
-        if self._quadrant_at(moved_row) != source_quadrant:
-            self.reorderRejected.emit()
-            return
-
-        items = self._task_items()
-        new_keys = [item.data(Qt.UserRole) for item in items]
-        new_texts = [item.text() for item in items]
-        try:
-            old_rank = old_keys.index(moved_key) + 1
-            new_rank = new_keys.index(moved_key) + 1
-        except ValueError:
-            return
-        if old_rank != new_rank:
-            self.reordered.emit(
-                moved_item.text(), old_rank, new_rank, new_texts, new_keys
-            )
-
-
 class _RankingWorker(QObject):
-    """Runs the priority engine away from the GUI thread.
-
-    Loading the NLP model and scoring every task takes seconds on first use,
-    which used to freeze the window on every refresh.
-    """
+    """Runs the priority engine away from the GUI thread."""
 
     finished = Signal(object)  # ranking result dict
     failed = Signal(str)
@@ -303,76 +219,121 @@ class _RankingWorker(QObject):
 
 
 class TasksWindow(QWidget):
-    def __init__(self):
+    """Priority-ranked task window powered by ``goal_engine`` and ``priority_engine``."""
+
+    def __init__(self, *, embedder=None):
         super().__init__()
         self.setWindowTitle("Tasks")
-        self.setMinimumSize(QSize(800, 400))
+        self.setMinimumSize(QSize(860, 480))
+        self._embedder = embedder
 
-        # Current display order (prioritized task dicts) and a lookup from each
-        # item's label back to its task dict, kept in sync by _render().
         self._order = []
         self._text_to_task = {}
-        # Ranked results are grouped by quadrant; the degraded fallback is not.
-        self._grouped = False
+        self._pending_goal_suggestion = None  # (task_id, task_title, GoalMatch, goal_text)
 
-        # Add-form suggestion state. The selector is only auto-filled while
-        # the player has not changed it by hand.
-        self._suggestion_title = None
-        self._suggestion_value = None
-        self._suggestion_goal = None
-        self._importance_touched = False
-        self._setting_importance = False
-        self._suggestion_receiver = _SuggestionReceiver(
-            self._on_add_suggestion, self
-        )
-
-        # Status text is split in two so a transient "Added: x" message is not
-        # wiped by, nor endlessly appended to, a standing ranking notice.
         self._status_message = ""
         self._priority_note = ""
 
-        # One ranking worker at a time. A refresh requested while it runs is
-        # coalesced: its result is discarded and ranking starts again, so the
-        # list never shows a stale order.
         self._ranking_thread: QThread | None = None
         self._ranking_worker: _RankingWorker | None = None
         self._refresh_pending = False
         self._shut_down = False
 
         root = QVBoxLayout(self)
-        root.addWidget(QLabel("Here are your tasks!!"))
 
-        self.tasks_list_widget = ReorderableTaskList()
-        self.tasks_list_widget.reordered.connect(self._on_reordered)
-        self.tasks_list_widget.reorderRejected.connect(self._on_reorder_rejected)
+        # Header: title + Context badge + Low-Energy toggle
+        header_row = QHBoxLayout()
+        header_title = QLabel("Priority Tasks")
+        title_font = QFont(header_title.font())
+        title_font.setBold(True)
+        title_font.setPointSize(max(11, title_font.pointSize() + 1))
+        header_title.setFont(title_font)
+        header_row.addWidget(header_title)
+
+        self.context_badge = QLabel("GROWTH")
+        self.context_badge.setObjectName("contextBadge")
+        header_row.addWidget(self.context_badge)
+
+        header_row.addStretch(1)
+
+        self.low_energy_button = QPushButton()
+        self.low_energy_button.setIcon(get_icon("energy"))
+        self.low_energy_button.setCheckable(True)
+        self.low_energy_button.setCursor(Qt.PointingHandCursor)
+        self.low_energy_button.clicked.connect(self._on_toggle_low_energy)
+        header_row.addWidget(self.low_energy_button)
+        root.addLayout(header_row)
+
+        # Quadrant summary strip
+        self.quadrant_summary_label = QLabel("")
+        self.quadrant_summary_label.setTextFormat(Qt.PlainText)
+        self.quadrant_summary_label.setStyleSheet("font-size: 11px;")
+        root.addWidget(self.quadrant_summary_label)
+
+        # Strict rank_tasks() list (no manual drag-reordering)
+        self.tasks_list_widget = QListWidget()
+        self.tasks_list_widget.setItemDelegate(_TaskRowDelegate(self.tasks_list_widget))
+        self.tasks_list_widget.setSelectionMode(QAbstractItemView.SingleSelection)
         root.addWidget(self.tasks_list_widget, stretch=1)
 
+        # Action row
         action_row = QHBoxLayout()
         self.complete_button = QPushButton()
         self.complete_button.setIcon(get_icon("complete"))
         self.complete_button.setText("Mark Complete")
         self.complete_button.clicked.connect(self._on_complete)
+
         self.remove_button = QPushButton()
         self.remove_button.setIcon(get_icon("remove_task"))
         self.remove_button.setText("Remove")
         self.remove_button.clicked.connect(self._on_remove)
+
         self.edit_button = QPushButton()
         self.edit_button.setIcon(get_icon("edit"))
         self.edit_button.setText("Edit")
         self.edit_button.clicked.connect(self._on_edit)
+
+        self.refresh_button = QPushButton()
+        self.refresh_button.setIcon(get_icon("refresh"))
+        self.refresh_button.setText("Refresh")
+        self.refresh_button.clicked.connect(self._refresh_list)
+
         action_row.addWidget(self.complete_button)
         action_row.addWidget(self.remove_button)
         action_row.addWidget(self.edit_button)
+        action_row.addWidget(self.refresh_button)
         action_row.addStretch(1)
         root.addLayout(action_row)
 
-        root.addWidget(QLabel("Add task"))
+        # Non-blocking 1-click confirmation banner for MatchOutcome.SUGGEST
+        self.goal_suggest_bar = QFrame()
+        self.goal_suggest_bar.setObjectName("goalSuggestBar")
+        self.goal_suggest_bar.setFrameShape(QFrame.StyledPanel)
+        suggest_layout = QHBoxLayout(self.goal_suggest_bar)
+        suggest_layout.setContentsMargins(8, 6, 8, 6)
+        self.goal_suggest_label = QLabel("")
+        self.goal_suggest_label.setTextFormat(Qt.PlainText)
+        self.goal_suggest_label.setWordWrap(True)
+        self.suggest_link_button = QPushButton("Link")
+        self.suggest_link_button.setIcon(get_icon("complete"))
+        self.suggest_link_button.clicked.connect(self._on_confirm_suggested_goal)
+        self.suggest_dismiss_button = QPushButton("Dismiss")
+        self.suggest_dismiss_button.setIcon(get_icon("close"))
+        self.suggest_dismiss_button.clicked.connect(self._dismiss_goal_suggestion)
+        suggest_layout.addWidget(self.goal_suggest_label, stretch=1)
+        suggest_layout.addWidget(self.suggest_link_button)
+        suggest_layout.addWidget(self.suggest_dismiss_button)
+        self.goal_suggest_bar.setVisible(False)
+        root.addWidget(self.goal_suggest_bar)
 
+        # Minimal-friction Add Task row: title + cognitive_weight + optional deadline
+        root.addWidget(QLabel("Add task"))
         add_row = QHBoxLayout()
         self.title_input = QLineEdit()
         self.title_input.setPlaceholderText("Title")
-        self.title_input.textEdited.connect(self._on_title_edited)
-        self.title_input.editingFinished.connect(self._on_title_editing_finished)
+        self.title_input.returnPressed.connect(self._on_add)
+
+        self.weight_combo = _make_weight_combo("medium")
 
         self.deadline_checkbox = QCheckBox("Deadline:")
         self.deadline_edit = QDateEdit()
@@ -383,72 +344,101 @@ class TasksWindow(QWidget):
         self.deadline_edit.setEnabled(False)
         self.deadline_checkbox.toggled.connect(self.deadline_edit.setEnabled)
 
-        self.effort_combo = _make_effort_combo(None)
-        self.importance_combo = _make_importance_combo(DEFAULT_IMPORTANCE)
-        self.importance_combo.currentIndexChanged.connect(
-            self._on_importance_changed
-        )
-
         self.add_button = QPushButton()
         self.add_button.setIcon(get_icon("add"))
         self.add_button.setText("Add")
         self.add_button.clicked.connect(self._on_add)
-        add_row.addWidget(self.title_input)
+
+        add_row.addWidget(self.title_input, stretch=1)
+        add_row.addWidget(QLabel("Weight:"))
+        add_row.addWidget(self.weight_combo)
         add_row.addWidget(self.deadline_checkbox)
         add_row.addWidget(self.deadline_edit)
-        add_row.addWidget(QLabel("Effort:"))
-        add_row.addWidget(self.effort_combo)
-        add_row.addWidget(QLabel("Importance:"))
-        add_row.addWidget(self.importance_combo)
         add_row.addWidget(self.add_button)
         root.addLayout(add_row)
 
-        self.suggestion_label = QLabel("")
-        self.suggestion_label.setTextFormat(Qt.PlainText)
-        self.suggestion_label.setStyleSheet("font-size: 11px;")
-        root.addWidget(self.suggestion_label)
-
         self.status_label = QLabel("")
-        # Task titles are stored literally; never let one render as HTML.
         self.status_label.setTextFormat(Qt.PlainText)
-        # Several data problems are listed one per line, with full paths.
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
 
+        self._sync_context_badge("growth", 0.6, 0.4)
+        self._sync_low_energy_button()
         self._refresh_list()
 
     def showEvent(self, event):
         super().showEvent(event)
-        # Re-read from disk every time the window is shown so chatbot-driven
-        # mutations made while the window was hidden show up.
+        self._sync_low_energy_button()
+        self._refresh_list()
+
+    def _sync_context_badge(
+        self, context_name: str, w_i: float = 0.6, w_u: float = 0.4
+    ) -> None:
+        key = str(context_name or "growth").lower()
+        color = _CONTEXT_COLORS.get(key, "#22c55e")
+        label = key.upper()
+        self.context_badge.setText(label)
+        self.context_badge.setToolTip(
+            f"Context: {label} (Importance {int(round(w_i * 100))}% · Urgency {int(round(w_u * 100))}%)"
+        )
+        self.context_badge.setStyleSheet(
+            f"padding: 2px 8px; border-radius: 4px; font-weight: bold; "
+            f"font-size: 11px; color: #04121a; background-color: {color};"
+        )
+
+    def _sync_low_energy_button(self, now: datetime | None = None) -> None:
+        current_now = now or datetime.now()
+        active = is_low_energy_active(now=current_now)
+        since = get_low_energy_since()
+        hours_limit = load_priority_settings().low_energy_hours
+        self.low_energy_button.blockSignals(True)
+        try:
+            self.low_energy_button.setChecked(active)
+        finally:
+            self.low_energy_button.blockSignals(False)
+
+        if active and since is not None:
+            expires_at = since + timedelta(hours=hours_limit)
+            remaining = max(timedelta(0), expires_at - current_now)
+            total_mins = int(remaining.total_seconds() // 60)
+            hrs, mins = divmod(total_mins, 60)
+            self.low_energy_button.setText(f"Low-Energy: ON ({hrs}h {mins:02d}m left)")
+            self.low_energy_button.setToolTip(
+                f"Low-Energy mode active (Strength 1.5, auto-expires in {hrs}h {mins:02d}m)"
+            )
+        else:
+            self.low_energy_button.setText("Low-Energy: OFF")
+            self.low_energy_button.setToolTip(
+                f"Switch on for {hours_limit:g}h to prioritize lighter cognitive tasks (Strength 1.5)"
+            )
+
+    def _on_toggle_low_energy(self) -> None:
+        now = datetime.now()
+        active = is_low_energy_active(now=now)
+        set_low_energy(not active, now=now)
+        self._sync_low_energy_button(now=now)
+        if not active:
+            hours = load_priority_settings().low_energy_hours
+            self._set_status(
+                f"Low-Energy Mode ON ({hours:g}h) — prioritizing lighter tasks."
+            )
+        else:
+            self._set_status("Low-Energy Mode OFF — full strength restored.")
         self._refresh_list()
 
     def _set_status(self, message: str) -> None:
-        """Show ``message`` alongside any standing ranking notice."""
         self._status_message = message
         self._apply_status()
 
     def _apply_status(self) -> None:
-        """Compose the transient message and the standing notice into the label."""
         text = self._status_message
         if self._priority_note:
             text = f"{text} · {self._priority_note}" if text else self._priority_note
         self.status_label.setText(text)
 
     def _report_data_issues(self) -> None:
-        """Show any data-file problems recorded since the last refresh.
-
-        Read failures and quarantine happen below the GUI, so the interface
-        drains the queue and explains them once instead of letting a corrupt
-        file look like an empty task list.
-        """
-        # The main window's monitor usually drains the queue first. Use the
-        # summary it stored so this status line still names the problem;
-        # only drain here when nothing has claimed the queue yet.
         from system_sl.utils.data_health import has_issues
 
-        # New issues first; drain_data_issues also stores the summary, which
-        # is taken right away so it is not shown again on the next refresh.
         if has_issues():
             drain_data_issues(self)
         summary = latest_data_issue_summary()
@@ -456,22 +446,10 @@ class TasksWindow(QWidget):
             self._status_message = summary
         self._apply_status()
 
-    def _report_write_failure(self, path: str, error: OSError) -> None:
-        """Record and show a failed save without crashing the window."""
-        record_issue(DataIssue("write_failed", Path(path), detail=str(error)))
-        self._set_status(f"Changes could not be saved: {error}")
-
     def _refresh_list(self):
-        """Start ranking in the background, keeping the last list visible.
-
-        The engine loads an NLP model and scores every task, so doing this in
-        the GUI thread froze the window. The last rendered order stays on
-        screen until a newer result arrives.
-        """
         if self._shut_down:
             return
         if self._ranking_thread is not None:
-            # A newer refresh supersedes the result still being computed.
             self._refresh_pending = True
             return
 
@@ -480,12 +458,6 @@ class TasksWindow(QWidget):
         self._start_ranking()
 
     def _start_ranking(self) -> None:
-        """Run one prioritization pass in a worker thread.
-
-        The thread has no Qt parent and is kept alive by ``worker_threads``
-        until the pass ends, so closing or deleting this window mid-pass can
-        never destroy a running QThread; the app's quit path waits for it.
-        """
         self._ranking_worker = _RankingWorker()
         self._ranking_thread = new_worker_thread(self._ranking_worker)
         self._ranking_worker.finished.connect(self._on_ranking_done)
@@ -495,7 +467,7 @@ class TasksWindow(QWidget):
 
     def _on_ranking_done(self, result: dict) -> None:
         if self._refresh_pending or self._shut_down:
-            return  # a newer refresh will render instead
+            return
         self._render_ranking(result)
 
     def _on_ranking_failed(self, message: str) -> None:
@@ -504,13 +476,11 @@ class TasksWindow(QWidget):
         self._priority_note = ""
         self._set_status(f"Ranking failed: {message}")
         if not self._order:
-            self._grouped = False
             self._order = self._unranked_tasks()
             self._render(self._order)
         self._report_data_issues()
 
     def _cleanup_ranking(self) -> None:
-        # The thread and worker are released by worker_threads once finished.
         self._ranking_worker = None
         self._ranking_thread = None
         if self._refresh_pending and not self._shut_down:
@@ -522,13 +492,7 @@ class TasksWindow(QWidget):
         return self._ranking_thread is not None and self._ranking_thread.isRunning()
 
     def shutdown(self, timeout_ms: int = 0) -> bool:
-        """Stop reacting to ranking and optionally wait for the running pass.
-
-        The pass is one blocking call and cannot be interrupted, so this drops
-        any queued re-rank, ignores the pending result and waits at most
-        ``timeout_ms``. Returns True when no pass is running any more. The
-        thread stays tracked either way, so it is never destroyed while live.
-        """
+        """Stop reacting to ranking and optionally wait for the running pass."""
         self._shut_down = True
         self._refresh_pending = False
         if self._ranking_thread is None:
@@ -536,43 +500,35 @@ class TasksWindow(QWidget):
         return self._ranking_thread.wait(max(0, timeout_ms))
 
     def closeEvent(self, event):
-        # Closing only hides the window; a queued re-rank is pointless now,
-        # since showing it again starts a fresh pass anyway.
         self._refresh_pending = False
         super().closeEvent(event)
 
     def _render_ranking(self, result: dict) -> None:
-        """Apply a ranking result, falling back to the stored order."""
-        ranked = result.get("all_tasks_ranked") or []
-        self._grouped = bool(ranked)
+        """Apply a ranking result in strict ``rank_tasks()`` order."""
+        self._sync_context_badge(
+            result.get("context", "growth"),
+            float(result.get("importance_weight", 0.6)),
+            float(result.get("urgency_weight", 0.4)),
+        )
+        self._sync_low_energy_button()
 
-        # An empty ranking does not mean the player has no tasks. The ranking
-        # depends on the player profile and the bundled NLP model, so when it
-        # cannot be produced fall back to the stored list rather than showing a
-        # blank window that makes tasks look lost even though they were saved.
+        counts = result.get("quadrant_counts") or {}
+        summary_parts = [
+            f"{q} {QUADRANTS[q]['icon']} {QUADRANTS[q]['name']}: {counts.get(q, 0)}"
+            for q in _QUADRANT_ORDER
+        ]
+        self.quadrant_summary_label.setText("   ·   ".join(summary_parts))
+
+        ranked = result.get("all_tasks_ranked") or []
         if not ranked:
             self._priority_note = self._explain(result.get("_reason"))
             self._order = self._unranked_tasks()
         else:
-            if result.get("_reason"):
-                # Ranked, but only partially: point the player at what unlocks
-                # the full ordering instead of leaving the note unexplained.
-                self._priority_note = (
-                    f"{result['_reason']} — use 'Edit Player Profile' to improve it"
-                )
-            else:
-                self._priority_note = ""
-
-            quadrants = result.get("quadrants") or {}
-            self._order = [
-                task
-                for quadrant in _QUADRANT_ORDER
-                for task in (quadrants.get(quadrant) or {}).get("tasks", [])
-            ]
-            if not self._order:
-                # Malformed snapshot: keep the tasks visible in score order.
-                self._grouped = False
-                self._order = list(ranked)
+            self._priority_note = (
+                self._explain(result.get("_reason")) if result.get("_reason") else ""
+            )
+            # Strict rank_tasks() ordering: imminent tier first, then do_now_score.
+            self._order = list(ranked)
 
         self._apply_status()
         self._render(self._order)
@@ -580,178 +536,66 @@ class TasksWindow(QWidget):
 
     @staticmethod
     def _explain(reason: str | None) -> str:
-        """Turn a prioritization failure reason into something a player can act on."""
         if not reason or reason == "No tasks found":
             return ""
         return f"Showing tasks unranked — {reason}"
 
     def _unranked_tasks(self) -> list:
-        """Return every stored task, in the last shown order, for unranked rendering."""
         try:
-            stored = [t for t in load_tasks() if isinstance(t, dict)]
+            return [t for t in load_tasks() if isinstance(t, dict)]
         except Exception as e:
             self._status_message = f"Could not load tasks: {e}"
             return []
 
-        order = load_display_order()
-        position = {key: i for i, key in enumerate(order)}
-        return sorted(
-            stored,
-            key=lambda t: position.get(
-                t.get("id") or t.get("title", ""), len(position)
-            ),
-        )
-
     def _render(self, tasks):
-        """Render tasks, grouped into quadrants when the result was ranked."""
         self.tasks_list_widget.clear()
         self._text_to_task = {}
-
-        if self._grouped:
-            for quadrant in _QUADRANT_ORDER:
-                quadrant_tasks = [
-                    task for task in tasks if task.get("quadrant") == quadrant
-                ]
-                self._add_quadrant_header(quadrant, len(quadrant_tasks))
-                for task in quadrant_tasks:
-                    self._add_task_row(task)
-            return
-
         for task in tasks:
             self._add_task_row(task)
 
-    def _add_quadrant_header(self, quadrant: str, count: int) -> None:
-        name = QUADRANTS.get(quadrant, {}).get("name", quadrant)
-        item = QListWidgetItem(f"{quadrant} · {name} ({count})")
-        item.setData(_ROW_KIND_ROLE, "header")
-        item.setData(_QUADRANT_ROLE, quadrant)
-        item.setFlags(Qt.ItemIsEnabled)
-        font = QFont(item.font())
-        font.setBold(True)
-        item.setFont(font)
-        item.setSizeHint(QSize(0, 28))
-        self.tasks_list_widget.addItem(item)
-
     def _add_task_row(self, task: dict) -> None:
         title = str(task.get("title") or "untitled")
-        deadline = task.get("deadline")
-        display = title
-        if deadline:
-            display += f"  → due {deadline}"
+        rank = task.get("rank")
+        quad = str(task.get("quadrant") or "")
+        quad_icon = QUADRANTS.get(quad, {}).get("icon", "")
+        prefix = f"#{rank}  " if rank is not None else ""
+        quad_badge = f"[{quad} {quad_icon}]  " if quad else ""
+
+        flags: list[str] = []
+        if task.get("imminent"):
+            flags.append("[IMMINENT]")
+        if task.get("stalled_boost_applied"):
+            flags.append("[STALLED BOOST]")
+        if task.get("fits_now") is False:
+            flags.append("[HEAVY FIT]")
+        flag_suffix = f"  {' '.join(flags)}" if flags else ""
+
+        display = f"{prefix}{quad_badge}{title}{flag_suffix}"
+
+        meta_parts: list[str] = []
+        if "do_now_score" in task:
+            meta_parts.append(f"do-now {float(task['do_now_score']):.2f}")
+        meta_parts.append(f"weight: {task.get('cognitive_weight', 'medium')}")
+        if task.get("goal_name"):
+            meta_parts.append(f"goal: {task['goal_name']}")
+        if task.get("deadline"):
+            meta_parts.append(f"due {task['deadline']}")
+        if task.get("fits_now") is False:
+            meta_parts.append("heavy for low-energy")
+        meta_line = " · ".join(meta_parts)
 
         item = QListWidgetItem(display)
-        # Key by the stable task id: titles can be edited or duplicated.
         key = task.get("id") or title
         item.setData(Qt.UserRole, key)
         item.setData(_ROW_KIND_ROLE, "task")
-        item.setData(_QUADRANT_ROLE, task.get("quadrant"))
-        item.setData(_REASON_ROLE, str(task.get("reason") or ""))
-        item.setFlags(
-            Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
-        )
-        reason = str(task.get("reason") or "")
-        if reason:
-            item.setToolTip(reason)
+        item.setData(_QUADRANT_ROLE, quad or None)
+        item.setData(_REASON_ROLE, meta_line)
+        item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        tooltip = str(task.get("reason") or meta_line)
+        if tooltip:
+            item.setToolTip(tooltip)
         self.tasks_list_widget.addItem(item)
         self._text_to_task[key] = task
-
-    def _on_reorder_rejected(self) -> None:
-        self._set_status("Tasks can only be reordered within their quadrant.")
-        QTimer.singleShot(0, lambda: self._render(self._order))
-
-    def _on_reordered(self, moved_text, old_rank, new_rank, new_texts, new_titles):
-        # new_titles contains the actual task titles from Qt.UserRole (no parsing needed)
-        new_order_dicts = [
-            self._text_to_task[t] for t in new_titles if t in self._text_to_task
-        ]
-        # The moved item is now at new_rank in the new order
-        moved_key = new_titles[new_rank - 1] if 0 <= new_rank - 1 < len(new_titles) else None
-        moved = self._text_to_task.get(moved_key)
-
-        if moved is None or len(new_order_dicts) != len(new_titles):
-            # Safe deferred rendering
-            QTimer.singleShot(0, lambda: self._render(self._order))
-            return
-
-        moved_title = moved.get("title", "")
-        self._order = new_order_dicts
-
-        # 2. HYBRID ACTION A: Save exact layout to disk
-        try:
-            save_manual_order(self._order)
-        except OSError as e:
-            self._report_write_failure(get_tasks_file_path("task_order.json"), e)
-
-        # 3. The manual order is the whole signal. Drag-reorder is not fed to
-        # the bandit: the scoring weights it reports are not used by the
-        # gravity blend, so pretending it trains anything was misleading.
-        self._set_status(f"Reordered '{moved_title}'")
-
-        # 4. Render safely outside the drop event loop
-        QTimer.singleShot(0, lambda: self._render(self._order))
-
-    def _set_importance_value(self, value) -> None:
-        """Select ``value`` without looking like a manual choice."""
-        self._setting_importance = True
-        try:
-            _select_combo_value(self.importance_combo, value)
-        finally:
-            self._setting_importance = False
-
-    def _on_importance_changed(self, _index: int) -> None:
-        # A suggestion must never override a value the player picked.
-        if self._setting_importance:
-            return
-        self._importance_touched = True
-
-    def _clear_add_suggestion(self) -> None:
-        self._suggestion_title = None
-        self._suggestion_value = None
-        self._suggestion_goal = None
-        self.suggestion_label.clear()
-
-    def _on_title_edited(self, text: str) -> None:
-        """Drop a suggestion that belongs to the previous title."""
-        if self._suggestion_title is None or text.strip() == self._suggestion_title:
-            return
-        if (
-            not self._importance_touched
-            and self._suggestion_value is not None
-            and self.importance_combo.currentData() == self._suggestion_value
-        ):
-            # The visible value came from the stale suggestion, not the player.
-            self._set_importance_value(DEFAULT_IMPORTANCE)
-        self._clear_add_suggestion()
-
-    def _on_title_editing_finished(self) -> None:
-        if self._shut_down:
-            return
-        title = self.title_input.text().strip()
-        if title:
-            _start_importance_suggestion(title, self._suggestion_receiver)
-
-    def _on_add_suggestion(self, title, importance, matched_goal) -> None:
-        """Show and maybe apply a suggestion on the GUI thread."""
-        if self._shut_down:
-            return
-        if title != self.title_input.text().strip():
-            # The title changed while the model was running; this answer is
-            # about a different task.
-            return
-        if importance is None or matched_goal is None:
-            self._clear_add_suggestion()
-            if not self._importance_touched:
-                self._set_importance_value(DEFAULT_IMPORTANCE)
-            return
-
-        self._suggestion_title = title
-        self._suggestion_value = importance
-        self._suggestion_goal = matched_goal
-        self.suggestion_label.setText(
-            f"Suggested: {importance} (matches goal: {matched_goal})"
-        )
-        if not self._importance_touched:
-            self._set_importance_value(importance)
 
     def _selected(self):
         item = self.tasks_list_widget.currentItem()
@@ -783,6 +627,11 @@ class TasksWindow(QWidget):
         title = task.get("title", "")
         try:
             remove_tasks(task_id=task_id)
+            if (
+                self._pending_goal_suggestion is not None
+                and self._pending_goal_suggestion[0] == task_id
+            ):
+                self._dismiss_goal_suggestion()
             self._set_status(f"Removed: {title}")
         except ValueError as e:
             self._set_status(str(e))
@@ -790,8 +639,12 @@ class TasksWindow(QWidget):
             self._report_write_failure(get_tasks_file_path("tasks.json"), e)
         self._refresh_list()
 
+    def _report_write_failure(self, path: str, error: OSError) -> None:
+        record_issue(DataIssue("write_failed", Path(path), detail=str(error)))
+        self._set_status(f"Changes could not be saved: {error}")
+
     def _on_edit(self):
-        """Open a dialog to edit a task, including its priority fields."""
+        """Open a dialog to edit title, deadline, cognitive weight, and linked goal."""
         task_id = self._selected()
         if task_id is None:
             return
@@ -801,23 +654,9 @@ class TasksWindow(QWidget):
             self._set_status("Could not find task data.")
             return
         title = task.get("title", "")
-
         current_deadline = task.get("deadline")
-        stored_importance = task.get("importance")
-        if (
-            not isinstance(stored_importance, int)
-            or isinstance(stored_importance, bool)
-            or not 1 <= stored_importance <= 5
-        ):
-            stored_importance = DEFAULT_IMPORTANCE
-        stored_source = task.get("importance_source")
-        if stored_source not in ("user", "suggested", "default"):
-            stored_source = "default"
-        stored_goal = task.get("matched_goal")
-        if stored_source != "suggested" or not isinstance(stored_goal, str):
-            stored_goal = None
-        if stored_goal is not None and not stored_goal.strip():
-            stored_goal = None
+        current_weight = task.get("cognitive_weight", "medium")
+        current_goal_id = task.get("goal_id")
 
         dialog = QDialog(self)
         dialog.setWindowTitle(tr("Edit Task"))
@@ -831,9 +670,6 @@ class TasksWindow(QWidget):
         deadline_edit = QDateEdit()
         deadline_edit.setCalendarPopup(True)
         deadline_edit.setDisplayFormat("yyyy-MM-dd")
-        # A task with a deadline opens with it already checked and filled in.
-        # Google-synced deadlines are "yyyy-MM-dd HH:mm": the date is the
-        # first ten characters and the time is kept when the date changes.
         current_deadline = current_deadline if isinstance(current_deadline, str) else ""
         deadline_date = current_deadline[:10]
         deadline_time = current_deadline[10:]
@@ -845,136 +681,41 @@ class TasksWindow(QWidget):
         deadline_check.toggled.connect(deadline_edit.setEnabled)
         form.addRow(deadline_check, deadline_edit)
 
-        effort_combo = _make_effort_combo(task.get("effort_minutes"))
-        form.addRow(tr("Effort:"), effort_combo)
+        weight_combo = _make_weight_combo(current_weight)
+        form.addRow(tr("Cognitive weight:"), weight_combo)
 
-        importance_combo = _make_importance_combo(stored_importance)
-        form.addRow(tr("Importance:"), importance_combo)
-
-        suggestion_label = QLabel("")
-        suggestion_label.setTextFormat(Qt.PlainText)
-        suggestion_label.setStyleSheet("font-size: 11px;")
-        form.addRow(tr("Suggestion:"), suggestion_label)
-
-        # A stored suggestion stays valid until the player edits the title or
-        # the importance, so saving an untouched task preserves its source.
-        suggestion_title = (
-            title if stored_source == "suggested" and stored_goal else None
-        )
-        suggestion_value = stored_importance if suggestion_title else None
-        suggestion_goal = stored_goal if suggestion_title else None
-        if suggestion_title is not None:
-            suggestion_label.setText(
-                f"Suggested: {suggestion_value} (matches goal: {suggestion_goal})"
-            )
-
-        touched = False
-        setting_importance = False
-
-        def set_importance(value) -> None:
-            nonlocal setting_importance
-            setting_importance = True
-            try:
-                _select_combo_value(importance_combo, value)
-            finally:
-                setting_importance = False
-
-        def on_importance_changed(_index: int) -> None:
-            nonlocal touched
-            if setting_importance:
-                return
-            touched = True
-
-        importance_combo.currentIndexChanged.connect(on_importance_changed)
-
-        def on_suggestion(result_title, importance, matched_goal) -> None:
-            nonlocal suggestion_title, suggestion_value, suggestion_goal
-            if result_title != title_edit.text().strip():
-                return
-            if importance is None or matched_goal is None:
-                suggestion_title = None
-                suggestion_value = None
-                suggestion_goal = None
-                suggestion_label.clear()
-                return
-
-            suggestion_title = result_title
-            suggestion_value = importance
-            suggestion_goal = matched_goal
-            suggestion_label.setText(
-                f"Suggested: {importance} (matches goal: {matched_goal})"
-            )
-            # A value the player set is theirs; an existing "user" importance
-            # is never replaced by a suggestion.
-            if not touched and stored_source != "user":
-                set_importance(importance)
-
-        receiver = _SuggestionReceiver(on_suggestion, dialog)
-
-        def on_title_edited(text: str) -> None:
-            nonlocal suggestion_title, suggestion_value, suggestion_goal
-            if suggestion_title is None or text.strip() == suggestion_title:
-                return
-            if (
-                not touched
-                and suggestion_value is not None
-                and importance_combo.currentData() == suggestion_value
-            ):
-                # The visible value came from the stale suggestion.
-                set_importance(DEFAULT_IMPORTANCE)
-            suggestion_title = None
-            suggestion_value = None
-            suggestion_goal = None
-            suggestion_label.clear()
-
-        title_edit.textEdited.connect(on_title_edited)
-
-        def on_title_finished() -> None:
-            candidate = title_edit.text().strip()
-            if candidate:
-                _start_importance_suggestion(candidate, receiver)
-
-        title_edit.editingFinished.connect(on_title_finished)
+        goal_combo = QComboBox()
+        goal_combo.addItem(tr("No goal (unlinked)"), None)
+        for goal in load_goals():
+            goal_combo.addItem(f"{goal.text} (impact {goal.impact}/5)", goal.id)
+        _select_combo_value(goal_combo, current_goal_id)
+        form.addRow(tr("Goal:"), goal_combo)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
 
-        accepted = dialog.exec()
-        # Ignore a result that was still in flight when the dialog closed.
-        receiver.closed = True
-        if accepted != QDialog.Accepted:
+        if dialog.exec() != QDialog.Accepted:
             return
 
         new_title = title_edit.text().strip()
-        if deadline_check.isChecked():
-            picked = deadline_edit.date().toString("yyyy-MM-dd")
-            # None leaves an untouched deadline exactly as stored.
-            new_deadline = (
-                None if has_deadline and picked == deadline_date
-                else picked + (deadline_time if has_deadline else "")
-            )
-        else:
-            # "" clears a deadline the Player unticked; None = nothing to do.
-            new_deadline = "" if current_deadline else None
         if not new_title:
             self._set_status(tr("Title is required."))
             return
 
-        importance = importance_combo.currentData()
-        if not isinstance(importance, int) or isinstance(importance, bool):
-            importance = DEFAULT_IMPORTANCE
-        suggested = (
-            not touched
-            and stored_source != "user"
-            and suggestion_goal is not None
-            and suggestion_title == new_title
-            and suggestion_value == importance
-        )
-        source = "suggested" if suggested else "user"
-        matched_goal = suggestion_goal if suggested else None
-        effort_minutes = effort_combo.currentData()
+        if deadline_check.isChecked():
+            picked = deadline_edit.date().toString("yyyy-MM-dd")
+            new_deadline = (
+                None
+                if has_deadline and picked == deadline_date
+                else picked + (deadline_time if has_deadline else "")
+            )
+        else:
+            new_deadline = "" if current_deadline else None
+
+        new_weight = weight_combo.currentData() or "medium"
+        chosen_goal_id = goal_combo.currentData()
 
         try:
             edit_task(
@@ -982,14 +723,10 @@ class TasksWindow(QWidget):
                 old_title=title,
                 new_title=new_title,
                 new_deadline=new_deadline,
-                importance=importance,
-                importance_source=source,
-                matched_goal=matched_goal,
-                effort_minutes=effort_minutes,
-                # edit_task treats None as "leave unchanged"; the selector's
-                # "unknown" must therefore clear the stored value explicitly.
-                clear_effort=effort_minutes is None,
+                cognitive_weight=new_weight,
             )
+            if chosen_goal_id != current_goal_id:
+                set_task_goal(task_id, chosen_goal_id)
             self._set_status(f"Edited: {new_title}")
         except ValueError as e:
             self._set_status(str(e))
@@ -997,57 +734,476 @@ class TasksWindow(QWidget):
             self._report_write_failure(get_tasks_file_path("tasks.json"), e)
         self._refresh_list()
 
+    def _show_goal_suggestion_banner(
+        self, task_id: str, task_title: str, match, goal_text: str
+    ) -> None:
+        self._pending_goal_suggestion = (task_id, task_title, match, goal_text)
+        self.goal_suggest_label.setText(f"Suggested goal: '{goal_text}'")
+        self.goal_suggest_bar.setVisible(True)
+
+    def _dismiss_goal_suggestion(self) -> None:
+        self._pending_goal_suggestion = None
+        self.goal_suggest_label.clear()
+        self.goal_suggest_bar.setVisible(False)
+
+    def _on_confirm_suggested_goal(self) -> None:
+        pending = self._pending_goal_suggestion
+        if pending is None:
+            return
+        task_id, task_title, match, goal_text = pending
+        try:
+            confirm_task_goal(task_id, match)
+            self._set_status(f"Linked '{task_title}' to goal: {goal_text}")
+        except (ValueError, OSError) as e:
+            self._set_status(f"Could not link goal: {e}")
+        self._dismiss_goal_suggestion()
+        self._refresh_list()
+
     def _on_add(self):
         title = self.title_input.text().strip()
+        if not title:
+            self._set_status(tr("Title is required."))
+            return
+
+        weight = self.weight_combo.currentData() or "medium"
         deadline = (
             self.deadline_edit.date().toString("yyyy-MM-dd")
             if self.deadline_checkbox.isChecked()
             else None
         )
-        if not title:
-            self._set_status(tr("Title is required."))
-            return
-
-        importance = self.importance_combo.currentData()
-        if not isinstance(importance, int) or isinstance(importance, bool):
-            importance = DEFAULT_IMPORTANCE
-
-        # "Suggested" only describes the exact value the model proposed when
-        # the player did not choose a value of their own.
-        suggested = (
-            not self._importance_touched
-            and self._suggestion_goal is not None
-            and self._suggestion_title == title
-            and self._suggestion_value == importance
-        )
-        source = "suggested" if suggested else "user"
-        matched_goal = self._suggestion_goal if suggested else None
-        effort_minutes = self.effort_combo.currentData()
 
         try:
-            # Category is assigned by the model later; default for now.
-            add_tasks(
-                DEFAULT_CATEGORY,
+            saved, match = create_task_with_goal_match(
                 title,
-                deadline,
-                importance=importance,
-                importance_source=source,
-                matched_goal=matched_goal,
-                effort_minutes=effort_minutes,
+                weight,
+                deadline=deadline,
+                task_type=DEFAULT_CATEGORY,
+                embedder=self._embedder,
             )
-            self._set_status(f"Added: {title}")
-            self.title_input.clear()
-            self.deadline_checkbox.setChecked(False)
-            self.deadline_edit.setDate(QDate.currentDate())
-            self._importance_touched = False
-            self._set_importance_value(DEFAULT_IMPORTANCE)
-            _select_combo_value(self.effort_combo, None)
-            self._clear_add_suggestion()
         except ValueError as e:
             self._set_status(str(e))
+            return
         except OSError as e:
             self._report_write_failure(get_tasks_file_path("tasks.json"), e)
+            return
+
+        self.title_input.clear()
+        self.deadline_checkbox.setChecked(False)
+        self.deadline_edit.setDate(QDate.currentDate())
+        _select_combo_value(self.weight_combo, "medium")
+
+        goals_by_id = {g.id: g for g in load_goals()}
+        if match.outcome is MatchOutcome.AUTO and match.goal_id in goals_by_id:
+            self._dismiss_goal_suggestion()
+            goal = goals_by_id[match.goal_id]
+            self._set_status(
+                f"Added '{saved['title']}' (auto-linked to goal: {goal.text})"
+            )
+        elif match.outcome is MatchOutcome.SUGGEST and match.goal_id in goals_by_id:
+            goal = goals_by_id[match.goal_id]
+            self._show_goal_suggestion_banner(
+                saved["id"], saved["title"], match, goal.text
+            )
+            self._set_status(f"Added '{saved['title']}'")
+        else:
+            self._dismiss_goal_suggestion()
+            self._set_status(f"Added '{saved['title']}'")
+
         self._refresh_list()
+
+
+class GoalsManagerWindow(QWidget):
+    """Atomic persona goals manager backed by ``goal_engine`` and ``src/system_sl/core/goals.py``."""
+
+    goals_changed = Signal()
+
+    def __init__(self, *, embedder=None):
+        super().__init__()
+        self.setWindowTitle("Atomic Goals Manager")
+        self.setMinimumSize(QSize(740, 460))
+        self._embedder = embedder
+
+        root = QVBoxLayout(self)
+
+        self.header_label = QLabel("Atomic Persona Goals")
+        header_font = QFont(self.header_label.font())
+        header_font.setBold(True)
+        header_font.setPointSize(max(11, header_font.pointSize() + 1))
+        self.header_label.setFont(header_font)
+        root.addWidget(self.header_label)
+
+        self.subtitle_label = QLabel(
+            "Define concrete goals (impact 1–5). Tasks automatically align to your goals."
+        )
+        self.subtitle_label.setWordWrap(True)
+        root.addWidget(self.subtitle_label)
+
+        # Add goal bar
+        add_row = QHBoxLayout()
+        self.goal_input = QLineEdit()
+        self.goal_input.setPlaceholderText("Atomic goal (e.g. 'Learn Docker')")
+        self.goal_input.returnPressed.connect(self._on_add_goal)
+
+        self.impact_combo = _make_impact_combo(3)
+
+        self.add_goal_button = QPushButton()
+        self.add_goal_button.setIcon(get_icon("add"))
+        self.add_goal_button.setText("Add Goal")
+        self.add_goal_button.clicked.connect(self._on_add_goal)
+
+        add_row.addWidget(self.goal_input, stretch=1)
+        add_row.addWidget(QLabel("Impact:"))
+        add_row.addWidget(self.impact_combo)
+        add_row.addWidget(self.add_goal_button)
+        root.addLayout(add_row)
+
+        # Goals table
+        self.goals_table = QTableWidget(0, 6)
+        self.goals_table.setHorizontalHeaderLabels(
+            ["Goal", "Impact", "Status", "Pending", "Last Done", "Snoozed"]
+        )
+        self.goals_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.goals_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.goals_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.goals_table.verticalHeader().setVisible(False)
+        self.goals_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        for col in range(1, 6):
+            self.goals_table.horizontalHeader().setSectionResizeMode(
+                col, QHeaderView.ResizeToContents
+            )
+        root.addWidget(self.goals_table, stretch=1)
+
+        # Actions row
+        actions_row = QHBoxLayout()
+        self.edit_impact_button = QPushButton()
+        self.edit_impact_button.setIcon(get_icon("edit"))
+        self.edit_impact_button.setText("Edit Goal / Impact")
+        self.edit_impact_button.clicked.connect(self._on_edit_goal)
+
+        self.snooze_button = QPushButton()
+        self.snooze_button.setIcon(get_icon("snooze"))
+        self.snooze_button.setText("Snooze / Unsnooze")
+        self.snooze_button.clicked.connect(self._on_snooze_goal)
+
+        self.delete_button = QPushButton()
+        self.delete_button.setIcon(get_icon("remove_task"))
+        self.delete_button.setText("Delete")
+        self.delete_button.clicked.connect(self._on_delete_goal)
+
+        self.refresh_button = QPushButton()
+        self.refresh_button.setIcon(get_icon("refresh"))
+        self.refresh_button.setText("Refresh")
+        self.refresh_button.clicked.connect(self.refresh_goals)
+
+        actions_row.addWidget(self.edit_impact_button)
+        actions_row.addWidget(self.snooze_button)
+        actions_row.addWidget(self.delete_button)
+        actions_row.addWidget(self.refresh_button)
+        actions_row.addStretch(1)
+        root.addLayout(actions_row)
+
+        self.status_label = QLabel("")
+        self.status_label.setTextFormat(Qt.PlainText)
+        self.status_label.setWordWrap(True)
+        root.addWidget(self.status_label)
+
+        self.refresh_theme()
+        self.refresh_goals()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_goals()
+
+    def refresh_theme(self, tokens=None):
+        if tokens is None:
+            tokens = get_current_theme_tokens()
+        primary = tokens.get("sys_color_primary", "#00d9ff")
+        text_secondary = tokens.get("sys_color_text_secondary", "#b3d4ff")
+        self.header_label.setStyleSheet(f"font-size: 16px; font-weight: bold; color: {primary};")
+        self.subtitle_label.setStyleSheet(f"font-size: 12px; color: {text_secondary};")
+
+    def refresh_goals(self, *, today: date | None = None) -> None:
+        current_day = today or date.today()
+        goals = load_goals()
+        settings = load_goal_settings()
+        all_tasks = load_all_goal_tasks(default_date=current_day)
+
+        self.goals_table.setRowCount(len(goals))
+        for row, goal in enumerate(goals):
+            status = evaluate_goal(goal, all_tasks, current_day, settings)
+            state_label, state_color = _GOAL_STATE_DISPLAY.get(
+                status.state, (status.state.value.upper(), "#d6e7ff")
+            )
+
+            goal_item = QTableWidgetItem(goal.text)
+            goal_item.setData(Qt.UserRole, goal.id)
+
+            impact_item = QTableWidgetItem(f"{goal.impact}/5")
+            impact_item.setTextAlignment(Qt.AlignCenter)
+
+            status_item = QTableWidgetItem(state_label)
+            status_item.setTextAlignment(Qt.AlignCenter)
+            status_item.setForeground(QColor(state_color))
+            if status.message:
+                status_item.setToolTip(status.message)
+                goal_item.setToolTip(status.message)
+
+            pending_item = QTableWidgetItem(str(status.pending_count))
+            pending_item.setTextAlignment(Qt.AlignCenter)
+
+            last_done_item = QTableWidgetItem(f"{status.days_since_completion}d ago")
+            last_done_item.setTextAlignment(Qt.AlignCenter)
+
+            snoozed_text = (
+                goal.snooze_until.isoformat()
+                if is_snoozed(goal, current_day) and goal.snooze_until
+                else "—"
+            )
+            snoozed_item = QTableWidgetItem(snoozed_text)
+            snoozed_item.setTextAlignment(Qt.AlignCenter)
+
+            self.goals_table.setItem(row, 0, goal_item)
+            self.goals_table.setItem(row, 1, impact_item)
+            self.goals_table.setItem(row, 2, status_item)
+            self.goals_table.setItem(row, 3, pending_item)
+            self.goals_table.setItem(row, 4, last_done_item)
+            self.goals_table.setItem(row, 5, snoozed_item)
+
+    def _selected_goal_id(self) -> str | None:
+        row = self.goals_table.currentRow()
+        if row < 0:
+            self.status_label.setText("Select a goal first.")
+            return None
+        item = self.goals_table.item(row, 0)
+        return item.data(Qt.UserRole) if item is not None else None
+
+    def _on_add_goal(self) -> None:
+        text = self.goal_input.text().strip()
+        if not text:
+            self.status_label.setText("Goal text is required.")
+            return
+        impact = int(self.impact_combo.currentData() or 3)
+        try:
+            created = add_goal(text, impact, embedder=self._embedder)
+        except (ValueError, OSError) as exc:
+            self.status_label.setText(f"Could not add goal: {exc}")
+            return
+        self.goal_input.clear()
+        _select_combo_value(self.impact_combo, 3)
+        self.status_label.setText(
+            f"Added goal '{created.text}' (impact {created.impact}/5)."
+        )
+        self.refresh_goals()
+        self.goals_changed.emit()
+
+    def _on_edit_goal(self) -> None:
+        goal_id = self._selected_goal_id()
+        if not goal_id:
+            return
+        goal = next((g for g in load_goals() if g.id == goal_id), None)
+        if goal is None:
+            self.status_label.setText("Goal not found.")
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Edit Goal")
+        dialog.setModal(True)
+        form = QFormLayout(dialog)
+
+        text_edit = QLineEdit(goal.text)
+        impact_combo = _make_impact_combo(goal.impact)
+        form.addRow("Goal:", text_edit)
+        form.addRow("Impact (1–5):", impact_combo)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+
+        if dialog.exec() != QDialog.Accepted:
+            return
+        new_text = text_edit.text().strip()
+        if not new_text:
+            self.status_label.setText("Goal text is required.")
+            return
+        new_impact = int(impact_combo.currentData() or goal.impact)
+        try:
+            updated = update_goal(
+                goal_id,
+                text=new_text,
+                impact=new_impact,
+                embedder=self._embedder,
+            )
+            self.status_label.setText(
+                f"Updated '{updated.text}' (impact {updated.impact}/5)."
+            )
+            self.refresh_goals()
+            self.goals_changed.emit()
+        except (ValueError, OSError) as exc:
+            self.status_label.setText(f"Could not update goal: {exc}")
+
+    def _on_snooze_goal(self) -> None:
+        goal_id = self._selected_goal_id()
+        if not goal_id:
+            return
+        goal = next((g for g in load_goals() if g.id == goal_id), None)
+        if goal is None:
+            self.status_label.setText("Goal not found.")
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Snooze Goal Reminders")
+        dialog.setModal(True)
+        form = QFormLayout(dialog)
+
+        duration_combo = QComboBox()
+        duration_combo.addItem("3 days", 3)
+        duration_combo.addItem("7 days", 7)
+        duration_combo.addItem("14 days", 14)
+        duration_combo.addItem("Clear snooze", 0)
+        form.addRow(f"Goal '{goal.text}':", duration_combo)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+
+        if dialog.exec() != QDialog.Accepted:
+            return
+        days = int(duration_combo.currentData())
+        try:
+            if days == 0:
+                cleared = update_goal(goal_id, clear_snooze=True)
+                self.status_label.setText(f"Cleared snooze for '{cleared.text}'.")
+            else:
+                snoozed = snooze_goal(goal_id, days)
+                self.status_label.setText(
+                    f"Snoozed '{snoozed.text}' until {snoozed.snooze_until}."
+                )
+            self.refresh_goals()
+            self.goals_changed.emit()
+        except (ValueError, OSError) as exc:
+            self.status_label.setText(f"Could not snooze goal: {exc}")
+
+    def _on_delete_goal(self) -> None:
+        goal_id = self._selected_goal_id()
+        if not goal_id:
+            return
+        goal = next((g for g in load_goals() if g.id == goal_id), None)
+        if goal is None:
+            self.status_label.setText("Goal not found.")
+            return
+        answer = QMessageBox.question(
+            self,
+            "Delete Goal",
+            f"Delete goal '{goal.text}'? Any linked tasks will be unlinked.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.delete_goal_by_id(goal_id)
+
+    def delete_goal_by_id(self, goal_id: str) -> None:
+        """Remove ``goal_id``, refresh the table, and emit ``goals_changed``."""
+        try:
+            removed = remove_goal(goal_id)
+            self.status_label.setText(f"Deleted goal '{removed.text}'.")
+            self.refresh_goals()
+            self.goals_changed.emit()
+        except (ValueError, OSError) as exc:
+            self.status_label.setText(f"Could not delete goal: {exc}")
+
+
+class GoalRemindersDialog(QDialog):
+    """Non-modal startup dialog presenting due ``STALLED`` / ``EMPTY`` goal reminders."""
+
+    manage_goals_requested = Signal()
+    snoozed = Signal()
+
+    def __init__(
+        self,
+        reminders: list[tuple],
+        *,
+        today: date | None = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("Goal Neglect Reminders")
+        self.setMinimumSize(QSize(560, 260))
+        self._today = today or date.today()
+        self._row_status_labels: dict[str, QLabel] = {}
+
+        root = QVBoxLayout(self)
+        heading = QLabel("Goals needing attention")
+        heading_font = QFont(heading.font())
+        heading_font.setBold(True)
+        heading_font.setPointSize(max(11, heading_font.pointSize() + 1))
+        heading.setFont(heading_font)
+        root.addWidget(heading)
+
+        for goal, status in reminders:
+            row_frame = QFrame()
+            row_frame.setFrameShape(QFrame.StyledPanel)
+            row_layout = QHBoxLayout(row_frame)
+            row_layout.setContentsMargins(8, 6, 8, 6)
+
+            state_label, state_color = _GOAL_STATE_DISPLAY.get(
+                status.state, (status.state.value.upper(), "#f59e0b")
+            )
+            badge = QLabel(state_label)
+            badge.setStyleSheet(
+                f"padding: 2px 6px; border-radius: 3px; font-weight: bold; "
+                f"font-size: 11px; color: #04121a; background-color: {state_color};"
+            )
+            row_layout.addWidget(badge)
+
+            msg_label = QLabel(f"{status.message} (impact {goal.impact}/5)")
+            msg_label.setTextFormat(Qt.PlainText)
+            msg_label.setWordWrap(True)
+            row_layout.addWidget(msg_label, stretch=1)
+            self._row_status_labels[goal.id] = msg_label
+
+            snooze_3 = QPushButton("Snooze 3d")
+            snooze_3.clicked.connect(
+                lambda _checked=False, gid=goal.id: self.snooze_goal_for(gid, 3)
+            )
+            snooze_7 = QPushButton("Snooze 7d")
+            snooze_7.clicked.connect(
+                lambda _checked=False, gid=goal.id: self.snooze_goal_for(gid, 7)
+            )
+            row_layout.addWidget(snooze_3)
+            row_layout.addWidget(snooze_7)
+            root.addWidget(row_frame)
+
+        root.addStretch(1)
+
+        footer = QHBoxLayout()
+        manage_btn = QPushButton("Manage Goals")
+        manage_btn.setIcon(get_icon("goals"))
+        manage_btn.clicked.connect(self._on_manage_goals)
+
+        dismiss_btn = QPushButton("Dismiss")
+        dismiss_btn.setIcon(get_icon("close"))
+        dismiss_btn.clicked.connect(self.close)
+
+        footer.addWidget(manage_btn)
+        footer.addStretch(1)
+        footer.addWidget(dismiss_btn)
+        root.addLayout(footer)
+
+    def snooze_goal_for(self, goal_id: str, days: int) -> None:
+        updated = snooze_goal(goal_id, days, today=self._today)
+        label = self._row_status_labels.get(goal_id)
+        if label is not None:
+            label.setText(
+                f"Snoozed '{updated.text}' until {updated.snooze_until}."
+            )
+        self.snoozed.emit()
+
+    def _on_manage_goals(self) -> None:
+        self.manage_goals_requested.emit()
+        self.close()
 
 
 class OnboardingWindow(QWidget):

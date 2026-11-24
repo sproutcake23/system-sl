@@ -64,7 +64,7 @@ Each task is placed into an Eisenhower-style quadrant:
 
 ## NLP Vectorizer
 
-Uses spaCy to convert your onboarding answers and task history into a 300-dimensional user profile vector with temporal decay, so the SYSTEM learns your preferences over time.
+Uses `all-MiniLM-L6-v2` (via `sentence-transformers`) to convert your onboarding answers and task history into a 384-dimensional user profile vector with temporal decay, so the SYSTEM learns your preferences over time.
 
 ## AI Chatbot
 

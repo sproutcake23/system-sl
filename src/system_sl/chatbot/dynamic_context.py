@@ -93,6 +93,39 @@ def load_persona_summary() -> str:
         return "No player profile on file yet."
 
 
+def load_goals_summary() -> str:
+    """Return a concise summary of active atomic goals from ``goals.json``."""
+    try:
+        from system_sl.core.goals import load_goals
+
+        goals = load_goals()
+    except Exception:
+        logger.debug("could not read goals", exc_info=True)
+        return "none set"
+    if not goals:
+        return "none set"
+    parts = [f"{g.text} (impact {g.impact}/5)" for g in goals]
+    summary = "; ".join(parts)
+    if len(summary) > MAX_PERSONA_CHARS:
+        summary = summary[: MAX_PERSONA_CHARS - 1].rstrip() + "…"
+    return summary
+
+
+def _priority_mode_summary() -> Optional[str]:
+    """Return current context and low-energy status from ``prioritize.json`` if present."""
+    try:
+        from system_sl.utils import load_data, get_tasks_file_path
+
+        data = load_data(get_tasks_file_path("prioritize.json"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not data.get("context"):
+        return None
+    ctx = str(data.get("context") or "growth").upper()
+    low_energy = "ON" if data.get("low_energy") else "OFF"
+    return f"Priority Context: {ctx} (low-energy: {low_energy})"
+
+
 # =============================================================================
 # TASKS
 # =============================================================================
@@ -183,6 +216,9 @@ def load_top_tasks(top_n: int = TOP_TASK_COUNT) -> list[dict]:
         title = str(task.get("title") or "")
         ranked = _ranked_entry(task, priorities)
         if ranked:
+            rank = ranked.get("rank")
+            if isinstance(rank, int) and not isinstance(rank, bool):
+                return (0, float(rank), title)
             try:
                 score = float(ranked.get("score") or 0)
             except (TypeError, ValueError):
@@ -223,7 +259,11 @@ def build_context_block(
         "[CONTEXT — the Player's current state, refreshed every turn]",
         f"Now: {moment.strftime('%Y-%m-%d %H:%M')} ({moment.strftime('%A')})",
         f"Persona: {load_persona_summary()}",
+        f"Goals: {load_goals_summary()}",
     ]
+    mode_line = _priority_mode_summary()
+    if mode_line:
+        lines.append(mode_line)
 
     priorities = _priority_index()
     tasks = load_top_tasks(top_n)

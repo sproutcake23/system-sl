@@ -20,6 +20,11 @@ def main() -> int:
     from system_sl.utils.nlp_migration import cleanup_legacy_nlp
 
     cleanup_legacy_nlp()
+    args = sys.argv[1:]
+    if "--cli" in args or (args and args[0] == "cli"):
+        from system_sl.frontend.cli import main as cli_main
+        return cli_main()
+
     from system_sl.utils.audio_manager import initialize_audio
 
     initialize_audio()

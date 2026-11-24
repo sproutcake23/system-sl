@@ -79,7 +79,7 @@ Then check what it wrote to the config directory:
 | File | Meaning |
 |---|---|
 | `prioritize.json` | Ranking succeeded; `all_tasks_ranked` should be non-empty |
-| `vector_cache.json` | The spaCy model loaded from the bundle |
+| `vector_cache.json` | The persona vector (384-dim `all-MiniLM-L6-v2` embedding) written from your profile |
 | `task_order.json` | Manual task order was persisted |
 | Any `Traceback` on stdout | A failure, even if the UI looks fine |
 
