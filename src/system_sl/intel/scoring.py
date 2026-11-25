@@ -81,7 +81,7 @@ def _article_terms(article: dict) -> set[str]:
 def _keyword_component(article_terms: set[str], profile: dict[str, float], scale: float = 25.0) -> tuple[float, list[str]]:
     if not profile:
         return 0.0, []
-    matched = [(term, weight) for term, weight in profile.items() if term in article_terms]
+    matched = [(term, min(weight, 2.0)) for term, weight in profile.items() if term in article_terms]
     if not matched:
         return 0.0, []
     matched.sort(key=lambda item: (item[1], len(item[0])), reverse=True)

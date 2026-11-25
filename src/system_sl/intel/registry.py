@@ -16,12 +16,13 @@ import re
 from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
+from system_sl.intel.constants import (
+    MAX_INTERVAL_MINUTES,
+    MIN_INTERVAL_MINUTES,
+)
 from system_sl.intel.sources import DEFAULT_SOURCES, SOURCE_TYPES, NewsSource
 from system_sl.intel.topics import GENERAL_TOPIC
 
-MIN_INTERVAL_MINUTES = 15
-MAX_INTERVAL_MINUTES = 7 * 24 * 60
-DEFAULT_INTERVAL_MINUTES = 6 * 60
 SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 
 BUILTIN_IDS = frozenset(source.id for source in DEFAULT_SOURCES)

@@ -19,6 +19,73 @@ from system_sl.utils.paths import get_tasks_file_path
 EXPECTED_PERSONA_ANSWERS = 10
 EXPIRED_TASK_GRACE_DAYS = 30
 
+# Generic English words that carry little topical signal. A persona answer like
+# "I want to build better habits and learn to work with people" should not make
+# "Meta lays off people to build better tools" look like a personal match.
+PERSONA_STOPWORDS = frozenset({
+    "build", "builds", "building", "built",
+    "better", "best", "good", "great", "bad", "worst",
+    "people", "person", "persons",
+    "work", "works", "working", "worker",
+    "learn", "learns", "learning", "learned",
+    "way", "ways", "method", "methods",
+    "system", "systems",
+    "tool", "tools", "tooling",
+    "help", "helps", "helping", "helped",
+    "make", "makes", "making", "made",
+    "use", "uses", "using", "used",
+    "want", "wants", "wanted", "need", "needs",
+    "like", "likes", "liked",
+    "know", "knows", "knowing", "knew",
+    "think", "thinks", "thinking", "thought",
+    "feel", "feels", "feeling", "felt",
+    "see", "sees", "seeing", "saw",
+    "get", "gets", "getting", "got",
+    "go", "goes", "going", "went",
+    "come", "comes", "coming", "came",
+    "look", "looks", "looking", "looked",
+    "try", "tries", "trying", "tried",
+    "start", "starts", "starting", "started",
+    "stop", "stops", "stopping", "stopped",
+    "keep", "keeps", "keeping", "kept",
+    "let", "lets", "letting",
+    "run", "runs", "running", "ran",
+    "set", "sets", "setting",
+    "put", "puts", "putting",
+    "take", "takes", "taking", "took",
+    "give", "gives", "giving", "gave",
+    "say", "says", "saying", "said",
+    "tell", "tells", "telling", "told",
+    "ask", "asks", "asking", "asked",
+    "show", "shows", "showing", "showed",
+    "find", "finds", "finding", "found",
+    "become", "becomes", "becoming", "became",
+    "leave", "leaves", "leaving", "left",
+    "call", "calls", "calling", "called",
+    "seem", "seems", "seeming", "seemed",
+    "turn", "turns", "turning", "turned",
+    "play", "plays", "playing", "played",
+    "move", "moves", "moving", "moved",
+    "live", "lives", "living", "lived",
+    "believe", "believes", "believing", "believed",
+    "hold", "holds", "holding", "held",
+    "bring", "brings", "bringing", "brought",
+    "happen", "happens", "happening", "happened",
+    "write", "writes", "writing", "wrote",
+    "sit", "sits", "sitting", "sat",
+    "stand", "stands", "standing", "stood",
+    "lose", "loses", "losing", "lost",
+    "send", "sends", "sending", "sent",
+    "meet", "meets", "meeting", "met",
+    "read", "reads", "reading",
+    "pay", "pays", "paying", "paid",
+    "cost", "costs", "costing",
+    "grow", "grows", "growing", "grew",
+    "fall", "falls", "falling", "fell",
+    "raise", "raises", "raising", "raised",
+    "meet", "meets", "meeting", "met",
+})
+
 
 @dataclass
 class PersonaSignal:
@@ -59,6 +126,8 @@ def _read_json(path: Path | str | None, default):
 
 def _add_terms(profile: dict[str, float], text: str, weight: float) -> None:
     for term in terms(text):
+        if term in PERSONA_STOPWORDS:
+            continue
         old = profile.get(term, 0.0)
         profile[term] = max(old, weight) if " " in term else old + weight
 

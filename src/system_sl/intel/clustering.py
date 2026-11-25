@@ -29,9 +29,9 @@ from system_sl.intel.sources import canonicalize_url, parse_published, title_sim
 from system_sl.intel.topics import STOPWORDS, normalize_text, tokenize
 
 STORY_WINDOW_HOURS = 72
-STORY_THRESHOLD = 0.50
+STORY_THRESHOLD = 0.45
 SYNDICATION_THRESHOLD = 0.93
-MIN_SHARED_TERMS = 2
+MIN_SHARED_TERMS = 1
 MAX_CLUSTER_MEMBERS = 8
 
 GENERIC_TERMS = frozenset(
@@ -263,14 +263,27 @@ def story_similarity(
     )
     left_terms = title_terms(left)
     right_terms = title_terms(right)
+
+    def _is_non_entity(term: str) -> bool:
+        """A term counts as non-entity if it isn't a known entity and, for
+        bigrams, at least one word isn't an entity or generic word."""
+        if term in KNOWN_ENTITIES:
+            return False
+        if " " in term:
+            return any(
+                word not in KNOWN_ENTITIES and word not in GENERIC_TERMS
+                for word in term.split()
+            )
+        return term not in GENERIC_TERMS
+
+    # Shared non-entity terms: proper nouns alone (Apple iPhone) must not be
+    # enough to merge two different events about the same product.
     shared = {
         term
         for term in (left_terms & right_terms)
-        if " " not in term and term not in GENERIC_TERMS
+        if _is_non_entity(term)
     }
-    shared_bigrams = {
-        term for term in (left_terms & right_terms) if " " in term
-    }
+    shared_bigrams = {term for term in shared if " " in term}
 
     if raw_title_ratio >= SYNDICATION_THRESHOLD:
         # Identical or near-identical wording is a syndicated copy.
@@ -376,7 +389,13 @@ def cluster_articles(
     window_hours: float = STORY_WINDOW_HOURS,
     threshold: float = STORY_THRESHOLD,
 ) -> list[dict]:
-    """Group articles into story clusters and return them, newest first."""
+    """Group articles into story clusters and return them, newest first.
+
+    Terms and entities are precomputed once per article. Candidates are found
+    by blocking on shared terms, and each candidate article is compared only
+    against each cluster's primary article (not every member), keeping the
+    pass linear-ish in the number of articles.
+    """
     items = [article for article in articles if isinstance(article, dict)]
     items.sort(
         key=lambda article: (
@@ -386,14 +405,20 @@ def cluster_articles(
         reverse=True,
     )
 
+    # Precompute features once per article.
+    prepared: list[tuple[dict, set[str], set[str]]] = []
+    for article in items:
+        article = dict(article)
+        prepared.append(
+            (article, significant_terms(article), entities(article))
+        )
+
     clusters: list[dict] = []  # internal: {"members", "kind", "similarity"}
     term_index: dict[str, list[int]] = {}
 
-    for article in items:
-        article = dict(article)
-        terms = significant_terms(article)
+    for article, article_terms, article_entities in prepared:
         candidate_indexes: set[int] = set()
-        for term in terms:
+        for term in article_terms:
             candidate_indexes.update(term_index.get(term, ()))
 
         best_index: Optional[int] = None
@@ -401,10 +426,13 @@ def cluster_articles(
         best_kind = ""
         for index in candidate_indexes:
             cluster = clusters[index]
-            for member in cluster["members"]:
-                score, kind = story_similarity(article, member, window_hours=window_hours)
-                if score > best_score:
-                    best_index, best_score, best_kind = index, score, kind
+            primary = cluster["members"][0]
+            # Compare against the cluster's primary only, not every member.
+            score, kind = story_similarity(
+                article, primary, window_hours=window_hours
+            )
+            if score > best_score:
+                best_index, best_score, best_kind = index, score, kind
 
         if (
             best_index is not None
@@ -415,7 +443,7 @@ def cluster_articles(
             cluster["members"].append(article)
             cluster["similarity"] = max(cluster["similarity"], best_score)
             cluster["kind"] = _merge_kind(cluster["kind"], best_kind)
-            for term in terms:
+            for term in article_terms:
                 bucket = term_index.setdefault(term, [])
                 if best_index not in bucket:
                     bucket.append(best_index)
@@ -429,7 +457,7 @@ def cluster_articles(
                 "similarity": 1.0 if best_kind == "duplicate" else 0.0,
             }
         )
-        for term in terms:
+        for term in article_terms:
             term_index.setdefault(term, []).append(index)
 
     finalized = [
