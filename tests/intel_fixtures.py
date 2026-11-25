@@ -6,7 +6,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from system_sl.intel.sources import FetchResult, NewsSource
+from system_sl.intel.net_safety import AllowAllUrls  # noqa: F401 - re-exported for tests
+from system_sl.intel.sources import FetchResult, NewsSource, SourceFetchOutcome
 from system_sl.intel.summaries import fallback_summary
 
 NOW = datetime(2026, 11, 12, 9, 0, tzinfo=timezone.utc)
@@ -196,15 +197,41 @@ class FakeFetcher:
         self.exc = exc
         self.calls = 0
 
-    def __call__(self, sources):
+    def __call__(self, sources, *, state=None, now=None):
         self.calls += 1
         if self.exc is not None:
             raise self.exc
+        source_list = list(sources)
+        outcomes = []
+        for source in source_list:
+            failed = any(
+                error.startswith(f"{source.name}:") or source.name in error
+                for error in self.errors
+            )
+            if failed:
+                outcomes.append(
+                    SourceFetchOutcome(
+                        source.id,
+                        source.name,
+                        "failed",
+                        error=next(
+                            (
+                                error.split(":", 1)[1].strip()
+                                for error in self.errors
+                                if error.startswith(f"{source.name}:")
+                            ),
+                            "fetch failed",
+                        ),
+                    )
+                )
+            else:
+                outcomes.append(SourceFetchOutcome(source.id, source.name, "ok"))
         return FetchResult(
             articles=self.articles,
             errors=self.errors,
-            attempted=len(list(sources)),
-            succeeded=0 if self.errors else len(list(sources)),
+            attempted=len(source_list),
+            succeeded=0 if self.errors else len(source_list),
+            outcomes=outcomes,
         )
 
 

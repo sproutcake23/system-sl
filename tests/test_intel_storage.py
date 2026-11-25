@@ -18,7 +18,8 @@ class StorageTests(unittest.TestCase):
 
     def test_config_defaults(self):
         config = self.store.load_config()
-        self.assertTrue(config["enabled"])
+        self.assertFalse(config["enabled"])
+        self.assertFalse(config["ai_summaries"])
         self.assertEqual(config["preferred_topics"], [])
         self.assertEqual(config["max_articles"], 9)
 
@@ -33,7 +34,7 @@ class StorageTests(unittest.TestCase):
 
     def test_corrupt_json_falls_back(self):
         Path(self.temp.name, "intel_config.json").write_text("{broken", encoding="utf-8")
-        self.assertTrue(self.store.load_config()["enabled"])
+        self.assertFalse(self.store.load_config()["enabled"])
         Path(self.temp.name, "intel_articles.json").write_text("[]", encoding="utf-8")
         self.assertEqual(self.store.load_articles(), [])
 

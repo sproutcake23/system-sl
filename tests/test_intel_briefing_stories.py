@@ -15,6 +15,7 @@ from tests.intel_fixtures import (
     NOW as FIXTURE_NOW,
     SOURCE,
     AllowAllRobots,
+    AllowAllUrls,
     FakeFetcher,
     FakeResponse,
     FakeSession,
@@ -85,6 +86,7 @@ class BriefingTestCase(unittest.TestCase):
         self.completed_path = self.root / "completed_tasks.json"
         self.tasks_path.write_text("[]", encoding="utf-8")
         self.completed_path.write_text("[]", encoding="utf-8")
+        self.store.update_config(enabled=True, ai_summaries=True)
 
     def service(self, fetcher=None, *, sources=(SOURCE,), **kwargs):
         return BriefingService(
@@ -183,6 +185,7 @@ class ExtractionBriefingTests(BriefingTestCase):
                 }
             ),
             robots=AllowAllRobots(),
+            url_guard=AllowAllUrls(),
             clock=lambda: NOW,
         )
         briefing = self.service(
@@ -209,6 +212,7 @@ class ExtractionBriefingTests(BriefingTestCase):
             self.store,
             session=FakeSession({}),
             robots=AllowAllRobots(),
+            url_guard=AllowAllUrls(),
             clock=lambda: NOW,
         )
         briefing = self.service(
@@ -231,6 +235,7 @@ class ExtractionBriefingTests(BriefingTestCase):
                 }
             ),
             robots=AllowAllRobots(),
+            url_guard=AllowAllUrls(),
             clock=lambda: NOW,
         )
         briefing = self.service(
@@ -257,6 +262,7 @@ class ExtractionBriefingTests(BriefingTestCase):
                 }
             ),
             robots=AllowAllRobots(),
+            url_guard=AllowAllUrls(),
             clock=lambda: NOW,
         )
         briefing = self.service(
@@ -338,7 +344,7 @@ class SchedulingBriefingTests(BriefingTestCase):
             def __init__(self):
                 self.calls = 0
 
-            def __call__(self, sources):
+            def __call__(self, sources, *, state=None, now=None):
                 self.calls += 1
                 return FetchResult(
                     articles=[],

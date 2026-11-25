@@ -21,6 +21,7 @@ from system_sl.intel.sources import NewsSource
 from system_sl.intel.storage import IntelStore
 from tests.intel_fixtures import (
     AllowAllRobots,
+    AllowAllUrls,
     BlockAllRobots,
     FakeResponse,
     FakeSession,
@@ -124,6 +125,7 @@ class ContentExtractorTests(unittest.TestCase):
             session=session,
             robots=robots if robots is not None else AllowAllRobots(),
             max_bytes=max_bytes,
+            url_guard=AllowAllUrls(),
             clock=lambda: self.now,
         )
 
@@ -253,7 +255,7 @@ class ContentExtractorTests(unittest.TestCase):
                 )
             }
         )
-        policy = RobotsPolicy(session=session)
+        policy = RobotsPolicy(session=session, url_guard=AllowAllUrls())
         self.assertFalse(policy.allowed("https://publisher.example.com/private/story"))
         self.assertTrue(policy.allowed("https://publisher.example.com/public/story"))
         # A second check reuses the cached robots result.
@@ -261,7 +263,7 @@ class ContentExtractorTests(unittest.TestCase):
         self.assertEqual(len(session.calls), 1)
 
     def test_unavailable_robots_does_not_block_extraction(self):
-        policy = RobotsPolicy(session=FakeSession({}))
+        policy = RobotsPolicy(session=FakeSession({}), url_guard=AllowAllUrls())
         self.assertTrue(policy.allowed("https://unknown.example.com/story"))
 
     def test_status_for_reports_excerpt_or_failure_without_network(self):

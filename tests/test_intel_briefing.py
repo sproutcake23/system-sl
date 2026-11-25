@@ -32,6 +32,7 @@ class BriefingTests(unittest.TestCase):
         self.completed_path = self.root / "completed_tasks.json"
         self.tasks_path.write_text("[]", encoding="utf-8")
         self.completed_path.write_text("[]", encoding="utf-8")
+        self.store.update_config(enabled=True, ai_summaries=True, extract_full_articles=False)
 
     def service(self, fetcher=None, summarizer=None, **kwargs):
         return BriefingService(

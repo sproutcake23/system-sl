@@ -405,17 +405,6 @@ class HealthTrackerTests(unittest.TestCase):
         headers = self.tracker.conditional_headers(self.source.id)
         self.assertEqual(headers, {"etag": '"v1"', "last_modified": "date"})
 
-    def test_legacy_errors_still_move_health(self):
-        self.tracker.record_legacy(
-            [self.source],
-            ["Source s1: connection refused"],
-            now=NOW,
-            default_interval_minutes=60,
-        )
-        health = self.tracker.get(self.source.id)
-        self.assertEqual(health["availability"], HEALTH_DEGRADED)
-        self.assertEqual(health["consecutive_failures"], 1)
-
     def test_credibility_is_independent_of_availability(self):
         for _ in range(5):
             self.record_fail()

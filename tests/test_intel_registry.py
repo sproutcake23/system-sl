@@ -179,7 +179,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(definition["name"], "Example Feed")
         self.assertEqual(definition["homepage"], "https://example.com")
         self.assertEqual(definition["reliability"], 100)
-        self.assertEqual(definition["interval_minutes"], 15)
+        self.assertEqual(definition["interval_minutes"], 5)
         self.assertEqual(definition["type"], "rss")
 
     def test_slugify_produces_safe_ids(self):
