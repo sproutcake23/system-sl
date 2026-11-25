@@ -383,7 +383,7 @@ class MainWindow(QMainWindow):
         self.intel_open_button.setIcon(get_icon("intel"))
         self.intel_open_button.clicked.connect(self.open_intel_window)
 
-        self.intel_preferences_button = QPushButton("Daily Intel Sources & Topics")
+        self.intel_preferences_button = QPushButton("Daily Intel Sources && Topics")
         self.intel_preferences_button.setIcon(get_icon("settings"))
         self.intel_preferences_button.clicked.connect(self._open_intel_preferences)
 
@@ -654,7 +654,7 @@ class MainWindow(QMainWindow):
         if self.intel_scheduler is not None:
             self.intel_scheduler.stop()
         if self.intel_window is not None:
-            self.intel_window.shutdown(wait_ms=12000)
+            self.intel_window.shutdown()
 
     def _exit_from_tray(self):
         self._allow_exit = True

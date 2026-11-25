@@ -69,6 +69,11 @@ CONTENT_STATUS_META = {
 }
 
 
+def _button_text(text: str) -> str:
+    """Escape ampersands so they are shown literally, not as Qt mnemonics."""
+    return text.replace("&", "&&")
+
+
 def _clean(value: object, fallback: str = "") -> str:
     if value is None:
         return fallback
@@ -104,7 +109,7 @@ def _label(text: str, object_name: str, *, wrap: bool = True) -> QLabel:
     label.setObjectName(object_name)
     label.setWordWrap(wrap)
     label.setTextFormat(Qt.TextFormat.PlainText)
-    label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+    label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
     return label
 
 
@@ -392,7 +397,7 @@ class IntelPreferencesDialog(QDialog):
         topics_grid.setHorizontalSpacing(8)
         topics_grid.setVerticalSpacing(4)
         for index, topic in enumerate(TOPICS):
-            check = QCheckBox(topic)
+            check = QCheckBox(_button_text(topic))
             self._topic_checks[topic] = check
             topics_grid.addWidget(check, index // 2, index % 2)
         root.addLayout(topics_grid)
@@ -456,7 +461,7 @@ class IntelPreferencesDialog(QDialog):
             row_layout.setContentsMargins(0, 0, 0, 0)
             row_layout.setSpacing(8)
 
-            check = QCheckBox(source.get("name") or source.get("id") or "Source")
+            check = QCheckBox(_button_text(source.get("name") or source.get("id") or "Source"))
             check.setToolTip(source.get("url", ""))
             self._source_checks[str(source["id"])] = check
             row_layout.addWidget(check)
@@ -609,7 +614,7 @@ class DailyIntelWindow(QWidget):
         self.refresh_button.clicked.connect(self._manual_refresh)
         header.addWidget(self.refresh_button)
 
-        self.preferences_button = QPushButton("Sources & Topics")
+        self.preferences_button = QPushButton(_button_text("Sources & Topics"))
         self.preferences_button.setIcon(get_icon("settings"))
         self.preferences_button.clicked.connect(self._open_preferences)
         header.addWidget(self.preferences_button)
@@ -680,7 +685,7 @@ class DailyIntelWindow(QWidget):
         self.enable_button.setObjectName("intelAction")
         self.enable_button.setIcon(get_icon("success"))
         self.enable_button.clicked.connect(self._enable_daily_intel)
-        self.state_preferences_button = QPushButton("Sources & Topics")
+        self.state_preferences_button = QPushButton(_button_text("Sources & Topics"))
         self.state_preferences_button.setObjectName("intelAction")
         self.state_preferences_button.setIcon(get_icon("settings"))
         self.state_preferences_button.clicked.connect(self._open_preferences)
@@ -782,6 +787,11 @@ class DailyIntelWindow(QWidget):
             self._show_disabled()
             return
 
+        # Remember the scroll position so a refresh (or a feedback click that
+        # rebuilds the view) does not jump the reader back to the top.
+        scroll_bar = self.scroll.verticalScrollBar()
+        scroll_value = scroll_bar.value() if scroll_bar is not None else 0
+
         self.date_label.setText(_format_date(briefing.get("date")))
         self.last_updated_label.setText(f"Last updated: {_format_timestamp(briefing.get('generated_at'))}")
 
@@ -826,6 +836,12 @@ class DailyIntelWindow(QWidget):
                 self.content_layout.addWidget(card)
         self.content_layout.addStretch(1)
         self._update_suggestion(briefing.get("meta", {}))
+
+        # Restore the scroll position once the layout has settled.
+        if scroll_bar is not None and scroll_value > 0:
+            from PyQt6.QtCore import QTimer
+
+            QTimer.singleShot(0, lambda: scroll_bar.setValue(scroll_value))
 
     def _visible_entries(self, entries: object) -> list[dict]:
         if not isinstance(entries, list):
@@ -939,7 +955,7 @@ class DailyIntelWindow(QWidget):
         self._topic_buttons = {}
         preferred = set(self.service.get_config().get("preferred_topics", []))
         for index, topic in enumerate(TOPICS):
-            button = QPushButton(topic)
+            button = QPushButton(_button_text(topic))
             button.setObjectName("intelChip")
             button.setCheckable(True)
             button.setChecked(topic in preferred)

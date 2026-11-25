@@ -162,11 +162,11 @@ class DailyIntelScheduler(QObject):
         self.timer.stop()
         for worker in (self._worker, self._collect_worker):
             if worker is not None and worker.isRunning():
-                # Network calls cannot be interrupted safely; give the worker
-                # a short grace period. It is a daemon thread, so an unfinished
-                # request cannot keep the process alive or crash Qt on exit.
+                # Workers are daemon threads: an in-flight request cannot keep
+                # the process alive or crash Qt on exit. Wait only briefly so
+                # quitting does not freeze the UI.
                 worker.requestInterruption()
-                worker.wait(2000)
+                worker.wait(250)
 
     def _on_result(self, briefing) -> None:
         self.briefingReady.emit(briefing)
