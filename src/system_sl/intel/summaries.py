@@ -30,6 +30,27 @@ def _context_hash(context: str) -> str:
     return hashlib.sha1(context.encode("utf-8")).hexdigest()[:12]
 
 
+def _personalization_key(
+    score: dict,
+    preferred_topics,
+    *,
+    include_profile: bool,
+) -> str:
+    """Hash only the inputs that change *this* article's summary.
+
+    Hashing the whole profile context meant that adding one quest invalidated
+    every cached summary. The article's own matched terms and matched quest are
+    what actually shape its summary.
+    """
+    if not include_profile:
+        return "public"
+    terms = sorted({str(term) for term in (score.get("matched_terms") or [])})
+    quest = str(score.get("matched_task") or "")
+    topics = sorted({str(topic) for topic in (preferred_topics or [])})
+    material = "\n".join(("|".join(terms), quest, "|".join(topics)))
+    return hashlib.sha1(material.encode("utf-8")).hexdigest()[:10]
+
+
 def _message_text(response: object) -> str:
     content = getattr(response, "content", response)
     if isinstance(content, str):
@@ -199,7 +220,9 @@ class SummaryEngine:
     # Generation
     # ------------------------------------------------------------------
 
-    def _prompt(self, article: dict, context: str, score: dict) -> str:
+    def _prompt(
+        self, article: dict, context: str, score: dict, *, include_profile: bool = True
+    ) -> str:
         title = strip_html(article.get("title"))[:400]
         description = strip_html(article.get("description"))[:MAX_ARTICLE_CONTEXT]
         content = " ".join(str(article.get("content") or "").split())
@@ -220,8 +243,18 @@ class SummaryEngine:
             )
         category = str(article.get("category") or "General Technology")[:120]
         source = str(article.get("source_name") or "Unknown source")[:160]
-        matched = ", ".join(score.get("matched_terms") or []) or "none"
-        matched_quest = score.get("matched_task") or "none"
+        if include_profile:
+            matched = ", ".join(score.get("matched_terms") or []) or "none"
+            matched_quest = score.get("matched_task") or "none"
+            player_context = context[:MAX_PROFILE_CONTEXT] or (
+                "No persona or active quests are available."
+            )
+        else:
+            # The model endpoint is remote, so no persona, quest or topic
+            # context leaves this machine.
+            matched = "none"
+            matched_quest = "none"
+            player_context = "No player context is shared with this provider."
         return f"""You are the news analyst for THE SYSTEM, a personal progression desktop app.
 Write a short, factual explanation of the article below for the player.
 
@@ -248,8 +281,15 @@ Matched profile terms: {matched}
 Matched active quest: {matched_quest}
 
 PLAYER CONTEXT
-{context[:MAX_PROFILE_CONTEXT] or "No persona or active quests are available."}
+{player_context}
 """
+
+    @staticmethod
+    def _include_profile(config) -> bool:
+        """Persona/quest context may only go to a model on this machine."""
+        from system_sl.chatbot.config import _is_local_endpoint
+
+        return _is_local_endpoint(getattr(config, "base_url", ""))
 
     def _generate_ai(self, article: dict, context: str, score: dict) -> Optional[dict]:
         try:
@@ -258,12 +298,17 @@ PLAYER CONTEXT
                 return None
             if getattr(config, "provider", None) == "openai" and not getattr(config, "base_url", ""):
                 return None
+            include_profile = self._include_profile(config)
             llm = self._create_llm(config)
-            response = llm.invoke(self._prompt(article, context, score))
+            response = llm.invoke(
+                self._prompt(article, context, score, include_profile=include_profile)
+            )
             parsed = _parse_json_response(_message_text(response))
             if not parsed:
                 return None
-            parsed["personalized"] = bool(score.get("matched_task") or score.get("matched_terms"))
+            parsed["personalized"] = include_profile and bool(
+                score.get("matched_task") or score.get("matched_terms")
+            )
             parsed["generated_by"] = "ai"
             parsed["generated_at"] = _utc_now()
             parsed["model"] = getattr(config, "system_model", "")
@@ -272,6 +317,13 @@ PLAYER CONTEXT
             # A provider failure is expected in offline/first-run use. The
             # caller receives a fallback summary instead.
             return None
+
+    def _profile_allowed(self) -> bool:
+        try:
+            config = self._load_config()
+        except Exception:
+            return False
+        return self._include_profile(config)
 
     def summarize(
         self,
@@ -282,29 +334,41 @@ PLAYER CONTEXT
         preferred_topics: tuple[str, ...] | list[str] = (),
         score: dict | None = None,
         context: str | None = None,
+        allow_ai: bool = True,
     ) -> dict:
-        """Return a cached or freshly generated summary for one article."""
+        """Return a cached or freshly generated summary for one article.
+
+        ``allow_ai`` is the user's explicit AI-summary consent. When it is
+        false the factual local fallback is used and no provider is contacted.
+        """
         score = score or {}
         context = context if context is not None else profile_context(persona, tasks, preferred_topics)
         content = " ".join(str(article.get("content") or "").split())
         content_status = str(
             article.get("content_status") or ("full" if content else "excerpt")
         )
-        key = f"{article.get('id', '')}:{_context_hash(context)}"
+        include_profile = self._profile_allowed()
+        key = f"{article.get('id', '')}:{_personalization_key(score, preferred_topics, include_profile=include_profile)}"
         if content and content_status == "full":
             # Full text produces a different (better grounded) summary than a
             # feed excerpt, so it gets its own cache entry.
             key += ":full:" + _context_hash(content)[:10]
 
-        with self._cache_lock:
-            cached = self.store.get_summary(key)
-        if isinstance(cached, dict) and all(isinstance(cached.get(name), str) and cached.get(name) for name in SUMMARY_KEYS):
-            # A fallback cached while no provider was configured should not
-            # permanently prevent AI summaries once a provider appears.
-            if cached.get("generated_by") != "fallback" or not self.llm_available():
-                return cached
+        if allow_ai:
+            with self._cache_lock:
+                cached = self.store.get_summary(key)
+            if isinstance(cached, dict) and all(
+                isinstance(cached.get(name), str) and cached.get(name)
+                for name in SUMMARY_KEYS
+            ):
+                # A fallback cached while no provider was configured should not
+                # permanently prevent AI summaries once a provider appears.
+                if cached.get("generated_by") != "fallback" or not self.llm_available():
+                    return cached
+            summary = self._generate_ai(article, context, score)
+        else:
+            summary = None
 
-        summary = self._generate_ai(article, context, score)
         if not summary:
             summary = fallback_summary(
                 article,

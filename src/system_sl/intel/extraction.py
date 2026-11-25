@@ -15,13 +15,25 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
-from system_sl.intel.sources import USER_AGENT, canonicalize_url
+from system_sl.intel.constants import (
+    MAX_ROBOTS_BYTES,
+    ROBOTS_ERROR_TTL_SECONDS,
+    ROBOTS_TTL_SECONDS,
+)
+from system_sl.intel.net_safety import is_public_url, safe_redirect_target
+from system_sl.intel.sources import (
+    USER_AGENT,
+    canonicalize_url,
+    decode_body,
+    read_limited,
+)
 from system_sl.intel.topics import strip_html
 
 STATUS_FULL = "full"
@@ -34,6 +46,7 @@ MIN_ARTICLE_CHARS = 350
 MAX_RESPONSE_BYTES = 1_500_000
 MAX_STORED_CHARS = 12_000
 REQUEST_TIMEOUT = 8.0
+MAX_REDIRECTS = 5
 
 CACHE_TTL_HOURS = {
     STATUS_FULL: 14 * 24,
@@ -86,6 +99,24 @@ SKIP_TAGS = {
     "dialog",
     "template",
 }
+# HTML void elements have no end tag. They must never change the depth counter
+# or push a skip marker, or everything after a <br>/<img> disappears.
+VOID_TAGS = {
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+}
 PAYWALL_MARKERS = (
     "subscribe to continue",
     "subscribers only",
@@ -133,6 +164,10 @@ class _ReadableParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
+        if tag in VOID_TAGS:
+            # A void element never opens a scope. In particular, an
+            # <img class="share-icon"> must not hide the article that follows.
+            return
         self._depth += 1
         if self._skip_stack:
             if tag not in SKIP_TAGS:
@@ -148,11 +183,18 @@ class _ReadableParser(HTMLParser):
 
     def handle_startendtag(self, tag, attrs):
         tag = tag.lower()
-        if not self._skip_stack and tag in SKIP_TAGS:
+        if tag in VOID_TAGS:
             return
+        # A self-closing non-void tag opens and closes in place.
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
         tag = tag.lower()
+        if tag in VOID_TAGS:
+            # Malformed markup sometimes emits </br> or </img>; they must not
+            # decrement a depth that was never incremented.
+            return
         if self._skip_stack:
             if tag == self._skip_stack[-1]:
                 self._skip_stack.pop()
@@ -197,10 +239,7 @@ def extract_readable_text(payload: object, url: str = "") -> str:
     callers treat a short or empty result as an extraction failure.
     """
     if isinstance(payload, bytes):
-        try:
-            text = payload.decode("utf-8", errors="replace")
-        except Exception:
-            return ""
+        text = decode_body(payload)
     elif isinstance(payload, str):
         text = payload
     else:
@@ -274,59 +313,35 @@ def _parse_time(value: object) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
-def _read_limited(response: object, limit: int = MAX_RESPONSE_BYTES) -> tuple[Optional[bytes], str]:
-    """Read a response body while respecting a hard size limit."""
-    headers = getattr(response, "headers", None) or {}
-    try:
-        declared = headers.get("Content-Length") or headers.get("content-length")
-        if declared is not None and int(declared) > limit:
-            return None, "response too large"
-    except (TypeError, ValueError):
-        pass
-
-    chunks: list[bytes] = []
-    total = 0
-    iterator = getattr(response, "iter_content", None)
-    if callable(iterator):
-        try:
-            for chunk in iterator(64 * 1024):
-                if not chunk:
-                    continue
-                total += len(chunk)
-                if total > limit:
-                    return None, "response too large"
-                chunks.append(chunk)
-            return b"".join(chunks), ""
-        except Exception as exc:  # noqa: BLE001 - read failures become a status
-            return None, f"read failed: {type(exc).__name__}"
-
-    content = getattr(response, "content", None)
-    if content is None:
-        content = getattr(response, "text", "")
-    if isinstance(content, str):
-        content = content.encode("utf-8", errors="replace")
-    if not isinstance(content, (bytes, bytearray)):
-        return None, "empty response"
-    if len(content) > limit:
-        return None, "response too large"
-    return bytes(content), ""
-
-
 class RobotsPolicy:
-    """Best-effort robots.txt gate, cached per host.
+    """Best-effort robots.txt gate, cached per host with a bounded lifetime.
 
-    If robots.txt cannot be read, the page is allowed: publisher availability
-    problems should not silently turn into a global extraction block. The gate
-    only ever *prevents* requests; it never bypasses access controls.
+    RFC 9309 treats a 5xx robots response as a full disallow and a 4xx as
+    "no restrictions". Network failures are allowed but cached only briefly, so
+    one transient outage cannot decide the policy for the whole session.
     """
 
-    def __init__(self, *, session=None, timeout: float = 4.0) -> None:
+    def __init__(
+        self,
+        *,
+        session=None,
+        timeout: float = 4.0,
+        url_guard=None,
+        clock=None,
+    ) -> None:
         self.session = session
         self.timeout = timeout
-        # Rules are cached per host, not per URL: robots.txt rules are
-        # path-specific, so a single allowed/blocked boolean would be wrong.
-        self._cache: dict[str, RobotFileParser | None] = {}
+        self.url_guard = url_guard or is_public_url
+        self._clock = clock or time.monotonic
+        # host -> (expires_at, rules). ``None`` rules mean "allow everything".
+        self._cache: dict[str, tuple[float, RobotFileParser | None]] = {}
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _disallow_all() -> RobotFileParser:
+        parser = RobotFileParser()
+        parser.parse(["User-agent: *", "Disallow: /"])
+        return parser
 
     def allowed(self, url: str) -> bool:
         try:
@@ -337,39 +352,81 @@ class RobotsPolicy:
         except ValueError:
             return False
 
+        if not self.url_guard(url):
+            return False
+
+        now = self._clock()
         with self._lock:
-            if host in self._cache:
-                rules = self._cache[host]
+            cached = self._cache.get(host)
+            if cached is not None and cached[0] > now:
+                rules = cached[1]
                 return True if rules is None else rules.can_fetch(USER_AGENT, url)
 
         rules: RobotFileParser | None = None
+        ttl = ROBOTS_TTL_SECONDS
         try:
-            robots_url = host + "/robots.txt"
-            getter = self.session.get if self.session is not None else None
-            if getter is None:
-                import requests
+            import requests
 
-                getter = requests.get
-            response = getter(
-                robots_url,
-                timeout=self.timeout,
-                headers={"User-Agent": USER_AGENT},
-            )
-            status = int(getattr(response, "status_code", 200) or 200)
-            if status < 400:
-                body = getattr(response, "text", None)
-                if not isinstance(body, str):
-                    body = getattr(response, "content", b"").decode("utf-8", errors="replace")
-                parser = RobotFileParser()
-                parser.parse(body.splitlines())
-                rules = parser
+            getter = self.session.get if self.session is not None else requests.get
+            current = host + "/robots.txt"
+            response = None
+            try:
+                for _hop in range(MAX_REDIRECTS + 1):
+                    if not self.url_guard(current):
+                        rules = self._disallow_all()
+                        break
+                    response = getter(
+                        current,
+                        timeout=(min(self.timeout, 3.0), self.timeout),
+                        headers={"User-Agent": USER_AGENT},
+                        allow_redirects=False,
+                        stream=True,
+                    )
+                    target = safe_redirect_target(response)
+                    if not target:
+                        break
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        try:
+                            close()
+                        except Exception:
+                            pass
+                    response = None
+                    current = urljoin(current, target)
+                else:
+                    rules = self._disallow_all()
+
+                if response is not None:
+                    status = int(getattr(response, "status_code", 200) or 200)
+                    if status >= 500:
+                        rules = self._disallow_all()
+                    elif status >= 400:
+                        rules = None
+                    elif status < 400:
+                        deadline = time.monotonic() + max(1.0, float(self.timeout))
+                        body, _error = read_limited(
+                            response, MAX_ROBOTS_BYTES, deadline=deadline
+                        )
+                        if body is not None:
+                            parser = RobotFileParser()
+                            parser.parse(decode_body(body).splitlines())
+                            rules = parser
+            finally:
+                if response is not None:
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        try:
+                            close()
+                        except Exception:
+                            pass
         except Exception:
-            # Publisher availability problems should not silently become a
-            # global extraction block. The gate only ever prevents requests.
+            # A transient publisher/network problem is allowed, but only for a
+            # short while so the policy can recover.
             rules = None
+            ttl = ROBOTS_ERROR_TTL_SECONDS
 
         with self._lock:
-            self._cache[host] = rules
+            self._cache[host] = (self._clock() + ttl, rules)
         return True if rules is None else rules.can_fetch(USER_AGENT, url)
 
 
@@ -384,13 +441,19 @@ class ContentExtractor:
         timeout: float = REQUEST_TIMEOUT,
         max_bytes: int = MAX_RESPONSE_BYTES,
         robots: RobotsPolicy | None = None,
+        url_guard=None,
         clock=None,
     ) -> None:
         self.store = store
         self.session = session
         self.timeout = timeout
         self.max_bytes = max_bytes
-        self.robots = robots if robots is not None else RobotsPolicy(session=session)
+        self.url_guard = url_guard or is_public_url
+        self.robots = (
+            robots
+            if robots is not None
+            else RobotsPolicy(session=session, url_guard=self.url_guard)
+        )
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._lock = threading.Lock()
 
@@ -469,6 +532,20 @@ class ContentExtractor:
         if existing is not None:
             return existing
 
+        # The URL comes from an untrusted feed. Never fetch a private address
+        # or the cloud metadata endpoint, and never let a public page redirect
+        # into one.
+        if not self.url_guard(url):
+            return self._store(
+                article_id,
+                {
+                    "status": STATUS_BLOCKED,
+                    "reason": "URL is not a public address",
+                    "url": url,
+                    "http_status": None,
+                },
+            )
+
         if not self.robots.allowed(url):
             return self._store(
                 article_id,
@@ -481,19 +558,58 @@ class ContentExtractor:
             )
 
         started = self.now()
+        deadline = time.monotonic() + max(1.0, float(self.timeout))
+        headers = {
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,text/plain;q=0.8,*/*;q=0.5",
+        }
         try:
             import requests
 
             getter = self.session.get if self.session is not None else requests.get
-            response = getter(
-                url,
-                timeout=self.timeout,
-                headers={
-                    "User-Agent": USER_AGENT,
-                    "Accept": "text/html,application/xhtml+xml,text/plain;q=0.8,*/*;q=0.5",
-                },
-                stream=True,
-            )
+            current = url
+            response = None
+            for _hop in range(MAX_REDIRECTS + 1):
+                if not self.url_guard(current):
+                    return self._store(
+                        article_id,
+                        {
+                            "status": STATUS_BLOCKED,
+                            "reason": "redirected to a non-public address",
+                            "url": current,
+                            "http_status": None,
+                            "fetched_at": started.isoformat(),
+                        },
+                    )
+                response = getter(
+                    current,
+                    timeout=(min(float(self.timeout), 5.0), float(self.timeout)),
+                    headers=headers,
+                    allow_redirects=False,
+                    stream=True,
+                )
+                target = safe_redirect_target(response)
+                if not target:
+                    break
+                close = getattr(response, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
+                response = None
+                current = urljoin(current, target)
+            else:
+                return self._store(
+                    article_id,
+                    {
+                        "status": STATUS_FAILED,
+                        "reason": "too many redirects",
+                        "url": url,
+                        "http_status": None,
+                        "fetched_at": started.isoformat(),
+                    },
+                )
         except Exception as exc:  # noqa: BLE001 - extraction failures are normal
             return self._store(
                 article_id,
@@ -510,6 +626,7 @@ class ContentExtractor:
         except (TypeError, ValueError):
             status = 0
 
+        response_headers = {}
         try:
             if status in BLOCK_STATUSES:
                 return self._store(
@@ -545,8 +662,12 @@ class ContentExtractor:
                     },
                 )
 
-            headers = getattr(response, "headers", None) or {}
-            content_type = str(headers.get("Content-Type") or headers.get("content-type") or "").lower()
+            response_headers = getattr(response, "headers", None) or {}
+            content_type = str(
+                response_headers.get("Content-Type")
+                or response_headers.get("content-type")
+                or ""
+            ).lower()
             if content_type and "html" not in content_type and "text/" not in content_type:
                 return self._store(
                     article_id,
@@ -559,7 +680,9 @@ class ContentExtractor:
                     },
                 )
 
-            payload, error = _read_limited(response, self.max_bytes)
+            payload, error = read_limited(
+                response, self.max_bytes, deadline=deadline
+            )
         finally:
             close = getattr(response, "close", None)
             if callable(close):
@@ -580,9 +703,11 @@ class ContentExtractor:
                 },
             )
 
-        raw_text = payload.decode("utf-8", errors="replace")
+        raw_text = decode_body(payload, response_headers)
         extracted = extract_readable_text(raw_text, url)
-        lowered = raw_text.lower()
+        # Check the extracted body only. Nav and footer links say "subscribe"
+        # on almost every page, so scanning the raw HTML hid real articles.
+        lowered = extracted.lower()
         paywall = any(marker in lowered for marker in PAYWALL_MARKERS)
 
         if extracted and paywall and len(extracted) < 900:

@@ -11,6 +11,11 @@ from datetime import datetime, timezone
 from typing import Iterable, Optional
 
 from system_sl.intel.clustering import cluster_articles, single_cluster
+from system_sl.intel.constants import (
+    DEFAULT_INTERVAL_MINUTES,
+    MAX_INTERVAL_MINUTES,
+    MIN_INTERVAL_MINUTES,
+)
 from system_sl.intel.extraction import STATUS_EXCERPT, STATUS_FULL, ContentExtractor
 from system_sl.intel.health import SourceHealthTracker, success_rate
 from system_sl.intel.profile import (
@@ -91,28 +96,25 @@ class BriefingService:
         return self.store.load_config()
 
     def set_enabled(self, enabled: bool) -> dict:
-        config = self.store.load_config()
-        config["enabled"] = bool(enabled)
-        self.store.save_config(config)
-        return config
+        return self.store.update_config(enabled=bool(enabled))
+
+    def set_ai_summaries(self, enabled: bool) -> dict:
+        return self.store.update_config(ai_summaries=bool(enabled))
 
     def set_preferred_topics(self, topics: Iterable[str]) -> dict:
-        config = self.store.load_config()
         valid = {str(topic) for topic in topics if str(topic) in TOPICS}
-        config["preferred_topics"] = sorted(valid)
-        self.store.save_config(config)
-        return config
+        return self.store.update_config(preferred_topics=sorted(valid))
 
     def set_source_enabled(self, source_id: str, enabled: bool) -> dict:
-        config = self.store.load_config()
-        disabled = set(config.get("disabled_sources", []))
-        if enabled:
-            disabled.discard(source_id)
-        else:
-            disabled.add(source_id)
-        config["disabled_sources"] = sorted(disabled)
-        self.store.save_config(config)
-        return config
+        def apply(config: dict) -> None:
+            disabled = set(config.get("disabled_sources", []))
+            if enabled:
+                disabled.discard(source_id)
+            else:
+                disabled.add(source_id)
+            config["disabled_sources"] = sorted(disabled)
+
+        return self.store.mutate_config(apply)
 
     # ------------------------------------------------------------------
     # Source registry
@@ -152,18 +154,33 @@ class BriefingService:
         if self.registry is None:
             raise ValueError("the source registry is not available in this service")
         source = self.registry.add(payload)
+        # A new source must never inherit stale validators or backoff.
+        self.health.forget(source.id)
+        self.health.save()
         return self._source_entry(source)
 
     def update_source(self, source_id: str, payload: dict) -> dict:
         if self.registry is None:
             raise ValueError("the source registry is not available in this service")
+        before = self.registry.get(source_id)
         source = self.registry.update(source_id, payload)
+        if before is None or before.url != source.url:
+            # A changed URL means different validators; a changed interval
+            # should take effect immediately rather than after the old one.
+            self.health.forget(source.id)
+        elif before.interval_minutes != source.interval_minutes:
+            self.health.clear_next_attempt(source.id)
+        self.health.save()
         return self._source_entry(source)
 
     def remove_source(self, source_id: str) -> bool:
         if self.registry is None:
             return False
-        return self.registry.remove(source_id)
+        removed = self.registry.remove(source_id)
+        if removed:
+            self.health.forget(source_id)
+            self.health.save()
+        return removed
 
     def reset_sources(self) -> list[dict]:
         if self.registry is None:
@@ -230,9 +247,7 @@ class BriefingService:
     def reset_preferences(self) -> None:
         """Clear news feedback and selected topics. Never touches the persona."""
         self.store.reset_feedback()
-        config = self.store.load_config()
-        config["preferred_topics"] = []
-        self.store.save_config(config)
+        self.store.update_config(preferred_topics=[])
         self.store.clear_summaries()
 
     # ------------------------------------------------------------------
@@ -259,7 +274,7 @@ class BriefingService:
         try:
             now = self.now()
             config = self.store.load_config()
-            if not config.get("enabled", True):
+            if not config.get("enabled", False):
                 return False
             sources = self._due_sources(config, now)
             if not sources:
@@ -301,7 +316,7 @@ class BriefingService:
     def _refresh_locked(self, now: datetime, *, force: bool, allow_network: bool) -> dict:
         today = now.date().isoformat()
         config = self.store.load_config()
-        if not config.get("enabled", True):
+        if not config.get("enabled", False):
             return self._state(
                 "disabled",
                 now,
@@ -490,6 +505,7 @@ class BriefingService:
                     preferred_topics=config.get("preferred_topics", []),
                     score=score,
                     context=context,
+                    allow_ai=config.get("ai_summaries") is True,
                 )
             except Exception:
                 summary = fallback_summary(
@@ -563,8 +579,7 @@ class BriefingService:
             "meta": meta,
         }
         self.store.save_briefing(briefing)
-        config["last_updated"] = now.isoformat()
-        self.store.save_config(config)
+        self.store.update_config(last_updated=now.isoformat())
         return briefing
 
     # ------------------------------------------------------------------
@@ -573,9 +588,10 @@ class BriefingService:
 
     def _default_interval_minutes(self, config: dict) -> int:
         try:
-            return max(1, int(config.get("fetch_interval_hours", 6))) * 60
+            minutes = max(1, int(config.get("fetch_interval_hours", 6))) * 60
         except (TypeError, ValueError):
-            return 6 * 60
+            minutes = DEFAULT_INTERVAL_MINUTES
+        return max(MIN_INTERVAL_MINUTES, min(MAX_INTERVAL_MINUTES, minutes))
 
     def _due_sources(self, config: dict, now: datetime) -> list[NewsSource]:
         """Enabled sources whose own interval or backoff allows a request."""
@@ -600,14 +616,11 @@ class BriefingService:
         fetch_exception: Exception | None = None
         if sources:
             try:
-                if self.fetcher is fetch_all:
-                    validators = {
-                        source.id: self.health.conditional_headers(source.id)
-                        for source in sources
-                    }
-                    result = self.fetcher(sources, state=validators, now=now)
-                else:
-                    result = self.fetcher(sources)
+                validators = {
+                    source.id: self.health.conditional_headers(source.id)
+                    for source in sources
+                }
+                result = self.fetcher(sources, state=validators, now=now)
             except Exception as exc:  # noqa: BLE001 - offline is a normal state
                 fetch_exception = exc
                 errors = [f"News sources unavailable: {exc}"]
@@ -634,40 +647,35 @@ class BriefingService:
                     else default_interval
                 )
                 self.health.record(outcome, now=now, interval_minutes=interval)
-        elif sources:
-            if fetch_exception is not None:
-                # The fetcher raised before any per-source outcome existed, so
-                # every attempted source failed this pass.
-                for source in sources:
-                    self.health.record(
-                        SourceFetchOutcome(
-                            source.id,
-                            source.name,
-                            "failed",
-                            error=f"{type(fetch_exception).__name__}: {fetch_exception}",
-                        ),
-                        now=now,
-                        interval_minutes=self.health.interval_minutes(
-                            source, default_interval
-                        ),
-                    )
-            else:
-                self.health.record_legacy(
-                    sources,
-                    errors,
+        elif sources and fetch_exception is not None:
+            # The fetcher raised before any per-source outcome existed, so
+            # every attempted source failed this pass.
+            for source in sources:
+                self.health.record(
+                    SourceFetchOutcome(
+                        source.id,
+                        source.name,
+                        "failed",
+                        error=f"{type(fetch_exception).__name__}: {fetch_exception}",
+                    ),
                     now=now,
-                    default_interval_minutes=default_interval,
+                    interval_minutes=self.health.interval_minutes(
+                        source, default_interval
+                    ),
                 )
-        self.health.save()
 
+        # Persist the articles before the health snapshot. If the process dies
+        # in between, the briefing can still use the fresh articles; the health
+        # file is only an optimisation. The reverse order could mark a source
+        # successful while losing the articles it returned.
         merged = merge_article_cache(articles, fresh, now=now)
         self.store.save_articles(merged)
+        self.health.save()
 
         # Record the attempt even when every feed failed, so a dead network
         # does not trigger a retry storm on every window repaint. Per-source
         # scheduling is authoritative; this remains for compatibility.
-        config["last_fetch"] = now.astimezone(timezone.utc).isoformat()
-        self.store.save_config(config)
+        self.store.update_config(last_fetch=now.astimezone(timezone.utc).isoformat())
 
         if not fresh:
             # Unchanged feeds (304) are a successful pass even though they
