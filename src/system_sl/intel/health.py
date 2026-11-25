@@ -21,6 +21,11 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
+from system_sl.intel.constants import (
+    DEFAULT_INTERVAL_MINUTES,
+    MAX_INTERVAL_MINUTES,
+    MIN_INTERVAL_MINUTES,
+)
 from system_sl.intel.sources import NewsSource, SourceFetchOutcome
 
 HEALTH_OK = "ok"
@@ -29,9 +34,6 @@ HEALTH_UNAVAILABLE = "unavailable"
 HEALTH_UNKNOWN = "unknown"
 
 # A source with no interval of its own falls back to the global setting.
-DEFAULT_INTERVAL_MINUTES = 6 * 60
-MIN_INTERVAL_MINUTES = 5
-MAX_INTERVAL_MINUTES = 7 * 24 * 60
 MAX_BACKOFF_MINUTES = 6 * 60
 BASE_BACKOFF_MINUTES = 10
 UNAVAILABLE_AFTER_FAILURES = 3
@@ -193,6 +195,25 @@ class SourceHealthTracker:
             self._ensure_loaded()
             return dict(self._health.get(str(source_id)) or empty_health(str(source_id)))
 
+    def forget(self, source_id: str) -> bool:
+        """Drop all persisted state for a source (validators included).
+
+        Called when a source is added, removed or has its URL changed. A new
+        server must never inherit the old server's ETag/Last-Modified, or it
+        can answer 304 forever and the articles never arrive.
+        """
+        with self._lock:
+            self._ensure_loaded()
+            return self._health.pop(str(source_id), None) is not None
+
+    def clear_next_attempt(self, source_id: str) -> None:
+        """Let a newly shortened interval take effect immediately."""
+        with self._lock:
+            self._ensure_loaded()
+            health = self._health.get(str(source_id))
+            if isinstance(health, dict):
+                health["next_attempt"] = None
+
     # ------------------------------------------------------------------
     # Scheduling
     # ------------------------------------------------------------------
@@ -312,46 +333,6 @@ class SourceHealthTracker:
                 health["next_attempt"] = _iso(now + timedelta(minutes=delay))
             self._health[outcome.source_id] = health
             return dict(health)
-
-    def record_legacy(
-        self,
-        sources: Iterable[NewsSource],
-        errors: Iterable[str],
-        *,
-        now: datetime,
-        default_interval_minutes: int = DEFAULT_INTERVAL_MINUTES,
-    ) -> None:
-        """Record outcomes for injected fetchers that only return errors.
-
-        Test doubles and third-party callers predate per-source outcomes. Map
-        the familiar ``"Source name: reason"`` errors back to their sources so
-        health still moves for them.
-        """
-        error_list = [str(item) for item in errors]
-        for source in sources:
-            failed = any(
-                error.startswith(f"{source.name}:") or source.name in error
-                for error in error_list
-            )
-            if failed:
-                reason = next(
-                    (
-                        error.split(":", 1)[1].strip()
-                        for error in error_list
-                        if error.startswith(f"{source.name}:")
-                    ),
-                    "fetch failed",
-                )
-                outcome = SourceFetchOutcome(
-                    source.id, source.name, "failed", error=reason
-                )
-            else:
-                outcome = SourceFetchOutcome(source.id, source.name, "ok")
-            self.record(
-                outcome,
-                now=now,
-                interval_minutes=self.interval_minutes(source, default_interval_minutes),
-            )
 
     def summary(self) -> dict:
         """Availability-only overview; credibility is never computed here."""

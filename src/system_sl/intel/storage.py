@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -27,7 +28,8 @@ CONTENT_FILENAME = "intel_content.json"
 
 DEFAULT_CONFIG: dict = {
     "version": 1,
-    "enabled": True,
+    "enabled": False,
+    "ai_summaries": False,
     "preferred_topics": [],
     "disabled_sources": [],
     "max_articles": 9,
@@ -64,6 +66,25 @@ def _topic_value(feedback: dict, topic: str) -> int:
         return 0
 
 
+# Article actions can move a topic preference between -2 and +3. The value -3
+# is reserved for the explicit "not interested" action so three incidental
+# dislikes can never hide an entire category.
+_TOPIC_FLOOR = -2
+_TOPIC_CEILING = 3
+_TOPIC_MUTED = -3
+
+
+def _bump_topic(feedback: dict, topic: str, delta: int) -> None:
+    current = _topic_value(feedback, topic)
+    if current <= _TOPIC_MUTED:
+        # An explicit mute stays until the player resets preferences or
+        # explicitly shows interest again.
+        return
+    feedback.setdefault("topics", {})[topic] = max(
+        _TOPIC_FLOOR, min(_TOPIC_CEILING, current + delta)
+    )
+
+
 class IntelStore:
     """Reads and writes Daily Intel JSON files."""
 
@@ -72,6 +93,11 @@ class IntelStore:
             data_dir = Path(get_tasks_file_path(CONFIG_FILENAME)).parent
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+
+        # Serialises read-modify-write cycles (config, caches, feedback). The
+        # GUI setters and background refreshes share this lock, so a refresh
+        # can never save an older config snapshot over a newer user change.
+        self._lock = threading.RLock()
 
         self.config_path = self.data_dir / CONFIG_FILENAME
         self.articles_path = self.data_dir / ARTICLES_FILENAME
@@ -129,47 +155,67 @@ class IntelStore:
     # ------------------------------------------------------------------
 
     def load_config(self) -> dict:
-        raw = self._load(self.config_path, DEFAULT_CONFIG)
-        if not isinstance(raw, dict):
-            raw = {}
-        config = dict(DEFAULT_CONFIG)
-        config.update({key: value for key, value in raw.items() if key in DEFAULT_CONFIG})
+        with self._lock:
+            raw = self._load(self.config_path, DEFAULT_CONFIG)
+            if not isinstance(raw, dict):
+                raw = {}
+            config = dict(DEFAULT_CONFIG)
+            config.update({key: value for key, value in raw.items() if key in DEFAULT_CONFIG})
 
-        config["enabled"] = bool(config.get("enabled", True))
+            config["enabled"] = bool(config.get("enabled", False))
+            config["ai_summaries"] = config.get("ai_summaries") is True
 
-        topics = config.get("preferred_topics")
-        config["preferred_topics"] = [str(item) for item in topics] if isinstance(topics, list) else []
+            topics = config.get("preferred_topics")
+            config["preferred_topics"] = [str(item) for item in topics] if isinstance(topics, list) else []
 
-        disabled = config.get("disabled_sources")
-        config["disabled_sources"] = [str(item) for item in disabled] if isinstance(disabled, list) else []
+            disabled = config.get("disabled_sources")
+            config["disabled_sources"] = [str(item) for item in disabled] if isinstance(disabled, list) else []
 
-        try:
-            config["max_articles"] = max(3, min(20, int(config.get("max_articles", 9))))
-        except (TypeError, ValueError):
-            config["max_articles"] = 9
-        try:
-            config["fetch_interval_hours"] = max(1, min(72, int(config.get("fetch_interval_hours", 6))))
-        except (TypeError, ValueError):
-            config["fetch_interval_hours"] = 6
-        try:
-            config["max_extractions_per_run"] = max(
-                0, min(12, int(config.get("max_extractions_per_run", 6)))
-            )
-        except (TypeError, ValueError):
-            config["max_extractions_per_run"] = 6
-        config["extract_full_articles"] = config.get("extract_full_articles") is not False
-        config["story_clustering"] = config.get("story_clustering") is not False
+            try:
+                config["max_articles"] = max(3, min(20, int(config.get("max_articles", 9))))
+            except (TypeError, ValueError):
+                config["max_articles"] = 9
+            try:
+                config["fetch_interval_hours"] = max(1, min(72, int(config.get("fetch_interval_hours", 6))))
+            except (TypeError, ValueError):
+                config["fetch_interval_hours"] = 6
+            try:
+                config["max_extractions_per_run"] = max(
+                    0, min(12, int(config.get("max_extractions_per_run", 6)))
+                )
+            except (TypeError, ValueError):
+                config["max_extractions_per_run"] = 6
+            config["extract_full_articles"] = config.get("extract_full_articles") is not False
+            config["story_clustering"] = config.get("story_clustering") is not False
 
-        for key in ("last_fetch", "last_updated"):
-            if config.get(key) is not None and not isinstance(config.get(key), str):
-                config[key] = None
-        return config
+            for key in ("last_fetch", "last_updated"):
+                if config.get(key) is not None and not isinstance(config.get(key), str):
+                    config[key] = None
+            return config
 
     def save_config(self, config: dict) -> bool:
-        merged = dict(DEFAULT_CONFIG)
-        if isinstance(config, dict):
-            merged.update({key: value for key, value in config.items() if key in DEFAULT_CONFIG})
-        return self._save(self.config_path, merged)
+        with self._lock:
+            merged = dict(DEFAULT_CONFIG)
+            if isinstance(config, dict):
+                merged.update({key: value for key, value in config.items() if key in DEFAULT_CONFIG})
+            return self._save(self.config_path, merged)
+
+    def mutate_config(self, mutate) -> dict:
+        """Apply ``mutate(config)`` to a fresh snapshot under the store lock."""
+        with self._lock:
+            config = self.load_config()
+            mutate(config)
+            self.save_config(config)
+            return config
+
+    def update_config(self, **fields) -> dict:
+        """Change only the given config fields, preserving concurrent edits."""
+        def apply(config: dict) -> None:
+            for key, value in fields.items():
+                if key in DEFAULT_CONFIG:
+                    config[key] = value
+
+        return self.mutate_config(apply)
 
     # ------------------------------------------------------------------
     # Source registry and per-source state
@@ -237,19 +283,20 @@ class IntelStore:
     def save_content(self, article_id: str, entry: dict) -> bool:
         if not article_id or not isinstance(entry, dict):
             return False
-        content = self.load_content_cache()
-        content[article_id] = entry
-        if len(content) > MAX_CONTENT_ENTRIES:
-            ordered = sorted(
-                content.items(),
-                key=lambda item: str(item[1].get("fetched_at") or ""),
+        with self._lock:
+            content = self.load_content_cache()
+            content[article_id] = entry
+            if len(content) > MAX_CONTENT_ENTRIES:
+                ordered = sorted(
+                    content.items(),
+                    key=lambda item: str(item[1].get("fetched_at") or ""),
+                )
+                for old_id, _ in ordered[: len(content) - MAX_CONTENT_ENTRIES]:
+                    content.pop(old_id, None)
+            return self._save(
+                self.content_path,
+                {"version": 1, "updated_at": _utc_now(), "articles": content},
             )
-            for old_id, _ in ordered[: len(content) - MAX_CONTENT_ENTRIES]:
-                content.pop(old_id, None)
-        return self._save(
-            self.content_path,
-            {"version": 1, "updated_at": _utc_now(), "articles": content},
-        )
 
     def clear_content(self) -> bool:
         return self._save(self.content_path, {"version": 1, "articles": {}})
@@ -301,14 +348,18 @@ class IntelStore:
     def save_briefing(self, briefing: dict) -> bool:
         if not isinstance(briefing, dict) or not briefing.get("date"):
             return False
-        briefings = self.load_briefings()
-        briefings[briefing["date"]] = briefing
+        with self._lock:
+            briefings = self.load_briefings()
+            briefings[briefing["date"]] = briefing
 
-        # Keep the archive small; the UI only needs recent briefings for
-        # novelty scoring and offline fallback.
-        keep = sorted(briefings)[-21:]
-        briefings = {date: briefings[date] for date in keep}
-        return self._save(self.briefings_path, {"version": 1, "updated_at": _utc_now(), "briefings": briefings})
+            # Keep the archive small; the UI only needs recent briefings for
+            # novelty scoring and offline fallback.
+            keep = sorted(briefings)[-21:]
+            briefings = {date: briefings[date] for date in keep}
+            return self._save(
+                self.briefings_path,
+                {"version": 1, "updated_at": _utc_now(), "briefings": briefings},
+            )
 
     # ------------------------------------------------------------------
     # Feedback
@@ -346,63 +397,61 @@ class IntelStore:
         if not article_id or action not in VALID_ACTIONS:
             return self.load_feedback()
 
-        feedback = self.load_feedback()
-        articles = feedback["articles"]
-        state = articles.get(article_id)
-        if not isinstance(state, dict):
-            state = {"liked": False, "disliked": False, "saved": False, "known": False}
+        with self._lock:
+            feedback = self.load_feedback()
+            articles = feedback["articles"]
+            state = articles.get(article_id)
+            if not isinstance(state, dict):
+                state = {"liked": False, "disliked": False, "saved": False, "known": False}
 
-        if action == "like":
-            state["liked"] = not bool(state.get("liked"))
-            if topic:
-                current = _topic_value(feedback, topic)
-                feedback["topics"][topic] = (
-                    min(3, current + 1) if state["liked"] else max(-3, current - 1)
-                )
-            if state["liked"]:
-                state["disliked"] = False
-        elif action == "dislike":
-            state["disliked"] = not bool(state.get("disliked"))
-            if topic:
-                current = _topic_value(feedback, topic)
-                feedback["topics"][topic] = (
-                    max(-3, current - 1) if state["disliked"] else min(3, current + 1)
-                )
-            if state["disliked"]:
-                state["liked"] = False
-        elif action == "save":
-            state["saved"] = not bool(state.get("saved"))
-        elif action == "known":
-            state["known"] = not bool(state.get("known"))
-        elif action == "topic_not_interested":
-            if topic:
-                feedback["topics"][topic] = -3
-        elif action == "topic_interest":
-            if topic:
-                feedback["topics"][topic] = min(3, _topic_value(feedback, topic) + 1)
+            if action == "like":
+                state["liked"] = not bool(state.get("liked"))
+                if topic:
+                    _bump_topic(feedback, topic, 1 if state["liked"] else -1)
+                if state["liked"]:
+                    state["disliked"] = False
+            elif action == "dislike":
+                state["disliked"] = not bool(state.get("disliked"))
+                if topic:
+                    _bump_topic(feedback, topic, -1 if state["disliked"] else 1)
+                if state["disliked"]:
+                    state["liked"] = False
+            elif action == "save":
+                state["saved"] = not bool(state.get("saved"))
+            elif action == "known":
+                state["known"] = not bool(state.get("known"))
+            elif action == "topic_not_interested":
+                if topic:
+                    feedback["topics"][topic] = _TOPIC_MUTED
+            elif action == "topic_interest":
+                if topic:
+                    feedback["topics"][topic] = min(
+                        _TOPIC_CEILING, _topic_value(feedback, topic) + 1
+                    )
 
-        state["updated_at"] = _utc_now()
-        articles[article_id] = state
+            state["updated_at"] = _utc_now()
+            articles[article_id] = state
 
-        events = feedback["events"]
-        events.append(
-            {
-                "article_id": article_id,
-                "action": action,
-                "topic": topic,
-                "at": _utc_now(),
-            }
-        )
-        feedback["events"] = events[-500:]
-        feedback["updated_at"] = _utc_now()
-        self.save_feedback(feedback)
-        return feedback
+            events = feedback["events"]
+            events.append(
+                {
+                    "article_id": article_id,
+                    "action": action,
+                    "topic": topic,
+                    "at": _utc_now(),
+                }
+            )
+            feedback["events"] = events[-500:]
+            feedback["updated_at"] = _utc_now()
+            self.save_feedback(feedback)
+            return feedback
 
     def reset_feedback(self) -> dict:
-        feedback = json.loads(json.dumps(DEFAULT_FEEDBACK))
-        feedback["updated_at"] = _utc_now()
-        self.save_feedback(feedback)
-        return feedback
+        with self._lock:
+            feedback = json.loads(json.dumps(DEFAULT_FEEDBACK))
+            feedback["updated_at"] = _utc_now()
+            self.save_feedback(feedback)
+            return feedback
 
     # ------------------------------------------------------------------
     # Summary cache
@@ -419,16 +468,17 @@ class IntelStore:
         return summary if isinstance(summary, dict) else None
 
     def save_summary(self, key: str, summary: dict) -> bool:
-        summaries = self.load_summaries()
-        summaries[key] = summary
-        # A generous cap keeps the cache useful without unbounded growth.
-        if len(summaries) > 400:
-            for old_key in list(summaries)[: len(summaries) - 400]:
-                summaries.pop(old_key, None)
-        return self._save(
-            self.summaries_path,
-            {"version": 1, "updated_at": _utc_now(), "summaries": summaries},
-        )
+        with self._lock:
+            summaries = self.load_summaries()
+            summaries[key] = summary
+            # A generous cap keeps the cache useful without unbounded growth.
+            if len(summaries) > 400:
+                for old_key in list(summaries)[: len(summaries) - 400]:
+                    summaries.pop(old_key, None)
+            return self._save(
+                self.summaries_path,
+                {"version": 1, "updated_at": _utc_now(), "summaries": summaries},
+            )
 
     def clear_summaries(self) -> None:
         self._save(self.summaries_path, {"version": 1, "summaries": {}})

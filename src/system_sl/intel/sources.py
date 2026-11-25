@@ -16,15 +16,44 @@ from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from typing import Iterable, Optional
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
-from xml.etree import ElementTree
 
+from defusedxml import ElementTree
+
+from system_sl.intel.constants import MAX_FEED_BYTES
 from system_sl.intel.topics import classify, strip_html, tokenize
 
 USER_AGENT = "System-SL-DailyIntel/1.0 (+https://github.com/sproutcake23/System-SL)"
 MAX_ARTICLES_PER_FEED = 30
 MAX_DESCRIPTION_CHARS = 2000
-MAX_FEED_BYTES = 2 * 1024 * 1024
-TRACKING_PARAM_PREFIXES = ("utm_", "ref", "source", "campaign", "fbclid", "gclid", "mc_cid", "mc_eid")
+
+# Strip an exact list of tracking parameters, plus the utm_ prefix. Prefix
+# matching on short names like "ref" or "source" collapsed distinct articles
+# (``?refid=1`` and ``?refid=2``) into one URL and dropped one as a duplicate.
+TRACKING_PARAMS = frozenset(
+    {
+        "ref",
+        "referrer",
+        "source",
+        "campaign",
+        "fbclid",
+        "gclid",
+        "dclid",
+        "msclkid",
+        "mc_cid",
+        "mc_eid",
+        "igshid",
+        "mkt_tok",
+        "s_cid",
+        "cmpid",
+        "ncid",
+        "_hsenc",
+        "_hsmi",
+        "oly_anon_id",
+        "oly_enc_id",
+        "rb_clickid",
+    }
+)
+TRACKING_PARAM_PREFIXES = ("utm_",)
 SOURCE_TYPES = ("rss", "atom", "api")
 
 
@@ -152,7 +181,9 @@ def canonicalize_url(url: object, base: str = "") -> str:
     kept = []
     for key, val in parse_qsl(parts.query, keep_blank_values=False):
         lowered = key.lower()
-        if any(lowered == prefix or lowered.startswith(prefix) for prefix in TRACKING_PARAM_PREFIXES):
+        if lowered in TRACKING_PARAMS or any(
+            lowered.startswith(prefix) for prefix in TRACKING_PARAM_PREFIXES
+        ):
             continue
         kept.append((key, val))
     query = urlencode(sorted(kept))
@@ -164,6 +195,114 @@ def article_id(url: object) -> str:
     if not canonical:
         return ""
     return hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _header_value(headers: object, name: str) -> str:
+    if not headers:
+        return ""
+    try:
+        value = headers.get(name)
+    except Exception:
+        return ""
+    return str(value) if value is not None else ""
+
+
+def _charset_from_headers(headers: object) -> str:
+    content_type = _header_value(headers, "Content-Type") or _header_value(
+        headers, "content-type"
+    )
+    match = re.search(r"charset\s*=\s*[\"']?([\w.:-]+)", content_type, re.IGNORECASE)
+    return match.group(1) if match else ""
+
+
+def _charset_from_meta(payload: bytes) -> str:
+    head = payload[:4096]
+    match = re.search(
+        rb"<meta[^>]+charset\s*=\s*[\"']?([\w.:-]+)", head, re.IGNORECASE
+    )
+    if match:
+        return match.group(1).decode("ascii", errors="ignore")
+    match = re.search(
+        rb"content\s*=\s*[\"'][^\"']*charset\s*=\s*([\w.:-]+)",
+        head,
+        re.IGNORECASE,
+    )
+    if match:
+        return match.group(1).decode("ascii", errors="ignore")
+    return ""
+
+
+def decode_body(
+    payload: bytes,
+    headers: object = None,
+    apparent_encoding: str | None = None,
+) -> str:
+    """Decode an HTTP body using its declared charset instead of assuming UTF-8."""
+    if not isinstance(payload, (bytes, bytearray)):
+        return str(payload or "")
+    data = bytes(payload)
+    candidates = [
+        _charset_from_headers(headers),
+        _charset_from_meta(data),
+        apparent_encoding or "",
+        "utf-8",
+    ]
+    for candidate in candidates:
+        charset = (candidate or "").strip().strip("\"'")
+        if not charset:
+            continue
+        try:
+            return data.decode(charset, errors="replace")
+        except (LookupError, TypeError, ValueError):
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def read_limited(
+    response: object,
+    limit: int = MAX_FEED_BYTES,
+    *,
+    deadline: float | None = None,
+) -> tuple[Optional[bytes], str]:
+    """Read a streaming response with a hard size and wall-clock limit."""
+    headers = getattr(response, "headers", None) or {}
+    try:
+        declared = _header_value(headers, "Content-Length") or _header_value(
+            headers, "content-length"
+        )
+        if declared is not None and int(declared) > limit:
+            return None, "response too large"
+    except (TypeError, ValueError):
+        pass
+
+    chunks: list[bytes] = []
+    total = 0
+    iterator = getattr(response, "iter_content", None)
+    if callable(iterator):
+        try:
+            for chunk in iterator(64 * 1024):
+                if deadline is not None and time.monotonic() > deadline:
+                    return None, "response timed out"
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > limit:
+                    return None, "response too large"
+                chunks.append(chunk)
+            return b"".join(chunks), ""
+        except Exception as exc:  # noqa: BLE001 - read failures become a status
+            return None, f"read failed: {type(exc).__name__}"
+
+    content = getattr(response, "content", None)
+    if content is None:
+        content = getattr(response, "text", "")
+    if isinstance(content, str):
+        content = content.encode("utf-8", errors="replace")
+    if not isinstance(content, (bytes, bytearray)):
+        return None, "empty response"
+    if len(content) > limit:
+        return None, "response too large"
+    return bytes(content), ""
 
 
 def _local(tag: object) -> str:
@@ -291,10 +430,7 @@ def _items(root: ElementTree.Element) -> list[ElementTree.Element]:
 def parse_feed(payload: object, source: NewsSource, *, now: Optional[datetime] = None) -> list[dict]:
     """Parse an RSS 2.0, RSS 1.0 (RDF) or Atom feed payload."""
     if isinstance(payload, bytes):
-        try:
-            text = payload.decode("utf-8", errors="replace")
-        except Exception:
-            return []
+        text = decode_body(payload)
     elif isinstance(payload, str):
         text = payload
     else:
@@ -412,11 +548,18 @@ def fetch_source(
         headers["If-Modified-Since"] = last_modified
 
     started = time.monotonic()
+    deadline = started + max(1.0, float(timeout))
+    response = None
     try:
         import requests
 
         getter = session.get if session is not None else requests.get
-        response = getter(source.url, timeout=timeout, headers=headers)
+        response = getter(
+            source.url,
+            timeout=(min(float(timeout), 5.0), float(timeout)),
+            headers=headers,
+            stream=True,
+        )
     except Exception as exc:  # noqa: BLE001 - a failed feed is a normal state
         return SourceFetchOutcome(
             source.id,
@@ -426,102 +569,106 @@ def fetch_source(
             response_ms=(time.monotonic() - started) * 1000.0,
         )
 
-    elapsed = (time.monotonic() - started) * 1000.0
     try:
-        status = int(getattr(response, "status_code", 200) or 200)
-    except (TypeError, ValueError):
-        status = 0
+        elapsed = (time.monotonic() - started) * 1000.0
+        try:
+            status = int(getattr(response, "status_code", 200) or 200)
+        except (TypeError, ValueError):
+            status = 0
 
-    if status == 304:
+        if status == 304:
+            return SourceFetchOutcome(
+                source.id,
+                source.name,
+                "not_modified",
+                http_status=304,
+                etag=_header(response, "ETag") or etag,
+                last_modified=_header(response, "Last-Modified") or last_modified,
+                response_ms=elapsed,
+                cache_max_age_seconds=parse_cache_max_age(_header(response, "Cache-Control")),
+            )
+
+        retry_after = parse_retry_after(_header(response, "Retry-After"))
+        if status == 429:
+            return SourceFetchOutcome(
+                source.id,
+                source.name,
+                "rate_limited",
+                http_status=status,
+                error="HTTP 429 (rate limited)",
+                etag=etag,
+                last_modified=last_modified,
+                response_ms=elapsed,
+                retry_after_seconds=retry_after,
+            )
+        if status in (401, 402, 403, 451):
+            return SourceFetchOutcome(
+                source.id,
+                source.name,
+                "failed",
+                http_status=status,
+                error=f"access restricted (HTTP {status})",
+                etag=etag,
+                last_modified=last_modified,
+                response_ms=elapsed,
+            )
+        if status >= 400:
+            return SourceFetchOutcome(
+                source.id,
+                source.name,
+                "failed",
+                http_status=status,
+                error=f"HTTP {status}",
+                etag=etag,
+                last_modified=last_modified,
+                response_ms=elapsed,
+                retry_after_seconds=retry_after,
+            )
+
+        payload, error = read_limited(response, MAX_FEED_BYTES, deadline=deadline)
+        elapsed = (time.monotonic() - started) * 1000.0
+        if payload is None:
+            return SourceFetchOutcome(
+                source.id,
+                source.name,
+                "failed",
+                http_status=status,
+                error=f"feed response {error or 'could not be read'}",
+                etag=etag,
+                last_modified=last_modified,
+                response_ms=elapsed,
+            )
+
+        articles = parse_feed(payload, source)
+        if not articles:
+            return SourceFetchOutcome(
+                source.id,
+                source.name,
+                "failed",
+                http_status=status,
+                error="feed contained no usable articles",
+                etag=etag,
+                last_modified=last_modified,
+                response_ms=elapsed,
+            )
         return SourceFetchOutcome(
             source.id,
             source.name,
-            "not_modified",
-            http_status=304,
+            "ok",
+            articles=articles,
+            http_status=status,
             etag=_header(response, "ETag") or etag,
             last_modified=_header(response, "Last-Modified") or last_modified,
             response_ms=elapsed,
             cache_max_age_seconds=parse_cache_max_age(_header(response, "Cache-Control")),
         )
-
-    retry_after = parse_retry_after(_header(response, "Retry-After"))
-    if status == 429:
-        return SourceFetchOutcome(
-            source.id,
-            source.name,
-            "rate_limited",
-            http_status=status,
-            error="HTTP 429 (rate limited)",
-            etag=etag,
-            last_modified=last_modified,
-            response_ms=elapsed,
-            retry_after_seconds=retry_after,
-        )
-    if status in (401, 402, 403, 451):
-        return SourceFetchOutcome(
-            source.id,
-            source.name,
-            "failed",
-            http_status=status,
-            error=f"access restricted (HTTP {status})",
-            etag=etag,
-            last_modified=last_modified,
-            response_ms=elapsed,
-        )
-    if status >= 400:
-        return SourceFetchOutcome(
-            source.id,
-            source.name,
-            "failed",
-            http_status=status,
-            error=f"HTTP {status}",
-            etag=etag,
-            last_modified=last_modified,
-            response_ms=elapsed,
-            retry_after_seconds=retry_after,
-        )
-
-    content = getattr(response, "content", None)
-    if content is None:
-        content = getattr(response, "text", "")
-    if not isinstance(content, (bytes, str)):
-        content = ""
-    size = len(content.encode("utf-8", errors="replace")) if isinstance(content, str) else len(content)
-    if size > MAX_FEED_BYTES:
-        return SourceFetchOutcome(
-            source.id,
-            source.name,
-            "failed",
-            http_status=status,
-            error="feed response too large",
-            etag=etag,
-            last_modified=last_modified,
-            response_ms=elapsed,
-        )
-
-    articles = parse_feed(content, source)
-    if not articles:
-        return SourceFetchOutcome(
-            source.id,
-            source.name,
-            "failed",
-            http_status=status,
-            error="feed contained no usable articles",
-            etag=etag,
-            last_modified=last_modified,
-            response_ms=elapsed,
-        )
-    return SourceFetchOutcome(
-        source.id,
-        source.name,
-        "ok",
-        articles=articles,
-        http_status=status,
-        etag=_header(response, "ETag") or etag,
-        last_modified=_header(response, "Last-Modified") or last_modified,
-        response_ms=elapsed,
-        cache_max_age_seconds=parse_cache_max_age(_header(response, "Cache-Control")),
-    )
+    finally:
+        close = getattr(response, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
 
 
 def fetch_all(
