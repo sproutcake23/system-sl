@@ -334,12 +334,13 @@ PLAYER CONTEXT
         preferred_topics: tuple[str, ...] | list[str] = (),
         score: dict | None = None,
         context: str | None = None,
-        allow_ai: bool = True,
+        allow_ai: bool = False,
     ) -> dict:
         """Return a cached or freshly generated summary for one article.
 
-        ``allow_ai`` is the user's explicit AI-summary consent. When it is
-        false the factual local fallback is used and no provider is contacted.
+        ``allow_ai`` is the user's explicit AI-summary consent. It defaults to
+        false so a caller must opt in before any provider is contacted. When it
+        is false the factual local fallback is used.
         """
         score = score or {}
         context = context if context is not None else profile_context(persona, tasks, preferred_topics)

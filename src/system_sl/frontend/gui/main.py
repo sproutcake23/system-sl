@@ -375,7 +375,7 @@ class MainWindow(QMainWindow):
             "Works without a persona or active quests."
         )
         self.intel_enabled_check.setChecked(
-            bool(self.intel_service.get_config().get("enabled", True))
+            bool(self.intel_service.get_config().get("enabled", False))
         )
         self.intel_enabled_check.toggled.connect(self._toggle_daily_intel)
 
@@ -790,7 +790,7 @@ class MainWindow(QMainWindow):
         dialog = IntelPreferencesDialog(self.intel_service, self)
         if dialog.exec():
             self._sync_intel_enabled_check(
-                bool(self.intel_service.get_config().get("enabled", True))
+                bool(self.intel_service.get_config().get("enabled", False))
             )
             if self.intel_window is not None:
                 self.intel_window.reload()

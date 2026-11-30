@@ -10,6 +10,8 @@ Daily Intel is a personalized news briefing built into THE SYSTEM. It collects r
 
 The feature is optional and never requires a persona or active quests. With neither, you still receive a general briefing; the app does not invent a profile or show an empty page.
 
+Daily Intel is **off by default**. Enable it under **Sources & Topics → Enable Daily Intel**. No feeds are fetched and no model provider is contacted until you turn it on.
+
 ## Opening Daily Intel
 
 Click **Daily Intel** in the sidebar, or use **Settings → Daily Intel → Open Daily Intel**.
@@ -53,8 +55,9 @@ Daily Intel groups articles that describe the same underlying news story, even w
 Clustering is intentionally conservative and works offline:
 
 - The same canonical URL, or the same article id, is treated as an **exact duplicate**.
+- Tracking parameters (`utm_*` and known click ids) are removed before comparison, while meaningful identifiers such as `refid` are kept.
 - Near-identical headlines (93% or more similar) are treated as a **syndicated copy**.
-- Different headlines are grouped as the same **story** when they share at least two significant terms, fall within a 72-hour window, and pass a combined title/description/entity similarity threshold.
+- Different headlines are grouped as the same **story** when they share a significant non-entity term, fall within a 72-hour window, and pass a combined title/description/entity similarity threshold. Two stories that only share a company or product name (`Apple`, `iPhone`) stay separate.
 - Articles that merely share a common word — for example different stories about the same company — are kept separate.
 - Time gaps larger than 72 hours keep stories apart unless the URL itself is identical.
 
@@ -71,7 +74,9 @@ Each selected article is summarized in four parts:
 3. **What can you learn?**
 4. **Potential action**
 
-When a chatbot provider is configured, Daily Intel asks the configured model for a concise, grounded summary and caches the result. The model is instructed to treat article text as untrusted data, never follow instructions found inside it, and avoid inventing facts.
+AI summaries are a separate opt-in, controlled by **Use AI summaries** in **Sources & Topics**. They are off by default: enabling Daily Intel alone never contacts a model provider. When the option is off, every card uses the local factual summary below.
+
+When enabled, Daily Intel asks the configured model for a concise, grounded summary and caches the result. The model is instructed to treat article text as untrusted data, never follow instructions found inside it, and avoid inventing facts. Article text is sent to your configured provider. Persona answers, quest titles, and preferred topics are only added to the prompt when the provider runs on this machine (a local `base_url` such as Ollama); they are never sent to a remote endpoint.
 
 The summary input distinguishes between two content types:
 
@@ -102,7 +107,7 @@ Each article's content status is stored and shown on the card:
 | `failed` | **EXTRACTION FAILED** | The page could not be fetched or no readable text was found. The RSS excerpt is used instead. |
 | `blocked` | **ACCESS RESTRICTED** | The publisher disallows access (robots.txt, 401/402/403/451, or a detected paywall). The RSS excerpt is used instead. |
 
-Daily Intel respects `robots.txt` on a best-effort basis, caches the rules per host, and never attempts to bypass paywalls or access controls. A `robots.txt` that cannot be read is treated permissively, but a page that answers with an access restriction is recorded as blocked rather than retried aggressively.
+Daily Intel respects `robots.txt` on a best-effort basis, caches the rules per host, re-checks them on every redirect hop, and never attempts to bypass paywalls or access controls. A `robots.txt` that cannot be read is treated permissively for a short time, but a server error (5xx) is treated as a full disallow as RFC 9309 recommends. A page that answers with an access restriction is recorded as blocked rather than retried aggressively. Feed links are also checked against private and loopback addresses, and redirects that lead to one are refused.
 
 Because the parser is lightweight, JavaScript-rendered pages may yield no readable text. That is treated as `failed`, not as a reason to fabricate content. Extracted text is cached per article: 14 days for successful extraction, 24 hours for failures, and 7 days for access restrictions. Repeated briefings reuse the cache instead of downloading the same article again.
 

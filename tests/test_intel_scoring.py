@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from system_sl.intel.profile import PersonaSignal, TaskSignal
+from system_sl.intel.profile import (
+    PersonaSignal,
+    TaskSignal,
+    load_persona_signal,
+    load_task_signal,
+)
 from system_sl.intel.scoring import (
     collect_history,
     freshness_score,
@@ -138,6 +146,70 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(len(sections["persona"]), 0)
         self.assertEqual(len(sections["tasks"]), 0)
         self.assertGreater(len(sections["general"]), 0)
+
+    def test_two_generic_terms_do_not_saturate_the_persona_score(self):
+        article = make_article(
+            "a",
+            "Python AI update",
+            "An update about Python and AI.",
+            "AI & Machine Learning",
+        )
+        signal = PersonaSignal(
+            available=True,
+            complete=True,
+            text="Python AI",
+            keywords={"python": 3.0, "ai": 3.0},
+            topics={"AI & Machine Learning"},
+        )
+        scored = score_article(article, signal, TaskSignal(), now=NOW)
+        self.assertLess(scored.P, 100)
+
+
+class ProfileWiringTests(unittest.TestCase):
+    def test_generic_persona_answer_does_not_match_unrelated_headline(self):
+        response = {
+            "question_id": 1,
+            "category": "SKILLS",
+            "question": "What do you want to improve?",
+            "answer": "I want to build better habits and learn to work with people",
+            "impact": 3,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary, "persona.json")
+            path.write_text(
+                json.dumps({"version": "1.0", "responses": [response]}),
+                encoding="utf-8",
+            )
+            signal = load_persona_signal(path)
+
+        article = make_article(
+            "meta",
+            "Meta lays off 2,000 people to build better ad tools",
+            "The company cut roles to build better advertising tools.",
+            "General Technology",
+        )
+        scored = score_article(article, signal, TaskSignal(), now=NOW)
+        self.assertFalse(
+            any(reason.startswith("Matches your profile") for reason in scored.reasons)
+        )
+        self.assertLess(scored.P, 50)
+
+    def test_active_quest_survives_an_old_completed_entry_with_the_same_title(self):
+        title = "Build an AI chatbot"
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks_path = Path(temporary, "tasks.json")
+            completed_path = Path(temporary, "completed_tasks.json")
+            tasks_path.write_text(
+                json.dumps([{"title": title, "category": "general", "deadline": None}]),
+                encoding="utf-8",
+            )
+            completed_path.write_text(
+                json.dumps([{"title": title}]), encoding="utf-8"
+            )
+            signal = load_task_signal(tasks_path, completed_path)
+
+        self.assertTrue(signal.available)
+        self.assertEqual(signal.labels, [title])
 
     def test_collect_history(self):
         briefings = {

@@ -94,6 +94,13 @@ class FeedTests(unittest.TestCase):
         right = "https://example.com/a?b=2"
         self.assertEqual(canonicalize_url(left), canonicalize_url(right))
 
+        # Unknown feed parameters such as ``refid`` are meaningful identifiers,
+        # not tracking noise, so they must not collapse distinct articles.
+        self.assertNotEqual(
+            canonicalize_url("https://example.com/story?refid=1"),
+            canonicalize_url("https://example.com/story?refid=2"),
+        )
+
         first = {
             "id": "one",
             "title": "OpenAI releases a new model",

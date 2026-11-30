@@ -56,6 +56,15 @@ class StorageTests(unittest.TestCase):
         self.store.reset_feedback()
         self.assertEqual(self.store.load_feedback()["articles"], {})
 
+    def test_dislikes_do_not_mute_a_whole_topic(self):
+        topic = "AI & Machine Learning"
+        for identifier in ("a1", "a2", "a3"):
+            self.store.record_feedback(identifier, "dislike", topic=topic)
+        self.assertEqual(self.store.load_feedback()["topics"][topic], -2)
+
+        self.store.record_feedback("a1", "topic_not_interested", topic=topic)
+        self.assertEqual(self.store.load_feedback()["topics"][topic], -3)
+
     def test_briefing_is_one_per_date(self):
         briefing = {"date": "2026-11-12", "generated_at": "x", "sections": {}}
         self.store.save_briefing(briefing)

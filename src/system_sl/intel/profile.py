@@ -26,6 +26,7 @@ PERSONA_STOPWORDS = frozenset({
     "build", "builds", "building", "built",
     "better", "best", "good", "great", "bad", "worst",
     "people", "person", "persons",
+    "habit", "habits",
     "work", "works", "working", "worker",
     "learn", "learns", "learning", "learned",
     "way", "ways", "method", "methods",
@@ -126,7 +127,12 @@ def _read_json(path: Path | str | None, default):
 
 def _add_terms(profile: dict[str, float], text: str, weight: float) -> None:
     for term in terms(text):
-        if term in PERSONA_STOPWORDS:
+        words = term.split()
+        if term in PERSONA_STOPWORDS or all(
+            word in PERSONA_STOPWORDS for word in words
+        ):
+            # A bigram made only of generic words ("build better", "work
+            # people") carries no more signal than its parts.
             continue
         old = profile.get(term, 0.0)
         profile[term] = max(old, weight) if " " in term else old + weight
@@ -217,42 +223,21 @@ def _parse_deadline(value: object) -> date | None:
             return None
 
 
-def _completed_titles(path: str | Path | None) -> set[str]:
-    if not path:
-        return set()
-    data = _read_json(path, [])
-    titles: set[str] = set()
-    if isinstance(data, dict):
-        values = []
-        for task_list in data.values():
-            if isinstance(task_list, list):
-                values.extend(task_list)
-        data = values
-    if not isinstance(data, list):
-        return titles
-    for entry in data:
-        if isinstance(entry, dict):
-            title = entry.get("title")
-        else:
-            title = entry
-        if isinstance(title, str) and title.strip():
-            titles.add(title.strip().casefold())
-    return titles
-
-
 def load_task_signal(
     tasks_path: str | Path | None = None,
     completed_path: str | Path | None = None,
     *,
     today: date | None = None,
 ) -> TaskSignal:
-    """Load active quests, excluding completed and long-expired entries."""
+    """Load active quests from ``tasks.json``.
+
+    ``tasks.json`` is authoritative: completing a quest removes it from that
+    file. A title that appears in completed history must not hide a later
+    active quest with the same name, so ``completed_path`` is accepted only for
+    backward compatibility and is not consulted.
+    """
     task_file = Path(tasks_path) if tasks_path else Path(get_tasks_file_path("tasks.json"))
-    completed_file = (
-        Path(completed_path) if completed_path else Path(get_tasks_file_path("completed_tasks.json"))
-    )
     data = _read_json(task_file, [])
-    completed = _completed_titles(completed_file)
     today = today or date.today()
 
     raw_tasks: list[dict] = []
@@ -272,15 +257,13 @@ def load_task_signal(
         if not isinstance(title, str) or not title.strip():
             continue
         title = " ".join(title.split())
-        if title.casefold() in completed:
-            continue
 
         deadline = _parse_deadline(task.get("deadline"))
         if deadline and (today - deadline).days > EXPIRED_TASK_GRACE_DAYS:
             continue
 
         # Overdue quests still matter, but less than work that can still be
-        # completed. Completed quests were removed above.
+        # completed.
         weight = 0.6 if deadline and deadline < today else 1.0
         category = task.get("category")
         terms_text = title

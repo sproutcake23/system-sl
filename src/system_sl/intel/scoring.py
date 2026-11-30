@@ -78,7 +78,7 @@ def _article_terms(article: dict) -> set[str]:
     return result
 
 
-def _keyword_component(article_terms: set[str], profile: dict[str, float], scale: float = 25.0) -> tuple[float, list[str]]:
+def _keyword_component(article_terms: set[str], profile: dict[str, float], scale: float = 18.0) -> tuple[float, list[str]]:
     if not profile:
         return 0.0, []
     matched = [(term, min(weight, 2.0)) for term, weight in profile.items() if term in article_terms]

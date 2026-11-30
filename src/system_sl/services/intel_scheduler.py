@@ -130,7 +130,7 @@ class DailyIntelScheduler(QObject):
     def check(self) -> None:
         """Start work only when enabled and something is actually due."""
         try:
-            if not self.service.get_config().get("enabled", True):
+            if not self.service.get_config().get("enabled", False):
                 return
             if not self.service.has_briefing():
                 self.start()
@@ -166,7 +166,7 @@ class DailyIntelScheduler(QObject):
                 # the process alive or crash Qt on exit. Wait only briefly so
                 # quitting does not freeze the UI.
                 worker.requestInterruption()
-                worker.wait(250)
+                worker.wait(150)
 
     def _on_result(self, briefing) -> None:
         self.briefingReady.emit(briefing)

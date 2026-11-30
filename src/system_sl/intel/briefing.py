@@ -636,6 +636,7 @@ class BriefingService:
             outcomes = []
 
         default_interval = self._default_interval_minutes(config)
+        records: list[tuple[SourceFetchOutcome, int]] = []
         if outcomes:
             for outcome in outcomes:
                 source = next(
@@ -646,22 +647,21 @@ class BriefingService:
                     if source is not None
                     else default_interval
                 )
-                self.health.record(outcome, now=now, interval_minutes=interval)
+                records.append((outcome, interval))
         elif sources and fetch_exception is not None:
             # The fetcher raised before any per-source outcome existed, so
             # every attempted source failed this pass.
             for source in sources:
-                self.health.record(
-                    SourceFetchOutcome(
-                        source.id,
-                        source.name,
-                        "failed",
-                        error=f"{type(fetch_exception).__name__}: {fetch_exception}",
-                    ),
-                    now=now,
-                    interval_minutes=self.health.interval_minutes(
-                        source, default_interval
-                    ),
+                records.append(
+                    (
+                        SourceFetchOutcome(
+                            source.id,
+                            source.name,
+                            "failed",
+                            error=f"{type(fetch_exception).__name__}: {fetch_exception}",
+                        ),
+                        self.health.interval_minutes(source, default_interval),
+                    )
                 )
 
         # Persist the articles before the health snapshot. If the process dies
@@ -669,7 +669,29 @@ class BriefingService:
         # file is only an optimisation. The reverse order could mark a source
         # successful while losing the articles it returned.
         merged = merge_article_cache(articles, fresh, now=now)
-        self.store.save_articles(merged)
+        if not self.store.save_articles(merged):
+            # Never advance ETag/Last-Modified when the articles themselves did
+            # not reach disk. A later 304 would permanently hide the loss.
+            for outcome, interval in records:
+                failed = outcome
+                if outcome.ok:
+                    failed = SourceFetchOutcome(
+                        outcome.source_id,
+                        outcome.source_name,
+                        "failed",
+                        error="collected articles could not be saved",
+                    )
+                self.health.record(failed, now=now, interval_minutes=interval)
+            self.health.save()
+            self.store.update_config(
+                last_fetch=now.astimezone(timezone.utc).isoformat()
+            )
+            return "failed", errors + [
+                "Collected articles could not be saved; they will be fetched again."
+            ]
+
+        for outcome, interval in records:
+            self.health.record(outcome, now=now, interval_minutes=interval)
         self.health.save()
 
         # Record the attempt even when every feed failed, so a dead network

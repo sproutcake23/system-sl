@@ -94,6 +94,18 @@ class ReadableTextTests(unittest.TestCase):
         self.assertNotIn("All rights reserved", text)
         self.assertNotIn("window.analytics", text)
 
+    def test_void_elements_do_not_swallow_following_text(self):
+        html = (
+            "<html><body><article>"
+            f"<p>{PARAGRAPH}<br>Text after the line break.</p>"
+            f'<p>{PARAGRAPH_TWO}<img class="banner" src="banner.png">'
+            "Text after the banner image.</p>"
+            "</article></body></html>"
+        )
+        text = extract_readable_text(html, URL)
+        self.assertIn("Text after the line break", text)
+        self.assertIn("Text after the banner image", text)
+
     def test_script_only_page_has_no_readable_text(self):
         html = "<html><body><div id='root'></div><script>var x = 1;</script></body></html>"
         self.assertEqual(extract_readable_text(html, URL), "")
@@ -246,6 +258,29 @@ class ContentExtractorTests(unittest.TestCase):
         self.assertEqual(entry["status"], STATUS_BLOCKED)
         self.assertIn("robots", entry["reason"])
         self.assertEqual(session.calls, [])
+
+    def test_robots_is_checked_on_every_redirect_hop(self):
+        target = "https://publisher.example.com/private/story"
+
+        class SelectiveRobots:
+            def __init__(self, blocked):
+                self.blocked = blocked
+                self.checked: list[str] = []
+
+            def allowed(self, url):
+                self.checked.append(url)
+                return url not in self.blocked
+
+        robots = SelectiveRobots({target})
+        session = FakeSession(
+            {URL: FakeResponse(status_code=302, headers={"Location": target})}
+        )
+        entry = self.extractor(session, robots=robots).fetch(article())
+        self.assertEqual(entry["status"], STATUS_BLOCKED)
+        self.assertIn("robots", entry["reason"])
+        self.assertEqual(robots.checked, [URL, target])
+        # The redirect target was never requested.
+        self.assertEqual([call["url"] for call in session.calls], [URL])
 
     def test_robots_disallows_are_cached_per_host(self):
         session = FakeSession(

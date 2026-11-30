@@ -7,6 +7,7 @@ never interpreted as HTML.
 
 from __future__ import annotations
 
+import html
 from datetime import datetime
 from typing import Optional
 
@@ -72,6 +73,11 @@ CONTENT_STATUS_META = {
 def _button_text(text: str) -> str:
     """Escape ampersands so they are shown literally, not as Qt mnemonics."""
     return text.replace("&", "&&")
+
+
+def _tooltip_text(value: object) -> str:
+    """Keep feed/server text literal in tooltips instead of rich text."""
+    return html.escape(str(value or ""), quote=False)
 
 
 def _clean(value: object, fallback: str = "") -> str:
@@ -190,10 +196,10 @@ class ArticleCard(QFrame):
             for item in coverage[:6]:
                 name = _clean(item.get("source_name"), "Another source")
                 title = _clean(item.get("title"), "Coverage")
-                button = QPushButton(f"{name} · {title}")
+                button = QPushButton(_button_text(f"{name} · {title}"))
                 button.setObjectName("intelAction")
                 button.setIcon(get_icon("external_link"))
-                button.setToolTip(item.get("url") or "")
+                button.setToolTip(_tooltip_text(item.get("url")))
                 button.setCursor(Qt.CursorShape.PointingHandCursor)
                 button.clicked.connect(
                     lambda _checked=False, url=item.get("url"): self._open_url(url)
@@ -231,7 +237,7 @@ class ArticleCard(QFrame):
         mute_button = QPushButton("Mute topic")
         mute_button.setObjectName("intelAction")
         mute_button.setIcon(get_icon("topic"))
-        mute_button.setToolTip(f"Show fewer articles about {category}")
+        mute_button.setToolTip(_tooltip_text(f"Show fewer articles about {category}"))
         mute_button.setCursor(Qt.CursorShape.PointingHandCursor)
         mute_button.clicked.connect(lambda: self._emit_feedback("topic_not_interested"))
         actions.addWidget(mute_button)
@@ -392,6 +398,20 @@ class IntelPreferencesDialog(QDialog):
         self.enabled_check = QCheckBox("Enable Daily Intel")
         root.addWidget(self.enabled_check)
 
+        self.ai_summaries_check = QCheckBox("Use AI summaries")
+        self.ai_summaries_check.setToolTip(
+            "Send article text to your configured chatbot provider for a written summary.\n"
+            "Persona and quest context is only sent when the provider runs on this machine."
+        )
+        root.addWidget(self.ai_summaries_check)
+        root.addWidget(
+            _label(
+                "AI summaries are optional. When off, Daily Intel uses a local, factual summary "
+                "and never contacts a model provider.",
+                "intelMeta",
+            )
+        )
+
         root.addWidget(_label("Preferred topics", "settingsHeading"))
         topics_grid = QGridLayout()
         topics_grid.setHorizontalSpacing(8)
@@ -462,7 +482,7 @@ class IntelPreferencesDialog(QDialog):
             row_layout.setSpacing(8)
 
             check = QCheckBox(_button_text(source.get("name") or source.get("id") or "Source"))
-            check.setToolTip(source.get("url", ""))
+            check.setToolTip(_tooltip_text(source.get("url", "")))
             self._source_checks[str(source["id"])] = check
             row_layout.addWidget(check)
 
@@ -477,15 +497,17 @@ class IntelPreferencesDialog(QDialog):
                 detail += f" · {rate:.0%} success"
             info = _label(detail, "intelMeta", wrap=False)
             info.setToolTip(
-                "Last success: "
-                + _format_timestamp(health.get("last_success"))
-                + ("\n" + str(health.get("last_error")) if health.get("last_error") else "")
+                _tooltip_text(
+                    "Last success: "
+                    + _format_timestamp(health.get("last_success"))
+                    + ("\n" + str(health.get("last_error")) if health.get("last_error") else "")
+                )
             )
             row_layout.addWidget(info, stretch=1)
 
             remove = QPushButton("Remove")
             remove.setObjectName("intelAction")
-            remove.setToolTip(f"Remove {source.get('name')} from the source registry")
+            remove.setToolTip(_tooltip_text(f"Remove {source.get('name')} from the source registry"))
             remove.setCursor(Qt.CursorShape.PointingHandCursor)
             remove.clicked.connect(
                 lambda _checked=False, source_id=str(source["id"]): self._remove_source(
@@ -534,16 +556,18 @@ class IntelPreferencesDialog(QDialog):
 
     def _reload(self) -> None:
         config = self.service.get_config()
-        self.enabled_check.setChecked(bool(config.get("enabled", True)))
+        self.enabled_check.setChecked(bool(config.get("enabled", False)))
+        self.ai_summaries_check.setChecked(bool(config.get("ai_summaries", False)))
         preferred = set(config.get("preferred_topics", []))
         for topic, check in self._topic_checks.items():
             check.setChecked(topic in preferred)
         catalog = {source["id"]: source for source in self.service.source_catalog()}
         for source_id, check in self._source_checks.items():
-            check.setChecked(bool(catalog.get(source_id, {}).get("enabled", True)))
+            check.setChecked(bool(catalog.get(source_id, {}).get("enabled", False)))
 
     def _save(self) -> None:
         self.service.set_enabled(self.enabled_check.isChecked())
+        self.service.set_ai_summaries(self.ai_summaries_check.isChecked())
         self.service.set_preferred_topics(
             [topic for topic, check in self._topic_checks.items() if check.isChecked()]
         )
@@ -717,7 +741,7 @@ class DailyIntelWindow(QWidget):
     def reload(self) -> None:
         """Re-read configuration and cached data (used after Settings changes)."""
         self._refresh_topic_chips()
-        if not self.service.get_config().get("enabled", True):
+        if not self.service.get_config().get("enabled", False):
             self._briefing = None
             self._show_disabled()
             return
@@ -725,7 +749,7 @@ class DailyIntelWindow(QWidget):
 
     def _load_initial(self) -> None:
         config = self.service.get_config()
-        if not config.get("enabled", True):
+        if not config.get("enabled", False):
             self._show_disabled()
             return
         cached = self.service.get_cached_briefing()
@@ -839,8 +863,6 @@ class DailyIntelWindow(QWidget):
 
         # Restore the scroll position once the layout has settled.
         if scroll_bar is not None and scroll_value > 0:
-            from PyQt6.QtCore import QTimer
-
             QTimer.singleShot(0, lambda: scroll_bar.setValue(scroll_value))
 
     def _visible_entries(self, entries: object) -> list[dict]:
@@ -928,7 +950,7 @@ class DailyIntelWindow(QWidget):
             worker.deleteLater()
 
     def _manual_refresh(self) -> None:
-        if not self.service.get_config().get("enabled", True):
+        if not self.service.get_config().get("enabled", False):
             self._show_disabled()
             return
         self._start_refresh(force=True, allow_network=True)
@@ -939,7 +961,7 @@ class DailyIntelWindow(QWidget):
             return
         if self._worker is not None and self._worker.isRunning():
             return
-        if self.service.get_config().get("enabled", True):
+        if self.service.get_config().get("enabled", False):
             self._render(briefing)
 
     # ------------------------------------------------------------------
@@ -975,7 +997,7 @@ class DailyIntelWindow(QWidget):
         self._topic_timer.start()
 
     def _rebuild_after_topic_change(self) -> None:
-        if not self.service.get_config().get("enabled", True):
+        if not self.service.get_config().get("enabled", False):
             return
         if self._briefing is not None:
             self._start_refresh(force=True, allow_network=False)
@@ -1012,7 +1034,7 @@ class DailyIntelWindow(QWidget):
         dialog = IntelPreferencesDialog(self.service, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._refresh_topic_chips()
-            if not self.service.get_config().get("enabled", True):
+            if not self.service.get_config().get("enabled", False):
                 self._show_disabled()
                 self.enabled_changed.emit(False)
                 return
@@ -1062,8 +1084,8 @@ class DailyIntelWindow(QWidget):
         self._refresh_topic_chips()
         self._start_refresh(force=False, allow_network=True)
 
-    def shutdown(self, wait_ms: int = 3000) -> None:
-        """Give a running refresh a chance to finish before the window goes away."""
+    def shutdown(self, wait_ms: int = 250) -> None:
+        """Give a running refresh a brief chance to finish before the window goes away."""
         self._topic_timer.stop()
         worker = self._worker
         if worker is None:

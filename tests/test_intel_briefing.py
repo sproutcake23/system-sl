@@ -8,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from system_sl.intel.briefing import BriefingService
+from system_sl.intel.sources import FetchResult, SourceFetchOutcome
 from system_sl.intel.storage import IntelStore
 from tests.intel_fixtures import (
     NOW,
@@ -247,6 +248,115 @@ class BriefingTests(unittest.TestCase):
         self.assertFalse(service.source_catalog()[0]["enabled"])
         service.set_source_enabled(SOURCE.id, True)
         self.assertTrue(service.source_catalog()[0]["enabled"])
+
+    def test_failed_article_save_does_not_advance_validators(self):
+        class ValidatorFetcher:
+            def __call__(self, sources, *, state=None, now=None):
+                return FetchResult(
+                    articles=default_articles(),
+                    errors=[],
+                    attempted=len(sources),
+                    succeeded=len(sources),
+                    outcomes=[
+                        SourceFetchOutcome(
+                            source.id,
+                            source.name,
+                            "ok",
+                            etag='"v1"',
+                            last_modified="Wed, 11 Nov 2026 10:00:00 GMT",
+                        )
+                        for source in sources
+                    ],
+                )
+
+        service = self.service(ValidatorFetcher())
+        self.store.save_articles = lambda articles: False
+        briefing = service.refresh(force=True)
+
+        self.assertEqual(briefing["state"], "empty")
+        health = self.store.load_source_state()[SOURCE.id]
+        self.assertFalse(health.get("etag"))
+        self.assertFalse(health.get("last_modified"))
+        self.assertGreaterEqual(int(health.get("consecutive_failures") or 0), 1)
+        self.assertEqual(self.store.load_articles(), [])
+
+    def test_background_fetch_keeps_a_concurrent_settings_change(self):
+        store = self.store
+
+        class MutatingFetcher:
+            def __call__(self, sources, *, state=None, now=None):
+                store.update_config(preferred_topics=["Space"])
+                store.update_config(ai_summaries=False)
+                return FetchResult(
+                    articles=default_articles(),
+                    errors=[],
+                    attempted=len(sources),
+                    succeeded=len(sources),
+                    outcomes=[
+                        SourceFetchOutcome(source.id, source.name, "ok")
+                        for source in sources
+                    ],
+                )
+
+        service = self.service(MutatingFetcher())
+        service.refresh(force=True)
+
+        config = store.load_config()
+        self.assertEqual(config["preferred_topics"], ["Space"])
+        self.assertFalse(config["ai_summaries"])
+        self.assertTrue(config["enabled"])
+        self.assertTrue(config.get("last_fetch"))
+
+    def test_changed_url_drops_stale_validators(self):
+        from system_sl.intel.registry import SourceRegistry
+
+        registry = SourceRegistry(self.store, defaults=(SOURCE,))
+        service = BriefingService(
+            self.store,
+            fetcher=FakeFetcher([]),
+            summarizer=FakeSummarizer(),
+            now=lambda: NOW,
+            registry=registry,
+        )
+        self.store.save_source_state(
+            {
+                SOURCE.id: {
+                    "source_id": SOURCE.id,
+                    "etag": '"old"',
+                    "last_modified": "Wed, 11 Nov 2026 10:00:00 GMT",
+                    "next_attempt": "2030-01-01T00:00:00+00:00",
+                }
+            }
+        )
+        service.update_source(SOURCE.id, {"url": "https://example.com/new-feed"})
+
+        health = self.store.load_source_state().get(SOURCE.id) or {}
+        self.assertFalse(health.get("etag"))
+        self.assertFalse(health.get("last_modified"))
+
+    def test_shortened_interval_clears_the_old_next_attempt(self):
+        from system_sl.intel.registry import SourceRegistry
+
+        registry = SourceRegistry(self.store, defaults=(SOURCE,))
+        service = BriefingService(
+            self.store,
+            fetcher=FakeFetcher([]),
+            summarizer=FakeSummarizer(),
+            now=lambda: NOW,
+            registry=registry,
+        )
+        self.store.save_source_state(
+            {
+                SOURCE.id: {
+                    "source_id": SOURCE.id,
+                    "next_attempt": "2030-01-01T00:00:00+00:00",
+                }
+            }
+        )
+        service.update_source(SOURCE.id, {"interval_minutes": 30})
+
+        health = self.store.load_source_state().get(SOURCE.id) or {}
+        self.assertIsNone(health.get("next_attempt"))
 
     def test_collect_if_due_refreshes_cache_without_briefing(self):
         fetcher = FakeFetcher(default_articles())

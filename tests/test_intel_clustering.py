@@ -86,6 +86,26 @@ class SimilarityTests(unittest.TestCase):
         self.assertGreaterEqual(score, STORY_THRESHOLD)
         self.assertEqual(kind, "story")
 
+    def test_apple_iphone_stories_with_shared_entities_are_not_merged(self):
+        sales = event_article(
+            "iphone-sales",
+            source_id="alpha",
+            source_name="Alpha",
+            title="Apple iPhone 17 sales slump in China",
+            description="Demand for Apple's iPhone 17 fell in China this quarter.",
+        )
+        camera = event_article(
+            "iphone-camera",
+            source_id="beta",
+            source_name="Beta",
+            title="Apple iPhone 17 gets a new camera update",
+            description="Apple's iPhone 17 update improves the camera.",
+        )
+        score, kind = story_similarity(sales, camera)
+        self.assertEqual(kind, "")
+        self.assertLess(score, STORY_THRESHOLD)
+        self.assertEqual(len(cluster_articles([sales, camera])), 2)
+
     def test_similar_words_for_unrelated_events_are_not_merged(self):
         apple_device = event_article(
             "apple-1",

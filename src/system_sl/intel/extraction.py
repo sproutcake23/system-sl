@@ -546,17 +546,6 @@ class ContentExtractor:
                 },
             )
 
-        if not self.robots.allowed(url):
-            return self._store(
-                article_id,
-                {
-                    "status": STATUS_BLOCKED,
-                    "reason": "robots.txt disallows this page",
-                    "url": url,
-                    "http_status": None,
-                },
-            )
-
         started = self.now()
         deadline = time.monotonic() + max(1.0, float(self.timeout))
         headers = {
@@ -576,6 +565,17 @@ class ContentExtractor:
                         {
                             "status": STATUS_BLOCKED,
                             "reason": "redirected to a non-public address",
+                            "url": current,
+                            "http_status": None,
+                            "fetched_at": started.isoformat(),
+                        },
+                    )
+                if not self.robots.allowed(current):
+                    return self._store(
+                        article_id,
+                        {
+                            "status": STATUS_BLOCKED,
+                            "reason": "robots.txt disallows this page",
                             "url": current,
                             "http_status": None,
                             "fetched_at": started.isoformat(),
