@@ -1,12 +1,13 @@
-"""One rotating log file for the whole application.
+"""One rotating log file for each long-lived process.
 
-The GUI process and the ``--bg`` notifier each get their own file
-(``system-sl.log`` and ``system-sl-bg.log``): RotatingFileHandler is not safe
-across processes, and two processes rotating one file lose records (and fail
-outright on Windows, where the open file can't be renamed). Configuring logging at
-import time (as ``vector_converter`` and the priority engine used to) also
-touched the disk and the root logger during test collection; this is called
-explicitly from the entry points instead.
+The GUI, the ``--bg`` notifier and the ``--aw-bg`` ActivityWatch supervisor
+each get their own file (``system-sl.log``, ``system-sl-bg.log`` and
+``system-sl-aw.log``): RotatingFileHandler is not safe across processes, and
+two processes rotating one file lose records (and fail outright on Windows,
+where the open file can't be renamed). Configuring logging at import time (as
+``vector_converter`` and the priority engine used to) also touched the disk
+and the root logger during test collection; this is called explicitly from the
+entry points instead.
 """
 
 from __future__ import annotations
@@ -20,20 +21,37 @@ from system_sl.utils.paths import get_tasks_file_path
 
 LOG_FILENAME = "system-sl.log"
 BG_LOG_FILENAME = "system-sl-bg.log"
+AW_BG_LOG_FILENAME = "system-sl-aw.log"
 _MAX_BYTES = 2 * 1024 * 1024
 _BACKUP_COUNT = 3
 
 _configured = False
 
 
-def configure_logging(level: int = logging.INFO) -> None:
-    """Attach the rotating file handler once."""
+def log_filename_for(argv: list[str] | None = None) -> str:
+    """Choose a per-process log file from the command line."""
+    args = sys.argv[1:] if argv is None else argv
+    if "--aw-bg" in args:
+        return AW_BG_LOG_FILENAME
+    if "--bg" in args:
+        return BG_LOG_FILENAME
+    return LOG_FILENAME
+
+
+def configure_logging(
+    level: int = logging.INFO, path: str | os.PathLike[str] | None = None
+) -> None:
+    """Attach the rotating file handler once.
+
+    ``path`` overrides the default per-process file; the ActivityWatch
+    supervisor uses it so its settings and log live in the same directory.
+    """
     global _configured
     if _configured:
         return
 
-    filename = BG_LOG_FILENAME if "--bg" in sys.argv[1:] else LOG_FILENAME
-    path = get_tasks_file_path(filename)
+    filename = log_filename_for()
+    path = os.fspath(path) if path is not None else get_tasks_file_path(filename)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         handler = RotatingFileHandler(

@@ -106,6 +106,10 @@ def appimage_moved(new_path: Path, *, create_entry: bool = False) -> None:
     autostart = CrossPlatformAutostart("SL-Notifier")
     if autostart.is_enabled():
         autostart.enable()
+    if sys.platform.startswith("linux"):
+        from system_sl.utils.aw_autostart import repair_paths
+
+        repair_paths()
 
 
 def install_appimage(appimage: Path) -> Path:

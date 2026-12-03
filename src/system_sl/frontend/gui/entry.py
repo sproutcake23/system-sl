@@ -14,12 +14,20 @@ from system_sl.utils.logging_setup import configure_logging
 
 def main() -> int:
     """Run the background notifier or the full GUI, depending on the flags."""
-    configure_logging()
- 
+    if "--check-activitywatch" in sys.argv:
+        configure_logging()
+        from system_sl.services.aw_check import main as check_main
+
+        return check_main(sys.argv)
+
     if "--aw-bg" in sys.argv:
+        # aw_bg_main points the log at the ActivityWatch config directory, so
+        # it must configure logging itself rather than inheriting this call.
         from system_sl.frontend.gui.aw_bg_main import main as aw_bg_main
+
         return aw_bg_main()
 
+    configure_logging()
 
     from system_sl.utils.audio_manager import initialize_audio
 

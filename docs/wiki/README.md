@@ -73,4 +73,5 @@ uv run build-sl
 - [Google Tasks Sync](Google-Tasks-Sync)
 - [Command-Line Flags](Command-Line-Flags)
 - [Background Service](Background-Service)
+- [ActivityWatch Tracking](ActivityWatch)
 - [Building and Releasing](Building-and-Releasing)

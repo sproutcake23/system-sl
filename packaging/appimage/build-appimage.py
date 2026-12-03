@@ -69,7 +69,7 @@ def build_bundle(project_root: Path) -> Path:
             "--workpath", project_root / "build" / "appimage",
         ],
         cwd=project_root,
-        env={**os.environ, "SYSTEM_SL_ONEDIR": "1"},
+        env={**os.environ, "SYSTEM_SL_ONEDIR": "1", "SYSTEM_SL_APPIMAGE": "1"},
     )
     bundle = dist / "system-sl"
     if not os.access(bundle / "system-sl", os.X_OK):
@@ -79,17 +79,39 @@ def build_bundle(project_root: Path) -> Path:
 
 def bundle_activitywatch(project_root: Path, appdir: Path) -> None:
     """Copy ActivityWatch binaries and the GNOME Wayland extension into AppDir."""
+    import platform
+
     aw_assets = project_root / "packaging" / "activitywatch"
+    aw_arch = {
+        "x86_64": "x86_64",
+        "amd64": "x86_64",
+        "aarch64": "aarch64",
+        "arm64": "aarch64",
+    }.get(platform.machine().lower())
+    if aw_arch is None:
+        raise SystemExit(f"No ActivityWatch build for {platform.machine()}")
 
     bin_dst = appdir / "usr" / "bin"
     bin_dst.mkdir(parents=True, exist_ok=True)
     for binary_name in ("aw-server-rust", "aw-awatcher"):
-        src = aw_assets / "bin" / binary_name
+        src = aw_assets / "bin" / aw_arch / binary_name
+        if not src.is_file():
+            # Older checkouts kept a single flat pair.
+            src = aw_assets / "bin" / binary_name
         if not src.is_file():
             raise SystemExit(f"Missing required ActivityWatch binary: {src}")
         dst = bin_dst / binary_name
         shutil.copy2(src, dst)
         dst.chmod(0o755)
+
+    data_dst = appdir / "usr" / "share" / "system-sl" / "activitywatch"
+    data_dst.mkdir(parents=True, exist_ok=True)
+    manifest = aw_assets / "bin" / "manifest.json"
+    if manifest.is_file():
+        shutil.copy2(manifest, data_dst / "manifest.json")
+    licenses = aw_assets / "licenses"
+    if licenses.is_dir():
+        shutil.copytree(licenses, data_dst / "licenses", dirs_exist_ok=True)
 
     ext_uuid = "focused-window-dbus@flexagoon.com"
     ext_src = aw_assets / "gnome-shell-extensions" / ext_uuid
@@ -98,6 +120,13 @@ def bundle_activitywatch(project_root: Path, appdir: Path) -> None:
 
     ext_dst = appdir / "usr" / "share" / "gnome-shell-extensions" / ext_uuid
     shutil.copytree(ext_src, ext_dst)
+    # Also keep it next to the rest of the ActivityWatch data so the runtime
+    # can find it when running from a PyInstaller folder instead of an AppDir.
+    shutil.copytree(
+        ext_src,
+        data_dst / "gnome-shell-extensions" / ext_uuid,
+        dirs_exist_ok=True,
+    )
 
 
 def main() -> None:

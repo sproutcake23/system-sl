@@ -40,6 +40,10 @@ Each task is placed into an Eisenhower-style quadrant:
 
 Uses spaCy to convert your onboarding answers and task history into a 300-dimensional user profile vector with temporal decay, so the SYSTEM learns your preferences over time.
 
+## ActivityWatch Tracking
+
+THE SYSTEM can run a bundled [ActivityWatch](https://activitywatch.net/) server and watcher to record the active window and AFK state. It is on by default on supported Linux desktops, isolates data per user, and starts at login through a systemd user unit (or XDG autostart where systemd is unavailable). The full supported-desktop matrix, login setup and the `--check-activitywatch` support command are documented in [ActivityWatch Tracking](ActivityWatch).
+
 ## AI Chatbot
 
 Talk to the SYSTEM, an AI mentor with task-aware tools (via LangChain). It can:

@@ -18,17 +18,19 @@ if getattr(sys, "frozen", False):
         sys.path.insert(0, str(src_path))
 
 from system_sl.services.aw_daemon import (
+    CONFIG_DIR,
     is_aw_user_enabled,
     run_activitywatch_daemon,
 )
 from system_sl.utils.auto_updater import apply_pending_update
-from system_sl.utils.logging_setup import configure_logging
+from system_sl.utils.logging_setup import AW_BG_LOG_FILENAME, configure_logging
 
 log = logging.getLogger(__name__)
 
 
 def main() -> int:
-    configure_logging()
+    # Keep the supervisor's settings and log in the same per-user directory.
+    configure_logging(path=CONFIG_DIR / AW_BG_LOG_FILENAME)
 
     # Swap in a staged AppImage replacement before spawning child binaries.
     apply_pending_update()

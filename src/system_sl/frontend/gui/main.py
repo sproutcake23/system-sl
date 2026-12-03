@@ -43,10 +43,12 @@ from system_sl.core import GoogleSyncEngine, TasksProvider
 from system_sl.core.onboarding import PersonaStorageHandler
 from system_sl.services import BackgroundServiceController
 from system_sl.services.aw_daemon import (
+    activitywatch_status,
     disable_activitywatch,
     enable_activitywatch,
     is_aw_user_enabled,
 )
+from system_sl.services.aw_env import support_status as aw_support_status
 from system_sl.utils.audio_manager import (
     play_sound,
     set_sound_setting,
@@ -261,12 +263,26 @@ class MainWindow(QMainWindow):
         self.sound_button.clicked.connect(self.change_notification_sound)
 
         self.activitywatch_check = QCheckBox("ActivityWatch Tracking")
-        self.activitywatch_check.setChecked(is_aw_user_enabled())
-        self.activitywatch_check.setToolTip(
+        aw_support = aw_support_status()
+        self.activitywatch_check.setChecked(
+            is_aw_user_enabled() and aw_support.supported
+        )
+        tooltip = (
             "Track active window and AFK time locally in the background.\n"
             "Continues running even when THE SYSTEM window is closed, and starts "
             "at login until you explicitly turn this off."
         )
+        if not aw_support.supported:
+            self.activitywatch_check.setEnabled(False)
+            tooltip += f"\n\nUnavailable: {aw_support.reason}"
+        else:
+            status = activitywatch_status()
+            if status.get("port"):
+                tooltip += (
+                    f"\n\nLocal port: {status['port']}"
+                    f"\nAutostart: {status.get('autostart', 'unknown')}"
+                )
+        self.activitywatch_check.setToolTip(tooltip)
         self.activitywatch_check.toggled.connect(self._toggle_activitywatch)
 
         # Theme picker: System, Light, Dark or Dynamic.
@@ -694,6 +710,18 @@ class MainWindow(QMainWindow):
 
     def _toggle_activitywatch(self, enabled: bool) -> None:
         if enabled:
+            support = aw_support_status()
+            if not support.supported:
+                self.activitywatch_check.blockSignals(True)
+                self.activitywatch_check.setChecked(False)
+                self.activitywatch_check.blockSignals(False)
+                QMessageBox.information(
+                    self,
+                    "ActivityWatch Unavailable",
+                    support.reason
+                    + "\n\nTracking stays disabled on this machine.",
+                )
+                return
             ext_status = enable_activitywatch()
             if ext_status == "needs_relogin":
                 QMessageBox.information(
@@ -920,11 +948,19 @@ def _run_gui_check():
 def main():
     from system_sl.utils.logging_setup import configure_logging
 
-    configure_logging()
+    if "--check-activitywatch" in sys.argv:
+        configure_logging()
+        from system_sl.services.aw_check import main as check_main
+
+        return check_main(sys.argv)
 
     if "--aw-bg" in sys.argv:
+        # aw_bg_main chooses its own log path, so do not configure here.
         from system_sl.frontend.gui.aw_bg_main import main as aw_bg_main
+
         return aw_bg_main()
+
+    configure_logging()
 
     from system_sl.utils.audio_manager import initialize_audio
 

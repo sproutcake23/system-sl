@@ -16,6 +16,12 @@ def desktop_exec_quote(arg: str) -> str:
 log = logging.getLogger(__name__)
 
 
+def linux_autostart_dir() -> str:
+    """The XDG autostart directory, honouring ``XDG_CONFIG_HOME``."""
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "autostart")
+
+
 class CrossPlatformAutostart:
     def __init__(self, app_name: str = "SL-Notifier", exec_args: list[str] | None = None):
         self.app_name = app_name
@@ -33,6 +39,10 @@ class CrossPlatformAutostart:
         if not script_path.endswith(".py"):
             return [script_path, *self.exec_args]
         return [os.path.abspath(sys.executable), script_path, *self.exec_args]
+
+    def command_args(self) -> list[str]:
+        """The public argument vector this entry should launch."""
+        return self._get_exec_args()
 
     def _get_exec_cmd(self) -> str:
         program, *rest = self._get_exec_args()
@@ -56,7 +66,9 @@ class CrossPlatformAutostart:
                 return value
 
             elif self.os_type == "Linux":
-                desktop_path = os.path.expanduser(f"~/.config/autostart/{self.app_name.lower()}.desktop")
+                desktop_path = os.path.join(
+                    linux_autostart_dir(), f"{self.app_name.lower()}.desktop"
+                )
                 with open(desktop_path) as f:
                     for line in f:
                         if line.startswith("Exec="):
@@ -71,14 +83,23 @@ class CrossPlatformAutostart:
         return None
 
     def recorded_executable(self) -> Path | None:
+        args = self.recorded_args()
+        return Path(args[0]) if args else None
+
+    def recorded_args(self) -> list[str] | None:
+        """Return the full recorded argument vector, not only the executable.
+
+        Comparing only the executable missed a changed virtualenv script path:
+        the executable (python) stayed valid while the script it launched had
+        been deleted.
+        """
         command = self.recorded_command()
         if not command:
             return None
         try:
-            parts = shlex.split(command, posix=self.os_type != "Windows")
+            return shlex.split(command.replace("%%", "%"), posix=self.os_type != "Windows")
         except ValueError:
             return None
-        return Path(parts[0].strip('"')) if parts else None
 
     def is_enabled(self) -> bool:
         if self.os_type == "Windows":
@@ -91,7 +112,7 @@ class CrossPlatformAutostart:
                 return False
 
         elif self.os_type == "Linux":
-            autostart_dir = os.path.expanduser("~/.config/autostart")
+            autostart_dir = linux_autostart_dir()
             return os.path.exists(os.path.join(autostart_dir, f"{self.app_name.lower()}.desktop"))
 
         elif self.os_type == "Darwin":
@@ -115,7 +136,7 @@ class CrossPlatformAutostart:
                 return False
 
         elif self.os_type == "Linux":
-            autostart_dir = os.path.expanduser("~/.config/autostart")
+            autostart_dir = linux_autostart_dir()
             os.makedirs(autostart_dir, exist_ok=True)
             desktop_path = os.path.join(autostart_dir, f"{self.app_name.lower()}.desktop")
 
@@ -188,7 +209,9 @@ class CrossPlatformAutostart:
                 return False
 
         elif self.os_type == "Linux":
-            desktop_path = os.path.expanduser(f"~/.config/autostart/{self.app_name.lower()}.desktop")
+            desktop_path = os.path.join(
+                linux_autostart_dir(), f"{self.app_name.lower()}.desktop"
+            )
             try:
                 os.remove(desktop_path)
             except FileNotFoundError:
@@ -213,11 +236,15 @@ class CrossPlatformAutostart:
         return self.enable()
 
     def ensure_synced(self) -> bool:
-        """Enable autostart if missing, or repair the executable path if the AppImage moved."""
+        """Enable autostart if missing, or repair a stale executable/args.
+
+        The full command is compared: an AppImage move changes the executable,
+        while a virtualenv rebuild or repository move changes the script path
+        while leaving ``python`` itself valid.
+        """
         if not self.is_enabled():
             return self.enable()
-        recorded = self.recorded_executable()
-        current = Path(self._get_exec_args()[0])
-        if recorded != current:
+        recorded = self.recorded_args()
+        if recorded is None:
             return self.enable()
-        return True
+        return self.enable() if recorded != self._get_exec_args() else True

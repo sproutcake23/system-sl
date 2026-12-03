@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "built_with": "packaging/activitywatch/build-musl.sh (zig cc + rust-lld)",
+  "binaries": {
+    "x86_64": {
+      "aw-server-rust": {
+        "sha256": "e86e7b9b7d373d3bb05a7d5a91fdd945b497122de962949f19004703f1c0821e",
+        "version": "aw-server 0.14.0",
+        "size": 15827856
+      },
+      "aw-awatcher": {
+        "sha256": "4db0853b2d3e8cc088457681a62de24ef578106d37e19fe4924b06b8c0169bb1",
+        "version": "Activity Watcher 0.4.0",
+        "size": 14818368
+      }
+    },
+    "aarch64": {
+      "aw-server-rust": {
+        "sha256": "4b27fd7ba0caff6112be7c9a357b6bcd1cad8b57c2576e90f2bcfcb0f767e55a",
+        "version": "aw-server 0.14.0",
+        "size": 15360320
+      },
+      "aw-awatcher": {
+        "sha256": "5dd793b29a8294a5777345e3257f8af4443f12a8ccfbb93b20098e2f4af146f2",
+        "version": "Activity Watcher 0.4.0",
+        "size": 14876096
+      }
+    }
+  }
+}

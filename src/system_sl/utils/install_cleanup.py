@@ -18,6 +18,7 @@ def cleanup_previous_installs() -> None:
         _remove_stranded_update_files,
         _remove_stray_windows_copy,
         _repair_autostart,
+        _repair_activitywatch_autostart,
     ):
         try:
             step()
@@ -120,6 +121,26 @@ def _repair_autostart() -> None:
 
     autostart.enable()
     print("[cleanup] Repointed autostart at this copy")
+
+
+def _repair_activitywatch_autostart() -> None:
+    """Keep the ActivityWatch systemd unit/XDG entry pointing at this copy.
+
+    The update and install paths rename or delete AppImages, which leaves a
+    unit whose ExecStart points at a file that no longer exists. It used to be
+    repaired only for the notifier, so a renamed AppImage silently stopped
+    tracking at the next login.
+    """
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return
+    from system_sl.utils.aw_autostart import repair_paths, unit_path, xdg_entry_path
+
+    if not unit_path().is_file() and not xdg_entry_path().is_file():
+        return
+    repair_paths()
+    print("[cleanup] Repaired ActivityWatch autostart paths")
 
 
 def _desktop_entry_executable(desktop_file: Path) -> Path | None:
