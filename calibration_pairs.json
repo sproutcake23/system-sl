@@ -1,0 +1,140 @@
+[
+  {
+    "task_title": "Fix Python performance bottleneck",
+    "best_goal": "Develop and ship System-SL task prioritization engine and PySide6 interface",
+    "cosine": 0.2304,
+    "label": 0
+  },
+  {
+    "task_title": "Read AI research paper",
+    "best_goal": "Practice competitive programming, dynamic programming, and Codeforces contests",
+    "cosine": 0.2208,
+    "label": 0
+  },
+  {
+    "task_title": "Build ML model for climate prediction",
+    "best_goal": "Complete third-year BTech CSE coursework, lab assignments, and exams",
+    "cosine": 0.1951,
+    "label": 0
+  },
+  {
+    "task_title": "Organize desktop files",
+    "best_goal": "Complete third-year BTech CSE coursework, lab assignments, and exams",
+    "cosine": 0.1614,
+    "label": 0
+  },
+  {
+    "task_title": "Learn new Python framework",
+    "best_goal": "Practice competitive programming, dynamic programming, and Codeforces contests",
+    "cosine": 0.2692,
+    "label": 0
+  },
+  {
+    "task_title": "Database query optimization",
+    "best_goal": "Practice competitive programming, dynamic programming, and Codeforces contests",
+    "cosine": 0.1904,
+    "label": 0
+  },
+  {
+    "task_title": "hello how are",
+    "best_goal": "Complete third-year BTech CSE coursework, lab assignments, and exams",
+    "cosine": 0.1349,
+    "label": 0
+  },
+  {
+    "task_title": "Learn data structure and algorithm",
+    "best_goal": "Coordinate Class Representative communications and attendance automation",
+    "cosine": 0.2294,
+    "label": 0
+  },
+  {
+    "task_title": "Read a research paper",
+    "best_goal": "Complete third-year BTech CSE coursework, lab assignments, and exams",
+    "cosine": 0.1411,
+    "label": 0
+  },
+  {
+    "task_title": "Setup CI/CD pipeline",
+    "best_goal": "Develop and ship System-SL task prioritization engine and PySide6 interface",
+    "cosine": 0.1631,
+    "label": 0
+  },
+  {
+    "task_title": "push system-sl repo",
+    "best_goal": "Develop and ship System-SL task prioritization engine and PySide6 interface",
+    "cosine": 0.3467,
+    "label": 0
+  },
+  {
+    "task_title": "Calibrate Pixhawk EKF3 compass and optical flow sensor",
+    "best_goal": "Build and tune autonomous quadcopter flight control and ArduPilot EKF3 navigation",
+    "cosine": 0.4524,
+    "label": 1
+  },
+  {
+    "task_title": "Test PWM motor outputs on F450 frame with oscilloscope",
+    "best_goal": "Build and tune autonomous quadcopter flight control and ArduPilot EKF3 navigation",
+    "cosine": 0.1469,
+    "label": 0
+  },
+  {
+    "task_title": "Solve today's GeeksforGeeks POTD dynamic programming problem",
+    "best_goal": "Practice competitive programming, dynamic programming, and Codeforces contests",
+    "cosine": 0.3702,
+    "label": 1
+  },
+  {
+    "task_title": "Upsolve Codeforces Div 2 C and D graph problems",
+    "best_goal": "Practice competitive programming, dynamic programming, and Codeforces contests",
+    "cosine": 0.1346,
+    "label": 0
+  },
+  {
+    "task_title": "Fix PySide6 low-energy toggle countdown in TasksWindow",
+    "best_goal": "Develop and ship System-SL task prioritization engine and PySide6 interface",
+    "cosine": 0.4205,
+    "label": 1
+  },
+  {
+    "task_title": "Write unit tests for stalled goal urgency boost",
+    "best_goal": "Develop and ship System-SL task prioritization engine and PySide6 interface",
+    "cosine": 0.2789,
+    "label": 0
+  },
+  {
+    "task_title": "Submit Operating Systems lab report before 5 PM",
+    "best_goal": "Complete third-year BTech CSE coursework, lab assignments, and exams",
+    "cosine": 0.2414,
+    "label": 0
+  },
+  {
+    "task_title": "Prepare slides for Computer Networks seminar",
+    "best_goal": "Complete third-year BTech CSE coursework, lab assignments, and exams",
+    "cosine": 0.2947,
+    "label": 0
+  },
+  {
+    "task_title": "Buy groceries and fresh fruit for the week",
+    "best_goal": "Maintain daily meditation routine and personal health",
+    "cosine": 0.2362,
+    "label": 0
+  },
+  {
+    "task_title": "Book IRCTC train ticket home for semester break",
+    "best_goal": "Coordinate Class Representative communications and attendance automation",
+    "cosine": 0.379,
+    "label": 1
+  },
+  {
+    "task_title": "Clean up desktop wallpapers and Neovim plugins",
+    "best_goal": "Maintain daily meditation routine and personal health",
+    "cosine": 0.0879,
+    "label": 0
+  },
+  {
+    "task_title": "Pay hostel mess bill",
+    "best_goal": "Coordinate Class Representative communications and attendance automation",
+    "cosine": 0.095,
+    "label": 0
+  }
+]
