@@ -162,7 +162,7 @@ def cmd_fit(apply_changes: bool) -> None:
                 )
 
     if apply_changes:
-        settings_path = tasks_mod.get_tasks_file_path().parent / "goal_settings.json"
+        settings_path = tasks_mod.get_tasks_file_path("goal_settings.json")
         calibrated.save(settings_path)
         print(f"\nSaved calibrated settings to {settings_path}")
     else:
