@@ -1,11 +1,5 @@
 # Features
 
-## Persona Builder
-
-A 10-step onboarding wizard that constructs your Player Profile. It asks about your real-world ambitions and uses your answers to build a personalized task-prioritization model.
-
-The wizard is optional. If you skip it, tasks are ranked by urgency alone, and you can create or replace your profile later with **Settings → Edit Player Profile**.
-
 ## Task Management
 
 - Add quests with optional deadlines

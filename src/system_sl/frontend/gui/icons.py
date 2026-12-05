@@ -60,13 +60,6 @@ ICON_MAP = {
     "energy": "fa6s.bolt",
     "snooze": "fa6s.clock",
 
-    # Onboarding / dialogs
-    "begin": "fa6s.arrow-right",
-    "skip": "fa6s.forward-step",
-    "next": "fa6s.chevron-right",
-    "finish": "fa6s.flag-checkered",
-    "back": "fa6s.chevron-left",
-
     # Batch proposal dialog
     "select_all": "fa6s.check-double",
     "deselect_all": "fa6s.xmark",

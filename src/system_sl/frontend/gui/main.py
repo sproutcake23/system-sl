@@ -44,7 +44,6 @@ from system_sl.utils import (
     secure_storage,
 )
 from system_sl.core import GoogleSyncEngine, TasksProvider
-from system_sl.core.onboarding import PersonaStorageHandler
 from system_sl.intel import get_intel_service
 from system_sl.core.goals import get_due_reminders, load_goals
 from system_sl.services import BackgroundServiceController, DailyIntelScheduler
@@ -132,7 +131,6 @@ class MainWindow(QMainWindow):
         self.notifier_view = None
         self.notifier_controller = None
         self.tasks_window = None
-        self.onboarding_window = None
         self.intel_window = None
         self.intel_scheduler = None
         self.intel_service = get_intel_service()
@@ -625,8 +623,6 @@ class MainWindow(QMainWindow):
         chat = getattr(self, "chat_panel", None)
         if chat is not None:
             chat.refresh_theme(tokens)
-        if self.onboarding_window is not None:
-            self.onboarding_window.refresh_theme(tokens)
         if self.intel_window is not None:
             self.intel_window.refresh_theme(tokens)
         if self.goals_window is not None:
@@ -791,7 +787,6 @@ class MainWindow(QMainWindow):
 
         if self.intel_window is None:
             self.intel_window = DailyIntelWindow(self.intel_service)
-            self.intel_window.persona_requested.connect(self.open_onboarding)
             self.intel_window.tasks_requested.connect(self.open_tasks_window)
             self.intel_window.settings_requested.connect(lambda: self.open_settings())
             self.intel_window.enabled_changed.connect(self._sync_intel_enabled_check)

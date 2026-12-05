@@ -10,7 +10,6 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
   <tr>
     <td align="center"><img src="src/system_sl/assets/main.gif" width="240" alt="Main menu"/><br/><em>Main menu</em></td>
     <td align="center"><img src="src/system_sl/assets/tasks.gif" width="240" alt="Task manager"/><br/><em>Task manager</em></td>
-    <td align="center"><img src="src/system_sl/assets/onboarding.gif" width="240" alt="Onboarding wizard"/><br/><em>Onboarding wizard</em></td>
   </tr>
   <tr>
     <td align="center"><img src="src/system_sl/assets/chat.gif" width="240" alt="Chat"/><br/><em>Chat</em></td>
@@ -21,7 +20,6 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 
 ## Features
 
-- **Persona Builder** — An optional 10-step onboarding process that builds your Player Profile from your real-world ambitions. Edit it any time from Settings.
 - **Task Management** — Add, edit, complete, and drag to reorder quests with deadlines. Your drag order is saved and used as the display order.
 - **Priority Engine** — Context-aware scoring (PRESSURE / GROWTH / RECOVERY) of what to work on next.
 - **NLP Vectorizer** — `all-MiniLM-L6-v2` persona vectors built from your responses and task history, with temporal decay.

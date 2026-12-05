@@ -592,7 +592,6 @@ class IntelPreferencesDialog(QDialog):
 class DailyIntelWindow(QWidget):
     """Main Daily Intel window."""
 
-    persona_requested = Signal()
     tasks_requested = Signal()
     settings_requested = Signal()
     enabled_changed = Signal(bool)
@@ -668,11 +667,6 @@ class DailyIntelWindow(QWidget):
         suggestion_layout.setSpacing(8)
         self.suggestion_label = _label("", "intelSuggestionText")
         suggestion_layout.addWidget(self.suggestion_label, stretch=1)
-        persona_button = QPushButton("Build Persona")
-        persona_button.setObjectName("intelAction")
-        persona_button.setIcon(get_icon("profile"))
-        persona_button.clicked.connect(self.persona_requested.emit)
-        suggestion_layout.addWidget(persona_button)
         quests_button = QPushButton("Open Quests")
         quests_button.setObjectName("intelAction")
         quests_button.setIcon(get_icon("tasks"))

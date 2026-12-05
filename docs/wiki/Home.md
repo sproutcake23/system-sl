@@ -10,8 +10,6 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 
 ![Task manager](https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/tasks.gif?raw=true)
 
-![Onboarding wizard](https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/onboarding.gif?raw=true)
-
 ![Chat](https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/chat.gif?raw=true)
 
 ![System notification](https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/notification.gif?raw=true)
