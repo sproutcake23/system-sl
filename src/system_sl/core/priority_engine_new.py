@@ -45,22 +45,22 @@ _UNSET = object()
 QUADRANTS = {
     Quadrant.Q1.value: {
         "name": "DO NOW",
-        "icon": "⚡",
+        "icon": "fa6s.bolt",
         "subtitle": "Important and urgent",
     },
     Quadrant.Q2.value: {
         "name": "SCHEDULE",
-        "icon": "📅",
+        "icon": "fa6s.calendar-days",
         "subtitle": "Important, not urgent",
     },
     Quadrant.Q3.value: {
         "name": "DEFER",
-        "icon": "⏩",
+        "icon": "fa6s.forward-step",
         "subtitle": "Urgent, not important",
     },
     Quadrant.Q4.value: {
         "name": "CONSIDER DROPPING",
-        "icon": "🗑",
+        "icon": "fa6s.trash",
         "subtitle": "Neither urgent nor important",
     },
 }

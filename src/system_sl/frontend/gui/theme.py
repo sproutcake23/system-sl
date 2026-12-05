@@ -436,6 +436,17 @@ QFrame#taskConfirmBar QLabel {{
     background: transparent;
 }}
 
+/* --- Tasks window bottom action bar --- */
+QFrame#bottomBar {{
+    background-color: {t['sys_color_surface_raised']};
+    border: 1px solid {t['sys_color_border']};
+}}
+
+QLabel#barHint {{
+    color: {t['sys_color_text_muted']};
+    font-size: 11px;
+}}
+
 /* --- Queued messages badge --- */
 QLabel#queueBadge {{
     color: {t['sys_color_text_secondary']};
@@ -495,13 +506,11 @@ QComboBox::drop-down {{
 }}
 
 QComboBox::down-arrow {{
+    background: transparent;
     image: none;
-    width: 6px;
-    height: 6px;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid {t['sys_color_button_text']};
-    margin-right: 6px;
+    width: 0px;
+    height: 0px;
+    margin-right: 14px;
 }}
 
 QComboBox QAbstractItemView {{
