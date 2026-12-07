@@ -129,6 +129,10 @@ for package in (
     "tokenizers",
     "safetensors",
     "huggingface_hub",
+    # transformers imports kernels lazily, and kernels reads its own
+    # python_depends.json at import time. Without that data file the frozen
+    # --check-vector gate dies with "Cannot load dependency data".
+    "kernels",
 ):
     try:
         package_datas, package_binaries, package_imports = collect_all(package)
