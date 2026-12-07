@@ -94,8 +94,16 @@ def test_stage2_shims_are_removed():
     assert not hasattr(tasks, "load_manual_order")
 
 
-def test_tasks_window_add_suggest_banner_and_strict_ranking(gui_env):
-    from system_sl.frontend.gui.popup_windows import TasksWindow
+def _matrix_rows(window):
+    """Yield ``(quadrant, item)`` for every task row rendered in the matrix."""
+    for quadrant, panel in window.matrix.panels().items():
+        rows = panel.list
+        for index in range(rows.count()):
+            yield quadrant, rows.item(index)
+
+
+def test_tasks_window_add_and_strict_ranking(gui_env):
+    from system_sl.frontend.gui.popup_windows import TasksWindow, _RANK_ROLE
 
     vectors = {
         "Learn Docker": [1.0, 0.0, 0.0],
@@ -112,32 +120,26 @@ def test_tasks_window_add_suggest_banner_and_strict_ranking(gui_env):
     window.show()
     assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
 
-    # 1. AUTO match
+    # 1. AUTO match -> linked automatically, reported in the status line
     window.title_input.setText("Build Dockerfile")
     idx_heavy = window.weight_combo.findData("heavy")
     window.weight_combo.setCurrentIndex(idx_heavy)
     window._on_add()
-    assert not window.goal_suggest_bar.isVisible()
+    assert "auto-linked to goal: Learn Docker" in window.status_label.text()
     assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
 
-    # 2. SUGGEST match -> non-blocking 1-click confirmation banner
+    # 2. SUGGEST match -> surfaced in the status line, task stays unlinked
     window.title_input.setText("Docker network notes")
     idx_light = window.weight_combo.findData("light")
     window.weight_combo.setCurrentIndex(idx_light)
     window._on_add()
-    assert window.goal_suggest_bar.isVisible()
-    assert "Learn Docker" in window.goal_suggest_label.text()
-
-    # Clicking [Link] confirms the match via confirm_task_goal()
-    window._on_confirm_suggested_goal()
-    assert not window.goal_suggest_bar.isVisible()
+    assert "suggested goal: Learn Docker" in window.status_label.text()
     assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
 
     stored = {t["title"]: t for t in tasks.load_tasks()}
     assert stored["Build Dockerfile"]["goal_id"] == goal.id
     assert stored["Build Dockerfile"]["goal_source"] == "auto"
-    assert stored["Docker network notes"]["goal_id"] == goal.id
-    assert stored["Docker network notes"]["goal_source"] == "confirmed"
+    assert stored["Docker network notes"]["goal_id"] is None
 
     # 3. Add imminent task (due in 2h, low alignment -> Q3 but IMMINENT -> #1)
     tasks.add_tasks(
@@ -155,21 +157,45 @@ def test_tasks_window_add_suggest_banner_and_strict_ranking(gui_env):
     assert "Low-Energy: ON" in window.low_energy_button.text()
     assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
 
-    # Strict rank_tasks() order: imminent task #1 first, then light fits_now task above heavy off-fit task
+    # Strict rank_tasks() order: the imminent task takes #1 regardless of
+    # quadrant, and do-now scores descend from there.
     titles_in_order = [t["title"] for t in window._order]
     assert titles_in_order[0] == "Pay electric bill"
-    assert titles_in_order.index("Docker network notes") < titles_in_order.index(
-        "Build Dockerfile"
+    by_title = {t["title"]: t for t in window._order}
+    assert by_title["Pay electric bill"]["imminent"] is True
+    do_now = [t["do_now_score"] for t in window._order]
+    assert do_now == sorted(do_now, reverse=True)
+
+    # Low-energy lowers the heavy task's fit factor, but its goal alignment +
+    # stalled boost still outrank the unlinked light task.
+    assert by_title["Build Dockerfile"]["fits_now"] is False
+    assert by_title["Docker network notes"]["fits_now"] is True
+    assert "heavy for low-energy" in by_title["Build Dockerfile"]["reason"]
+    assert titles_in_order.index("Build Dockerfile") < titles_in_order.index(
+        "Docker network notes"
     )
 
-    row_texts = [
-        window.tasks_list_widget.item(i).text()
-        for i in range(window.tasks_list_widget.count())
-    ]
-    assert "[IMMINENT]" in row_texts[0]
-    assert any("[STALLED BOOST]" in txt for txt in row_texts)
-    assert any("[HEAVY FIT]" in txt for txt in row_texts)
-    assert window.context_badge.text() in ("GROWTH", "PRESSURE", "RECOVERY")
+    row_texts = {}
+    for _quadrant, item in _matrix_rows(window):
+        row_texts[item.text()] = item
+    assert set(row_texts) == {t["title"] for t in window._order}
+    # The context badge renders as icon + coloured text, so its label lives in
+    # the tooltip rather than in QLabel.text().
+    assert any(
+        name in window.context_badge.toolTip()
+        for name in ("GROWTH", "PRESSURE", "RECOVERY")
+    )
+
+    # Every ranked task is rendered exactly once, in its quadrant panel, with
+    # its rank and reason (shown as the row tooltip) intact.
+    assert sorted(t["rank"] for t in window._order) == list(
+        range(1, len(window._order) + 1)
+    )
+    for quadrant, item in _matrix_rows(window):
+        task = next(t for t in window._order if t["title"] == item.text())
+        assert quadrant == task["quadrant"]
+        assert item.data(_RANK_ROLE) == task["rank"]
+        assert item.toolTip() == task["reason"]
 
     window.shutdown(timeout_ms=2000)
     window.close()
@@ -177,7 +203,7 @@ def test_tasks_window_add_suggest_banner_and_strict_ranking(gui_env):
 
 
 def test_tasks_window_manual_goal_link_and_unlink(gui_env):
-    from system_sl.frontend.gui.popup_windows import TasksWindow, _REASON_ROLE
+    from system_sl.frontend.gui.popup_windows import TasksWindow
 
     embedder = vc.make_embedder(
         FakeSentenceTransformer({"Learn Docker": [1.0, 0.0, 0.0]})
@@ -193,7 +219,8 @@ def test_tasks_window_manual_goal_link_and_unlink(gui_env):
     window = TasksWindow(embedder=embedder)
     window.show()
     assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
-    assert "goal: Learn Docker" in window.tasks_list_widget.item(0).data(_REASON_ROLE)
+    rows = {item.text(): item for _quadrant, item in _matrix_rows(window)}
+    assert "goal: Learn Docker" in rows["Write notes"].toolTip()
 
     tasks.set_task_goal(task_id, None)
     assert tasks.load_tasks()[0]["goal_id"] is None
