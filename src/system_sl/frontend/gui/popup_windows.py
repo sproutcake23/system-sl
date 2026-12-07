@@ -4,7 +4,6 @@ from pathlib import Path
 
 from goal_engine import (
     GoalState,
-    GoalStatus,
     MatchOutcome,
     evaluate_goal,
     is_snoozed,
@@ -21,7 +20,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPalette, QShortcut
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
