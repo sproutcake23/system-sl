@@ -291,3 +291,43 @@ def test_main_window_startup_reminders_and_snooze(gui_env):
     dialog.close()
     main_win._shutdown_for_quit()
     main_win.deleteLater()
+
+
+def test_ranking_spinner_and_busy_cursor(gui_env, monkeypatch):
+    from system_sl.frontend.gui import popup_windows
+    from system_sl.frontend.gui.popup_windows import TasksWindow
+
+    embedder = vc.make_embedder(
+        FakeSentenceTransformer({"Learn Docker": [1.0, 0.0, 0.0]})
+    )
+    window = TasksWindow(embedder=embedder)
+
+    # __init__ starts a ranking pass; the indeterminate bar shows until it ends.
+    assert not window.ranking_spinner.isHidden()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+    assert window.ranking_spinner.isHidden()
+
+    cursor_calls = []
+    monkeypatch.setattr(
+        popup_windows.QApplication,
+        "setOverrideCursor",
+        lambda cursor: cursor_calls.append("set"),
+    )
+    monkeypatch.setattr(
+        popup_windows.QApplication,
+        "restoreOverrideCursor",
+        lambda: cursor_calls.append("restore"),
+    )
+
+    def boom(*args, **kwargs):
+        raise ValueError("nope")
+
+    monkeypatch.setattr(popup_windows, "create_task_with_goal_match", boom)
+    window.title_input.setText("Anything")
+    window._on_add()
+
+    assert "nope" in window.status_label.text()
+    # The finally block restored both the input and the cursor.
+    assert window.title_input.isEnabled()
+    assert cursor_calls == ["set", "restore"]
+    window.deleteLater()

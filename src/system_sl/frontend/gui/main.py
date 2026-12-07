@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QFileDialog,
     QSizePolicy,
+    QSplashScreen,
     QSystemTrayIcon,
     QMenu,
 )
@@ -67,6 +68,62 @@ from system_sl.utils.auto_updater import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _ModelWarmupWorker(QObject):
+    """Loads the shared embedding model off the GUI thread at startup.
+
+    The first ranking pass or task add otherwise pays the load (and, on a cold
+    cache, the HuggingFace download) while the window looks frozen.
+    """
+
+    finished = Signal()
+    failed = Signal(str)
+
+    def run(self) -> None:
+        try:
+            from system_sl.core.vector_converter import get_shared_model
+
+            get_shared_model()
+        except Exception as exc:  # noqa: BLE001 - startup must never crash here
+            logger.warning("Embedding model warm-up failed: %s", exc)
+            self.failed.emit(str(exc))
+        else:
+            self.finished.emit()
+
+
+def _splash_pixmap() -> QPixmap:
+    """Return the app icon for the splash, or a null pixmap when it is absent."""
+    candidates = [Path(__file__).resolve().parents[2] / "assets" / "system-sl.png"]
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    if bundle_root:
+        candidates.insert(0, Path(bundle_root) / "assets" / "system-sl.png")
+        candidates.insert(
+            1, Path(bundle_root) / "_internal" / "assets" / "system-sl.png"
+        )
+    for path in candidates:
+        pixmap = QPixmap(str(path))
+        if not pixmap.isNull():
+            return pixmap
+    return QPixmap()
+
+
+def _make_splash() -> QSplashScreen | None:
+    """Build the startup splash, or return None when it cannot be shown."""
+    if os.environ.get("QT_QPA_PLATFORM", "").startswith("offscreen"):
+        return None
+    pixmap = _splash_pixmap()
+    if pixmap.isNull():
+        return None
+    splash = QSplashScreen(
+        pixmap.scaledToWidth(360, Qt.TransformationMode.SmoothTransformation)
+    )
+    splash.showMessage(
+        "Starting System-SL…",
+        Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter,
+        QColor("white"),
+    )
+    return splash
 
 
 class _GoogleSyncWorker(QObject):
@@ -242,6 +299,21 @@ class MainWindow(QMainWindow):
         self.profile_hint.clicked.connect(self.open_goals_window)
         left_layout.addWidget(self.profile_hint)
         self._goals_missing = not load_goals()
+
+        # Feedback for the startup model load. The warm-up itself starts from
+        # main(), so constructing MainWindow (as the tests do) never loads the
+        # model or touches the network.
+        self.model_status = QLabel()
+        self.model_status.setObjectName("modelStatus")
+        self.model_status.setWordWrap(True)
+        # A wrapped label in a QVBoxLayout would otherwise absorb spare height.
+        self.model_status.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+        )
+        left_layout.addWidget(self.model_status)
+        self.model_status.hide()
+        self._model_thread = None
+        self._model_worker = None
 
         left_layout.addStretch(1)
         left_layout.addWidget(self.settings_button)
@@ -590,8 +662,35 @@ class MainWindow(QMainWindow):
         self.sidebar_toggle.setToolTip(f"{action} sidebar (Ctrl+Shift+S)")
         self.sidebar_toggle.setAccessibleName(f"{action} sidebar")
 
+    def _show_model_status(self, text: str) -> None:
+        """Set the warm-up message, keeping it out of the collapsed rail."""
+        self.model_status.setText(text)
+        self.model_status.setVisible(bool(text) and not self.sidebar_collapsed)
+
+    def start_model_warmup(self) -> None:
+        """Load the embedding model in the background, with visible status."""
+        if self._model_thread is not None:
+            return
+        self._show_model_status("Loading embedding model…")
+        self._model_worker = _ModelWarmupWorker()
+        self._model_thread = new_worker_thread(self._model_worker)
+        self._model_worker.finished.connect(self._on_model_ready)
+        self._model_worker.failed.connect(self._on_model_failed)
+        self._model_thread.start()
+
+    def _on_model_ready(self) -> None:
+        self._show_model_status("Embedding model ready")
+        QTimer.singleShot(4000, lambda: self._show_model_status(""))
+
+    def _on_model_failed(self, message: str) -> None:
+        logger.warning("Embedding model unavailable: %s", message)
+        self._show_model_status("Embedding model unavailable — tasks stay unranked")
+
     def _update_profile_hint(self) -> None:
         self.profile_hint.setVisible(self._goals_missing and not self.sidebar_collapsed)
+        self.model_status.setVisible(
+            bool(self.model_status.text()) and not self.sidebar_collapsed
+        )
 
     def _set_sidebar_button_label(self, button: QPushButton, label: str) -> None:
         """Record a button's label; the collapsed rail shows it as a tooltip."""
@@ -1242,12 +1341,25 @@ def main():
     # blocked by a missing API key. The chat panel prompts for one the first
     # time a message is sent.
 
+    splash = _make_splash()
+    if splash is not None:
+        splash.show()
+        app.processEvents()
+
     try:
         main_window = MainWindow()
         main_window.show()
+        if splash is not None:
+            splash.finish(main_window)
+        # Load the embedding model off the GUI thread; the sidebar shows the
+        # status. Done here rather than in MainWindow.__init__ so tests that
+        # construct the window never load the model or touch the network.
+        main_window.start_model_warmup()
         main_window._check_for_updates()
 
     except Exception:
+        if splash is not None:
+            splash.close()
         import traceback
         traceback.print_exc()
         sys.exit(1)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -85,6 +86,10 @@ class Setup:
     """Lazy loader for the process-wide shared SentenceTransformer."""
 
     _st_model = None
+    # A startup warm-up and a ranking pass can race on first use. Without the
+    # lock both would construct the model: double memory and, on a cold cache,
+    # a double download.
+    _load_lock = threading.Lock()
 
     def __init__(self) -> None:
         pass
@@ -95,26 +100,33 @@ class Setup:
     def get_model(self):
         """Return the shared SentenceTransformer, loading it on first call."""
         if self._st_model is None:
-            _quiet_hf_progress()
-            try:
-                from sentence_transformers import SentenceTransformer
-            except ImportError as exc:
-                raise RuntimeError(
-                    "sentence-transformers is required for embeddings. "
-                    f"Install it with: pip install sentence-transformers ({exc})"
-                ) from exc
-
-            source = model_source()
-            log.info(
-                "Loading SentenceTransformer from %s (%s)",
-                source,
-                "bundled" if Path(source).is_dir() else "HuggingFace id",
-            )
-            self._st_model = SentenceTransformer(source)
-            log.info(
-                "SentenceTransformer loaded (dim: %d)", _model_dim(self._st_model)
-            )
+            with self._load_lock:
+                if self._st_model is None:
+                    self._load_model()
         return self._st_model
+
+    def _load_model(self) -> None:
+        """Construct the shared model. Callers must hold ``_load_lock``."""
+        _quiet_hf_progress()
+        try:
+            from sentence_transformers import SentenceTransformer
+        except ImportError as exc:
+            raise RuntimeError(
+                "sentence-transformers is required for embeddings. "
+                f"Install it with: pip install sentence-transformers ({exc})"
+            ) from exc
+
+        source = model_source()
+        log.info(
+            "Loading SentenceTransformer from %s (%s)",
+            source,
+            "bundled" if Path(source).is_dir() else "HuggingFace id",
+        )
+        model = SentenceTransformer(source)
+        log.info("SentenceTransformer loaded (dim: %d)", _model_dim(model))
+        # Published last on the class, not the instance: a failed load leaves it
+        # unset so a later call retries, and there is exactly one shared value.
+        Setup._st_model = model
 
 
 _setup_instance = Setup()

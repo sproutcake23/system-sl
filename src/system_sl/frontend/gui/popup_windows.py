@@ -1,4 +1,5 @@
 import logging
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -39,6 +40,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QStyle,
@@ -89,6 +91,17 @@ from system_sl.utils.worker_threads import new_worker_thread
 DEFAULT_CATEGORY = "general"
 
 log = logging.getLogger(__name__)
+
+
+@contextmanager
+def _busy_cursor():
+    """Show a wait cursor while a blocking call runs on the GUI thread."""
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        yield
+    finally:
+        QApplication.restoreOverrideCursor()
+
 
 _QUADRANT_ORDER = ("Q1", "Q2", "Q3", "Q4")
 
@@ -685,6 +698,15 @@ class TasksWindow(QWidget):
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
 
+        # Indeterminate bar while a ranking pass runs in the background.
+        self.ranking_spinner = QProgressBar()
+        self.ranking_spinner.setObjectName("rankingProgress")
+        self.ranking_spinner.setRange(0, 0)
+        self.ranking_spinner.setTextVisible(False)
+        self.ranking_spinner.setFixedHeight(3)
+        self.ranking_spinner.hide()
+        root.addWidget(self.ranking_spinner)
+
         self._sync_context_badge("growth", 0.6, 0.4)
         self._sync_low_energy_button()
         self._refresh_list()
@@ -780,6 +802,7 @@ class TasksWindow(QWidget):
 
         self._priority_note = "ranking…"
         self._apply_status()
+        self.ranking_spinner.show()
         self._start_ranking()
 
     def _start_ranking(self) -> None:
@@ -808,6 +831,7 @@ class TasksWindow(QWidget):
         self._report_data_issues()
 
     def _cleanup_ranking(self) -> None:
+        self.ranking_spinner.hide()
         self._ranking_worker = None
         self._ranking_thread = None
         if self._refresh_pending and not self._shut_down:
@@ -1112,20 +1136,28 @@ class TasksWindow(QWidget):
         else:
             deadline = picked_date.toString("yyyy-MM-dd")
 
+        # The first add can block while the embedding model loads (it is
+        # warmed at startup, but may still be loading), so show a wait cursor
+        # and refuse a second submit until this one finishes.
+        self.title_input.setEnabled(False)
         try:
-            saved, match = create_task_with_goal_match(
-                title,
-                weight,
-                deadline=deadline,
-                task_type=DEFAULT_CATEGORY,
-                embedder=self._embedder,
-            )
-        except ValueError as e:
-            self._set_status(str(e))
-            return
-        except OSError as e:
-            self._report_write_failure(get_tasks_file_path("tasks.json"), e)
-            return
+            with _busy_cursor():
+                try:
+                    saved, match = create_task_with_goal_match(
+                        title,
+                        weight,
+                        deadline=deadline,
+                        task_type=DEFAULT_CATEGORY,
+                        embedder=self._embedder,
+                    )
+                except ValueError as e:
+                    self._set_status(str(e))
+                    return
+                except OSError as e:
+                    self._report_write_failure(get_tasks_file_path("tasks.json"), e)
+                    return
+        finally:
+            self.title_input.setEnabled(True)
 
         self.title_input.clear()
         self.deadline_edit.setDate(_NO_DEADLINE_DATE)
@@ -1317,11 +1349,16 @@ class GoalsManagerWindow(QWidget):
             self.status_label.setText("Goal text is required.")
             return
         impact = int(self.impact_combo.currentData() or 3)
+        # Adding the first goal loads the embedding model; show that it is busy.
+        self.goal_input.setEnabled(False)
         try:
-            created = add_goal(text, impact, embedder=self._embedder)
+            with _busy_cursor():
+                created = add_goal(text, impact, embedder=self._embedder)
         except (ValueError, OSError) as exc:
             self.status_label.setText(f"Could not add goal: {exc}")
             return
+        finally:
+            self.goal_input.setEnabled(True)
         self.goal_input.clear()
         _select_combo_value(self.impact_combo, 3)
         self.status_label.setText(
@@ -1362,12 +1399,13 @@ class GoalsManagerWindow(QWidget):
             return
         new_impact = int(impact_combo.currentData() or goal.impact)
         try:
-            updated = update_goal(
-                goal_id,
-                text=new_text,
-                impact=new_impact,
-                embedder=self._embedder,
-            )
+            with _busy_cursor():
+                updated = update_goal(
+                    goal_id,
+                    text=new_text,
+                    impact=new_impact,
+                    embedder=self._embedder,
+                )
             self.status_label.setText(
                 f"Updated '{updated.text}' (impact {updated.impact}/5)."
             )

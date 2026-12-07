@@ -770,6 +770,16 @@ QProgressBar#intelProgress::chunk {{
     background-color: {t['sys_color_primary']};
 }}
 
+QProgressBar#rankingProgress {{
+    border: none;
+    background-color: {t['sys_color_surface_raised']};
+    height: 3px;
+}}
+
+QProgressBar#rankingProgress::chunk {{
+    background-color: {t['sys_color_primary']};
+}}
+
 /* --- Tooltips --- */
 QToolTip {{
     background-color: {t['sys_color_surface_raised']};
