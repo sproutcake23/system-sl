@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="790" viewBox="0 0 900 790" role="img" aria-label="Live pipeline">
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 0 0 L 10 5 L 0 10 z" fill="#64748B"/>
+</marker>
+</defs>
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="450.0" y="36.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="20" fill="#334155" text-anchor="middle" font-weight="bold">How a task moves through the live ranker</text>
+<rect x="140.0" y="66" width="620" height="72" rx="12" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.6"/>
+<text x="450.0" y="94.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="16" fill="#334155" text-anchor="middle" font-weight="bold">tasks.json</text>
+<text x="450.0" y="116.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">Your active task list</text>
+<rect x="140.0" y="162" width="620" height="72" rx="12" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.6"/>
+<text x="450.0" y="190.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="16" fill="#334155" text-anchor="middle" font-weight="bold">Fill in missing importance</text>
+<text x="450.0" y="212.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">Only tasks still marked “default”</text>
+<rect x="140.0" y="258" width="620" height="72" rx="12" fill="#FFEDD5" stroke="#EA580C" stroke-width="1.6"/>
+<text x="450.0" y="286.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="16" fill="#334155" text-anchor="middle" font-weight="bold">Score every task</text>
+<text x="450.0" y="308.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">Urgency + Importance + Quick win</text>
+<rect x="140.0" y="354" width="620" height="72" rx="12" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="450.0" y="382.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="16" fill="#334155" text-anchor="middle" font-weight="bold">Sort by score</text>
+<text x="450.0" y="404.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">Ties: earlier deadline, then older task</text>
+<rect x="140.0" y="450" width="620" height="72" rx="12" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.6"/>
+<text x="450.0" y="478.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="16" fill="#334155" text-anchor="middle" font-weight="bold">Place in four buckets</text>
+<text x="450.0" y="500.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">Q1 · Q2 · Q3 · Q4</text>
+<rect x="140.0" y="546" width="620" height="72" rx="12" fill="#FFEDD5" stroke="#EA580C" stroke-width="1.6"/>
+<text x="450.0" y="574.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="16" fill="#334155" text-anchor="middle" font-weight="bold">Apply your drag order</text>
+<text x="450.0" y="596.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">Inside each bucket only</text>
+<rect x="140.0" y="642" width="620" height="72" rx="12" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.6"/>
+<text x="450.0" y="670.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="16" fill="#334155" text-anchor="middle" font-weight="bold">prioritize.json</text>
+<text x="450.0" y="692.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">GUI · chat · notifications</text>
+<line x1="450.0" y1="140.0" x2="450.0" y2="160.0" stroke="#64748B" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="450.0" y1="236.0" x2="450.0" y2="256.0" stroke="#64748B" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="450.0" y1="332.0" x2="450.0" y2="352.0" stroke="#64748B" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="450.0" y1="428.0" x2="450.0" y2="448.0" stroke="#64748B" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="450.0" y1="524.0" x2="450.0" y2="544.0" stroke="#64748B" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="450.0" y1="620.0" x2="450.0" y2="640.0" stroke="#64748B" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>

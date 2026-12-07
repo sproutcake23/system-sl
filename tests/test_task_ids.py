@@ -58,13 +58,13 @@ def test_completion_logs_the_real_category(tmp_path, monkeypatch):
     assert completed[0]["category"] == "study"
 
 
-def test_manual_order_uses_ids_and_notifications_resolve_titles(tmp_path, monkeypatch):
+def test_ranked_order_uses_ids_and_notifications_resolve_titles(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
     tasks.add_tasks("study", "First")
     tasks.add_tasks("study", "Second")
     first_id, second_id = [t["id"] for t in tasks.load_tasks()]
 
-    tasks.save_manual_order([{"id": second_id}, {"id": first_id}])
+    tasks.save_ranked_order([{"id": second_id}, {"id": first_id}])
     stored = json.loads((tmp_path / "task_order.json").read_text())
     assert stored["order"] == [second_id, first_id]
     assert tasks.get_topn_task() == ["Second", "First"]

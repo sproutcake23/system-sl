@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="420" viewBox="0 0 760 420" role="img" aria-label="Importance suggestion bands">
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="380.0" y="30" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="19" font-weight="bold" fill="#334155" text-anchor="middle">Importance suggestion bands</text>
+<rect x="76.0" y="64.0" width="109.0" height="294.0" fill="#FEE2E2" fill-opacity="1" stroke="none" rx="0"/>
+<rect x="185.0" y="64.0" width="109.0" height="294.0" fill="#FFEDD5" fill-opacity="1" stroke="none" rx="0"/>
+<rect x="294.0" y="64.0" width="109.0" height="294.0" fill="#FEF9C3" fill-opacity="1" stroke="none" rx="0"/>
+<rect x="403.0" y="64.0" width="109.0" height="294.0" fill="#DCFCE7" fill-opacity="1" stroke="none" rx="0"/>
+<rect x="512.0" y="64.0" width="218.0" height="294.0" fill="#DBEAFE" fill-opacity="1" stroke="none" rx="0"/>
+<polyline points="76.0,328.6 185.0,328.6 185.0,269.8 294.0,269.8 294.0,211.0 403.0,211.0 403.0,152.2 512.0,152.2 512.0,93.4 730.0,93.4" fill="none" stroke="#7C3AED" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<line x1="185.0" y1="64.0" x2="185.0" y2="358.0" stroke="#64748B" stroke-width="1" stroke-dasharray="3 4"/>
+<text x="185.0" y="378.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B" text-anchor="middle" font-weight="normal">0.1</text>
+<line x1="294.0" y1="64.0" x2="294.0" y2="358.0" stroke="#64748B" stroke-width="1" stroke-dasharray="3 4"/>
+<text x="294.0" y="378.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B" text-anchor="middle" font-weight="normal">0.2</text>
+<line x1="403.0" y1="64.0" x2="403.0" y2="358.0" stroke="#64748B" stroke-width="1" stroke-dasharray="3 4"/>
+<text x="403.0" y="378.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B" text-anchor="middle" font-weight="normal">0.3</text>
+<line x1="512.0" y1="64.0" x2="512.0" y2="358.0" stroke="#64748B" stroke-width="1" stroke-dasharray="3 4"/>
+<text x="512.0" y="378.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B" text-anchor="middle" font-weight="normal">0.4</text>
+<text x="130.5" y="316.6" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle" font-weight="bold">1</text>
+<text x="239.5" y="257.8" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle" font-weight="bold">2</text>
+<text x="348.5" y="199.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle" font-weight="bold">3</text>
+<text x="457.5" y="140.2" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle" font-weight="bold">4</text>
+<text x="621.0" y="81.4" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle" font-weight="bold">5</text>
+<line x1="76.0" y1="358.0" x2="730.0" y2="358.0" stroke="#334155" stroke-width="1.6"/>
+<line x1="76.0" y1="64.0" x2="76.0" y2="358.0" stroke="#334155" stroke-width="1.6"/>
+<line x1="71.0" y1="328.6" x2="76.0" y2="328.6" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="332.6" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">1</text>
+<line x1="71.0" y1="269.8" x2="76.0" y2="269.8" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="273.8" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">2</text>
+<line x1="71.0" y1="211.0" x2="76.0" y2="211.0" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="215.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">3</text>
+<line x1="71.0" y1="152.2" x2="76.0" y2="152.2" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="156.2" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">4</text>
+<line x1="71.0" y1="93.4" x2="76.0" y2="93.4" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="97.4" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">5</text>
+<text x="403.0" y="404" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle">Weighted cosine relevance r</text>
+<text x="18" y="211.0" transform="rotate(-90 18 211.0)" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle">Suggested importance</text>
+</svg>

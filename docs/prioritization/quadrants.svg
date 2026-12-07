@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="460" viewBox="0 0 760 460" role="img" aria-label="Live quadrant map">
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="380.0" y="30" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="19" font-weight="bold" fill="#334155" text-anchor="middle">Live quadrant map</text>
+<rect x="76.0" y="64.0" width="163.5" height="167.0" fill="#DBEAFE" fill-opacity="1.0" stroke="none" rx="0"/>
+<rect x="239.5" y="64.0" width="490.5" height="167.0" fill="#FEE2E2" fill-opacity="1.0" stroke="none" rx="0"/>
+<rect x="76.0" y="231.0" width="163.5" height="167.0" fill="#F1F5F9" fill-opacity="1.0" stroke="none" rx="0"/>
+<rect x="239.5" y="231.0" width="490.5" height="167.0" fill="#FEF3C7" fill-opacity="1.0" stroke="none" rx="0"/>
+<line x1="239.5" y1="64.0" x2="239.5" y2="398.0" stroke="#64748B" stroke-width="1.2" stroke-dasharray="4 5"/>
+<line x1="76.0" y1="231.0" x2="730.0" y2="231.0" stroke="#64748B" stroke-width="1.2" stroke-dasharray="4 5"/>
+<text x="154.5" y="88.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="14" fill="#334155" text-anchor="middle" font-weight="bold">Q2 · SCHEDULE</text>
+<text x="481.5" y="88.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="14" fill="#334155" text-anchor="middle" font-weight="bold">Q1 · DO NOW</text>
+<text x="236.2" y="388.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#334155" text-anchor="end" font-weight="bold">Q4 · DROPPING</text>
+<text x="481.5" y="384.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="14" fill="#334155" text-anchor="middle" font-weight="bold">Q3 · DEFER</text>
+<circle cx="599.2" cy="164.2" r="9" fill="#2563EB" stroke="#FFFFFF" stroke-width="2"/>
+<text x="599.2" y="168.2" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" fill="#FFFFFF" text-anchor="middle" font-weight="bold">A</text>
+<circle cx="636.5" cy="164.2" r="9" fill="#DC2626" stroke="#FFFFFF" stroke-width="2"/>
+<text x="636.5" y="168.2" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" fill="#FFFFFF" text-anchor="middle" font-weight="bold">B</text>
+<circle cx="141.4" cy="164.2" r="9" fill="#16A34A" stroke="#FFFFFF" stroke-width="2"/>
+<text x="141.4" y="168.2" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" fill="#FFFFFF" text-anchor="middle" font-weight="bold">C</text>
+<circle cx="178.7" cy="97.4" r="9" fill="#7C3AED" stroke="#FFFFFF" stroke-width="2"/>
+<text x="178.7" y="101.4" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" fill="#FFFFFF" text-anchor="middle" font-weight="bold">D</text>
+<circle cx="599.2" cy="364.6" r="9" fill="#EA580C" stroke="#FFFFFF" stroke-width="2"/>
+<text x="599.2" y="368.6" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" fill="#FFFFFF" text-anchor="middle" font-weight="bold">E</text>
+<circle cx="141.4" cy="364.6" r="9" fill="#64748B" stroke="#FFFFFF" stroke-width="2"/>
+<text x="141.4" y="368.6" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" fill="#FFFFFF" text-anchor="middle" font-weight="bold">F</text>
+<text x="724.0" y="80.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B" text-anchor="end" font-weight="normal">A–F: see the table below</text>
+<line x1="76.0" y1="398.0" x2="730.0" y2="398.0" stroke="#334155" stroke-width="1.6"/>
+<line x1="76.0" y1="64.0" x2="76.0" y2="398.0" stroke="#334155" stroke-width="1.6"/>
+<line x1="76.0" y1="398.0" x2="76.0" y2="403.0" stroke="#334155" stroke-width="1.2"/>
+<text x="76.0" y="418.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">0</text>
+<line x1="239.5" y1="398.0" x2="239.5" y2="403.0" stroke="#334155" stroke-width="1.2"/>
+<text x="239.5" y="418.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">0.25</text>
+<line x1="403.0" y1="398.0" x2="403.0" y2="403.0" stroke="#334155" stroke-width="1.2"/>
+<text x="403.0" y="418.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">0.5</text>
+<line x1="566.5" y1="398.0" x2="566.5" y2="403.0" stroke="#334155" stroke-width="1.2"/>
+<text x="566.5" y="418.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">0.75</text>
+<line x1="730.0" y1="398.0" x2="730.0" y2="403.0" stroke="#334155" stroke-width="1.2"/>
+<text x="730.0" y="418.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="middle" font-weight="normal">1</text>
+<line x1="71.0" y1="364.6" x2="76.0" y2="364.6" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="368.6" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">1</text>
+<line x1="71.0" y1="297.8" x2="76.0" y2="297.8" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="301.8" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">2</text>
+<line x1="71.0" y1="231.0" x2="76.0" y2="231.0" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="235.0" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">3</text>
+<line x1="71.0" y1="164.2" x2="76.0" y2="164.2" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="168.2" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">4</text>
+<line x1="71.0" y1="97.4" x2="76.0" y2="97.4" stroke="#334155" stroke-width="1.2"/>
+<text x="66.0" y="101.4" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="12" fill="#64748B" text-anchor="end" font-weight="normal">5</text>
+<text x="403.0" y="444" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle">Urgency U  (threshold 0.25)</text>
+<text x="18" y="231.0" transform="rotate(-90 18 231.0)" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="13" fill="#334155" text-anchor="middle">Importance (raw 1..5, threshold 3)</text>
+</svg>

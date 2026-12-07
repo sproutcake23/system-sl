@@ -1,24 +1,37 @@
 import html
 import logging
+import math
 import random
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from system_sl.utils import get_tasks_file_path
-from system_sl.utils import load_data, save_data
+from goal_engine import (
+    COMPLETED,
+    PENDING,
+    Goal,
+    GoalMatch,
+    Settings as GoalSettings,
+    Task as GoalTask,
+    confirm_suggestion,
+    process_new_task,
+    set_goal_manually,
+)
+from goal_engine.models import GOAL_SOURCES, to_date
+from priority_engine import CognitiveWeight, PriorityTask
+from priority_engine.adapters import GoalSignal
+
+from system_sl.utils import get_tasks_file_path, load_data, save_data
 from system_sl.utils.atomic_json import LoadStatus
 from system_sl.utils.file_lock import file_lock
 from system_sl.utils.json_client import load_data_result
 
-
 log = logging.getLogger(__name__)
-
 
 TASKS_FILE_PATH = get_tasks_file_path("tasks.json")
 TASK_ORDER_FILE_PATH = get_tasks_file_path("task_order.json")
 COMPLETED_TASKS_FILE_PATH = get_tasks_file_path("completed_tasks.json")
-# Shared advisory lock. The GUI and the --bg notifier both mutate these files,
-# so every read-modify-write sequence must hold this across both processes.
+# Shared advisory lock. The GUI, CLI, and --bg notifier mutate these files,
+# so every read-modify-write sequence must hold this across processes.
 TASKS_LOCK_PATH = get_tasks_file_path("tasks.lock")
 
 
@@ -27,12 +40,7 @@ class DataFileUnavailable(OSError):
 
 
 def _require_readable(path: str) -> None:
-    """Refuse to rewrite ``path`` when its current contents could not be read.
-
-    Writers load, change and save. If the load failed (no permission, or a
-    damaged file that could not be moved aside) the load comes back empty,
-    and saving that would replace the real file with almost nothing.
-    """
+    """Refuse to rewrite ``path`` when its current contents could not be read."""
     result = load_data_result(path)
     if result.status is LoadStatus.UNREADABLE:
         raise DataFileUnavailable(
@@ -45,12 +53,7 @@ def _require_readable(path: str) -> None:
 
 
 def sanitize_title(title: str) -> str:
-    """Return a task title as the Player wrote it.
-
-    Titles are stored literally: escaping at rest turned "AT&T" into
-    "AT&amp;T", which then could not be matched, edited or completed. Any
-    window that renders a title as rich text escapes it at that point.
-    """
+    """Return a task title as the Player wrote it (trimmed, never HTML-escaped)."""
     if not isinstance(title, str):
         return ""
     return title.strip()
@@ -60,19 +63,91 @@ def _new_task_id() -> str:
     return uuid.uuid4().hex
 
 
+_SCHEMA_DEFAULTS = {
+    "description": "",
+    "cognitive_weight": "medium",
+    "vector": None,
+    "goal_id": None,
+    "goal_match_score": None,
+    "goal_source": "none",
+}
+
+
+def _clean_cognitive_weight(value) -> str:
+    """Validate and normalize cognitive_weight to 'light', 'medium', or 'heavy'."""
+    parsed = CognitiveWeight.parse(value)
+    return parsed.name.lower()
+
+
+def _clean_description(description) -> str:
+    if description is None:
+        return ""
+    if not isinstance(description, str):
+        raise ValueError("description must be a string")
+    return description.strip()
+
+
+def _clean_goal_source(source) -> str:
+    if not isinstance(source, str) or source not in GOAL_SOURCES:
+        raise ValueError(f"goal_source must be one of {GOAL_SOURCES}")
+    return source
+
+
+def _clean_goal_id(goal_id) -> str | None:
+    if goal_id is None or goal_id == "":
+        return None
+    if not isinstance(goal_id, str):
+        raise ValueError("goal_id must be a string or None")
+    return goal_id.strip() or None
+
+
+def _clean_goal_match_score(score) -> float | None:
+    if score is None:
+        return None
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        raise ValueError("goal_match_score must be a float or None")
+    value = float(score)
+    if not math.isfinite(value):
+        raise ValueError("goal_match_score must be finite")
+    return value
+
+
+def _clean_vector(vector) -> list[float] | None:
+    if vector is None:
+        return None
+    if not isinstance(vector, (list, tuple)):
+        raise ValueError("vector must be a sequence of floats or None")
+    cleaned: list[float] = []
+    for item in vector:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ValueError("vector elements must be numbers")
+        val = float(item)
+        if not math.isfinite(val):
+            raise ValueError("vector elements must be finite")
+        cleaned.append(val)
+    return cleaned
+
+
 def _needs_migration(tasks: list) -> bool:
-    return any(isinstance(t, dict) and not t.get("id") for t in tasks)
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        if not task.get("id"):
+            return True
+        if task.get("source_id") and not isinstance(task.get("source_id"), str):
+            return True
+        if any(field not in task for field in _SCHEMA_DEFAULTS):
+            return True
+        weight = task.get("cognitive_weight")
+        if not isinstance(weight, str) or weight not in ("light", "medium", "heavy"):
+            return True
+    return False
 
 
 def _migrate_tasks(tasks: list) -> bool:
-    """Give every task an id and undo old HTML escaping. Returns True if changed.
-
-    Tasks stored before ids existed were also stored HTML-escaped, so a task
-    without an id is the marker for "unescape this title once". Tasks that
-    already have an id hold their literal title ("Fix &amp; bug" stays as
-    typed) and are never unescaped again.
-    """
+    """Give every task an id and the goal/priority engine schema fields."""
     changed = False
+    structural_changed = False
     renamed: dict[str, str] = {}
     for task in tasks:
         if not isinstance(task, dict):
@@ -80,17 +155,29 @@ def _migrate_tasks(tasks: list) -> bool:
         if not task.get("id"):
             task["id"] = _new_task_id()
             changed = True
+            structural_changed = True
             title = task.get("title")
             if isinstance(title, str):
                 unescaped = html.unescape(title)
                 if unescaped != title:
                     task["title"] = unescaped
                     renamed[title] = unescaped
-        # Google-sourced tasks carry the remote id; keep the name stable.
         if task.get("source_id") and not isinstance(task.get("source_id"), str):
             task["source_id"] = str(task["source_id"])
             changed = True
-    if changed:
+            structural_changed = True
+        for field, default in _SCHEMA_DEFAULTS.items():
+            if field not in task:
+                task[field] = default
+                changed = True
+        raw_weight = task.get("cognitive_weight")
+        if not isinstance(raw_weight, str) or raw_weight not in ("light", "medium", "heavy"):
+            try:
+                task["cognitive_weight"] = _clean_cognitive_weight(raw_weight)
+            except ValueError:
+                task["cognitive_weight"] = "medium"
+            changed = True
+    if structural_changed:
         _migrate_side_files(renamed)
     return changed
 
@@ -99,16 +186,20 @@ def _migrate_side_files(renamed: dict[str, str]) -> None:
     """Carry the one-time title unescape into the order and completed files."""
     if renamed:
         _rewrite_order_entries(
-            lambda entries: [renamed.get(e, e) if isinstance(e, str) else e
-                             for e in entries]
+            lambda entries: [
+                renamed.get(e, e) if isinstance(e, str) else e for e in entries
+            ]
         )
 
     completed = load_data(COMPLETED_TASKS_FILE_PATH)
     if isinstance(completed, list):
         changed = False
         for entry in completed:
-            # Entries written since ids exist carry the id and a literal title.
-            if isinstance(entry, dict) and not entry.get("id") and not entry.get("literal_title"):
+            if (
+                isinstance(entry, dict)
+                and not entry.get("id")
+                and not entry.get("literal_title")
+            ):
                 title = entry.get("title")
                 if isinstance(title, str):
                     entry["title"] = html.unescape(title)
@@ -119,31 +210,18 @@ def _migrate_side_files(renamed: dict[str, str]) -> None:
 
 
 def load_tasks():
-    """Fetches active tasks from storage and automatically processes system migrations.
-
-    Does NOT auto-save on corrupt read — corrupt files are backed up by
-    safe_load_json and an empty list is returned. The caller decides whether
-    to persist.
-    """
-    # Use load_data_result to distinguish corrupt/unreadable from empty
+    """Fetch active tasks from storage and automatically run safe schema migrations."""
     result = load_data_result(TASKS_FILE_PATH)
     if result.status is LoadStatus.UNREADABLE:
-        # Already logged and queued for the GUI by load_data_result().
         return []
     raw = result.data
 
     if raw is None:
-        # File missing, empty, or corrupt (backed up to .corrupt-<timestamp>)
-        # Do NOT auto-save [] — that would destroy recoverable data
         return []
 
     if not isinstance(raw, dict):
-        # Already a list (current format) or unexpected type
         if isinstance(raw, list):
             if _needs_migration(raw):
-                # Migrate under the shared lock and from a fresh read, so the
-                # GUI and the --bg notifier can't assign different ids to the
-                # same task. The lock is reentrant for callers that hold it.
                 with file_lock(TASKS_LOCK_PATH):
                     fresh = load_data_result(TASKS_FILE_PATH).data
                     if isinstance(fresh, list):
@@ -153,11 +231,10 @@ def load_tasks():
             return raw
         return []
 
-    # Legacy dict format: {"category": [tasks...]} — migrate to flat list
+    # Legacy dict format: {"category": [tasks...]} -> migrate to flat list
     with file_lock(TASKS_LOCK_PATH):
         fresh = load_data_result(TASKS_FILE_PATH).data
         if isinstance(fresh, list):
-            # Another process converted it meanwhile.
             return load_tasks()
         if isinstance(fresh, dict):
             raw = fresh
@@ -178,24 +255,14 @@ def load_tasks():
                 elif isinstance(task, dict):
                     new_data.append(task)
 
-        # A dict is always the legacy format; persist the flat-list conversion.
-        # (safe_load_json returns None for corruption, so reaching here with a
-        # dict means the file really was a legacy dict, not a broken read.)
         _migrate_tasks(new_data)
         if new_data:
             save_tasks(new_data)
     return new_data
 
 
-def save_tasks(tasks: dict|list):
-    """Persists active tasks directly to the main tracking database file.
-
-    Args:
-        tasks (dict): Categorized active dictionary data structure to write.
-
-    Returns:
-        None
-    """
+def save_tasks(tasks: dict | list):
+    """Persist active tasks to ``tasks.json``."""
     save_data(TASKS_FILE_PATH, tasks)
 
 
@@ -213,27 +280,30 @@ def _find_task(tasks: list, key: str):
 
 
 def add_tasks(
-    task_type: str = "none",
+    task_type: str = "general",
     task_title: str = "none",
-    deadline: str = None,
+    deadline: str | None = None,
     source_id: str | None = None,
+    *,
+    cognitive_weight: str | int | CognitiveWeight = "medium",
+    description: str = "",
+    goal_id: str | None = None,
+    goal_match_score: float | None = None,
+    goal_source: str = "none",
+    vector: list[float] | None = None,
+    **_legacy_kwargs,
 ):
-    """Register a task, or update the deadline of an existing one.
-
-    Args:
-        task_type: Category bucket.
-        task_title: Task text.
-        deadline: Optional deadline.
-        source_id: Stable id from an external source (Google Tasks). A task
-            with the same source id is updated instead of duplicated.
-
-    Returns:
-        str: The title that was saved.
-    """
+    """Register a task, or update the deadline of an existing one."""
     if not isinstance(task_title, str) or not task_title.strip():
         raise ValueError("Task title must be a non-empty string")
 
     task_title = sanitize_title(task_title)
+    weight_value = _clean_cognitive_weight(cognitive_weight)
+    desc_value = _clean_description(description)
+    goal_id_value = _clean_goal_id(goal_id)
+    goal_score_value = _clean_goal_match_score(goal_match_score)
+    goal_source_value = _clean_goal_source(goal_source)
+    vector_value = _clean_vector(vector)
 
     with file_lock(TASKS_LOCK_PATH):
         _require_readable(TASKS_FILE_PATH)
@@ -248,36 +318,38 @@ def add_tasks(
                     existing["deadline"] = deadline
                     save_tasks(tasks)
                     log.info(f"Updated deadline for '{task_title}' to {deadline}")
-                # Already imported: the sync counts this as skipped, not new.
                 raise ValueError(f"Task '{task_title}' already exists")
 
         for task in tasks:
             if task.get("title") == task_title:
                 if source_id and not task.get("source_id"):
-                    # A task synced before source ids were stored: remember
-                    # the remote id so a later local rename doesn't duplicate.
                     task["source_id"] = str(source_id)
                     save_tasks(tasks)
                 if deadline and task.get("deadline") != deadline:
                     task["deadline"] = deadline
                     save_tasks(tasks)
-
                     log.info(f"Updated deadline for '{task_title}' to {deadline}")
                     return task_title
 
                 raise ValueError(f"Task '{task_title}' already exists")
 
         if isinstance(task_type, str):
-            task_type = task_type.lower().strip()
+            task_type = task_type.lower().strip() or "general"
         else:
-            task_type = "None"
+            task_type = "general"
 
         new_task = {
             "id": _new_task_id(),
             "title": task_title,
             "created_at": datetime.now().isoformat(),
-            "deadline": deadline,
+            "deadline": deadline or None,
             "category": task_type,
+            "description": desc_value,
+            "cognitive_weight": weight_value,
+            "vector": vector_value,
+            "goal_id": goal_id_value,
+            "goal_match_score": goal_score_value,
+            "goal_source": goal_source_value,
         }
         if source_id:
             new_task["source_id"] = str(source_id)
@@ -287,17 +359,127 @@ def add_tasks(
     return task_title
 
 
+def create_task_with_goal_match(
+    task_title: str,
+    cognitive_weight: str | int | CognitiveWeight = "medium",
+    *,
+    deadline: str | None = None,
+    task_type: str = "general",
+    description: str = "",
+    embedder=None,
+    goals: list[Goal] | None = None,
+    goal_settings: GoalSettings | None = None,
+    today: date | None = None,
+) -> tuple[dict, GoalMatch]:
+    """Create a task, embed and match it via ``process_new_task()``, and save it.
+
+    Returns ``(saved_task_dict, goal_match)`` so callers can handle
+    ``MatchOutcome.AUTO``, ``MatchOutcome.SUGGEST``, and ``MatchOutcome.NONE``.
+    """
+    from system_sl.core.goals import load_goal_settings, load_goals
+    from system_sl.core.vector_converter import make_embedder
+
+    if not isinstance(task_title, str) or not task_title.strip():
+        raise ValueError("Task title must be a non-empty string")
+
+    clean_title = sanitize_title(task_title)
+    clean_weight = _clean_cognitive_weight(cognitive_weight)
+    clean_desc = _clean_description(description)
+
+    goal_list = list(goals) if goals is not None else load_goals()
+    settings = goal_settings or load_goal_settings()
+    embed_fn = embedder or make_embedder()
+
+    probe = GoalTask(
+        id="pending",
+        title=clean_title,
+        created_at=today or date.today(),
+        description=clean_desc,
+    )
+    match = process_new_task(probe, goal_list, embed_fn, settings)
+
+    add_tasks(
+        task_type=task_type,
+        task_title=clean_title,
+        deadline=deadline,
+        cognitive_weight=clean_weight,
+        description=clean_desc,
+        goal_id=probe.goal_id,
+        goal_match_score=probe.goal_match_score,
+        goal_source=probe.goal_source,
+        vector=probe.vector,
+    )
+    saved = _find_task(load_tasks(), clean_title)
+    if saved is None:  # pragma: no cover - defensive
+        raise RuntimeError(f"Saved task '{clean_title}' could not be reloaded")
+    return saved, match
+
+
+def confirm_task_goal(task_id: str, match: GoalMatch) -> dict:
+    """Confirm a ``MatchOutcome.SUGGEST`` match on a stored task."""
+    if not task_id:
+        raise ValueError("task_id is required")
+
+    with file_lock(TASKS_LOCK_PATH):
+        _require_readable(TASKS_FILE_PATH)
+        tasks = load_tasks()
+        task = _find_task(tasks, task_id)
+        if task is None:
+            raise ValueError(f"Task '{task_id}' not found")
+        goal_task = to_goal_task(task, status=PENDING)
+        confirm_suggestion(goal_task, match)
+        task["goal_id"] = goal_task.goal_id
+        task["goal_match_score"] = goal_task.goal_match_score
+        task["goal_source"] = goal_task.goal_source
+        save_tasks(tasks)
+        return dict(task)
+
+
+def set_task_goal(task_id: str, goal_id: str | None) -> dict:
+    """Manually assign a goal (or ``None`` for no goal) to a stored task."""
+    if not task_id:
+        raise ValueError("task_id is required")
+
+    with file_lock(TASKS_LOCK_PATH):
+        _require_readable(TASKS_FILE_PATH)
+        tasks = load_tasks()
+        task = _find_task(tasks, task_id)
+        if task is None:
+            raise ValueError(f"Task '{task_id}' not found")
+        goal_task = to_goal_task(task, status=PENDING)
+        set_goal_manually(goal_task, _clean_goal_id(goal_id))
+        task["goal_id"] = goal_task.goal_id
+        task["goal_source"] = goal_task.goal_source
+        save_tasks(tasks)
+        return dict(task)
+
+
+def clear_goal_links(goal_id: str) -> int:
+    """Clear stale links on active tasks referencing a deleted goal."""
+    if not goal_id:
+        return 0
+    cleared = 0
+    with file_lock(TASKS_LOCK_PATH):
+        _require_readable(TASKS_FILE_PATH)
+        tasks = load_tasks()
+        for task in tasks:
+            if isinstance(task, dict) and task.get("goal_id") == goal_id:
+                task["goal_id"] = None
+                task["goal_match_score"] = None
+                task["goal_source"] = "none"
+                cleared += 1
+        if cleared:
+            save_tasks(tasks)
+    return cleared
+
+
 def remove_tasks(
     task_title: str | None = None,
     task_type: str = "none",
     *,
     task_id: str | None = None,
 ):
-    """Remove a task by stable id (preferred) or by title.
-
-    Returns:
-        str: The removed task's title.
-    """
+    """Remove a task by stable id (preferred) or by title."""
     key = task_id or task_title
     if not isinstance(key, str) or not key.strip():
         raise ValueError("Task id or title must be a non-empty string")
@@ -318,23 +500,10 @@ def remove_tasks(
 
 
 def _remove_from_task_order(task_id: str | None, task_title: str) -> None:
-    """Drop a task from the persisted manual ordering file.
-
-    The order file is being migrated from titles to ids, so entries matching
-    either are removed.
-    """
+    """Drop a task from ``task_order.json`` if it exists."""
     _rewrite_order_entries(
         lambda entries: [e for e in entries if e != task_id and e != task_title]
     )
-
-
-# task_order.json holds two lists:
-#   "order"  - the order last shown to the player (ranked, with any drag order
-#              applied). The notifier's top tasks come from here.
-#   "manual" - the order the player set by dragging. Only this list is fed
-#              back into ranking; feeding "order" back in froze the ranking
-#              at its first result.
-# Files written before the split hold only "order" and count as no drag order.
 
 
 def _rewrite_order_entries(fn) -> None:
@@ -351,7 +520,6 @@ def _rewrite_order_entries(fn) -> None:
 
 
 def _order_keys(tasks: list) -> list:
-    """Return the id (or legacy title) of each task dict, in order."""
     keys = []
     for task in tasks:
         if not isinstance(task, dict):
@@ -362,24 +530,8 @@ def _order_keys(tasks: list) -> list:
     return keys
 
 
-def load_manual_order() -> list:
-    """Return the player's drag order (ids, or titles in old files), or []."""
-    data = load_data(TASK_ORDER_FILE_PATH)
-    if isinstance(data, dict) and isinstance(data.get("manual"), list):
-        return data["manual"]
-    return []
-
-
-def load_display_order() -> list:
-    """Return the order last shown to the player, or []."""
-    data = load_data(TASK_ORDER_FILE_PATH)
-    if isinstance(data, dict) and isinstance(data.get("order"), list):
-        return data["order"]
-    return []
-
-
 def save_ranked_order(tasks: list) -> None:
-    """Record the ranking's output, leaving the player's drag order as it is."""
+    """Record the ranking's output for ``get_topn_task()``."""
     with file_lock(TASKS_LOCK_PATH):
         _require_readable(TASK_ORDER_FILE_PATH)
         data = load_data(TASK_ORDER_FILE_PATH)
@@ -389,40 +541,15 @@ def save_ranked_order(tasks: list) -> None:
 
 
 def get_random_task():
-    """Picks an outstanding item completely at random across all active tasks.
-
-    Returns:
-        str or None: A task title if items exist, otherwise None.
-    """
+    """Pick an outstanding item completely at random across all active tasks."""
     tasks = load_tasks()
     if not tasks:
         return None
-
-    rand_task_obj = random.choice(tasks)
-
-    return rand_task_obj["title"]
-
-
-def save_manual_order(tasks: list) -> None:
-    """Record an order the player set by dragging.
-
-    It becomes both the drag order the ranking follows and the order shown.
-    Ids are preferred; titles remain accepted while the order file migrates.
-    """
-    order = _order_keys(tasks)
-    with file_lock(TASKS_LOCK_PATH):
-        save_data(TASK_ORDER_FILE_PATH, {"order": order, "manual": list(order)})
+    return random.choice(tasks)["title"]
 
 
 def get_topn_task():
-    """Returns up to 3 task titles from the persisted manual order.
-
-    Cross-validates against current active tasks to prevent ghost notifications
-    for tasks that have been removed or completed.
-
-    Returns:
-        list[str]: Up to 3 task titles, filtered to only include active tasks.
-    """
+    """Return up to 3 active task titles in the current ranked order."""
     with file_lock(TASKS_LOCK_PATH):
         active_tasks = load_tasks()
         by_id = {
@@ -442,9 +569,6 @@ def get_topn_task():
             or "order" not in order_data
             or len(order_data["order"]) == 0
         ):
-            # Pure fallback: use the stored task order in memory. Writing here
-            # meant a read-only call (the notifier asks for the top tasks)
-            # created and rewrote the user's ordering as a side effect.
             entries = [t["title"] for t in active_tasks if isinstance(t, dict)]
         else:
             entries = order_data["order"]
@@ -461,11 +585,7 @@ def get_topn_task():
 
 
 def load_completed_tasks():
-    """Fetches completed tasks from storage and processes legacy string-format migrations.
-
-    Returns:
-        list: A list of completed task dicts containing title, completed_at, and category fields.
-    """
+    """Fetch completed tasks from storage and process legacy string-format migrations."""
     with file_lock(TASKS_LOCK_PATH):
         data = load_data(COMPLETED_TASKS_FILE_PATH)
         new_data = []
@@ -490,39 +610,31 @@ def load_completed_tasks():
 
             if migrated:
                 save_completed_tasks(new_data)
-    return data
+    return data if isinstance(data, list) else []
 
 
-def save_completed_tasks(tasks: dict):
-    """Persists historical completion statistics changes directly onto file records.
-
-    Args:
-        tasks (dict): Updated logs structure tracking archived items.
-
-    Returns:
-        None
-    """
+def save_completed_tasks(tasks: dict | list):
+    """Persist historical completion records."""
     save_data(COMPLETED_TASKS_FILE_PATH, tasks)
 
 
 def edit_task(
     old_title: str | None,
     new_title: str,
-    new_deadline: str = None,
+    new_deadline: str | None = None,
     new_category: str | None = None,
     *,
     task_id: str | None = None,
+    cognitive_weight: str | int | CognitiveWeight | None = None,
+    description: str | None = None,
+    goal_id: str | None = None,
+    goal_match_score: float | None = None,
+    goal_source: str | None = None,
+    vector: list[float] | None = None,
+    clear_goal: bool = False,
+    **_legacy_kwargs,
 ) -> str:
-    """Edit a task by stable id (preferred) or by title.
-
-    ``new_deadline=None`` leaves the deadline unchanged and ``""`` clears it.
-    ``new_category=None`` means "leave the category unchanged"; passing a
-    category replaces it. This distinction matters because the edit dialog
-    used to send ``None`` for an untouched field and wiped the category.
-
-    Returns:
-        str: The new task title.
-    """
+    """Edit a task by stable id (preferred) or by title."""
     key = task_id or old_title
     if not isinstance(key, str) or not key.strip():
         raise ValueError("Task id or title must be a non-empty string")
@@ -530,6 +642,22 @@ def edit_task(
         raise ValueError("New task title must be a non-empty string")
 
     new_title = sanitize_title(new_title)
+    new_weight = (
+        None if cognitive_weight is None else _clean_cognitive_weight(cognitive_weight)
+    )
+    new_desc = None if description is None else _clean_description(description)
+    new_goal_id = None if clear_goal else (None if goal_id is None else _clean_goal_id(goal_id))
+    new_goal_score = (
+        None
+        if clear_goal or goal_match_score is None
+        else _clean_goal_match_score(goal_match_score)
+    )
+    new_goal_source = (
+        "none"
+        if clear_goal
+        else (None if goal_source is None else _clean_goal_source(goal_source))
+    )
+    new_vector = None if vector is None else _clean_vector(vector)
 
     with file_lock(TASKS_LOCK_PATH):
         _require_readable(TASKS_FILE_PATH)
@@ -546,17 +674,32 @@ def edit_task(
 
         task["title"] = new_title
         if new_deadline is not None:
-            # "" clears the deadline; None (the default) leaves it unchanged.
             task["deadline"] = new_deadline or None
         if new_category is not None:
             task["category"] = (
-                new_category.lower().strip()
+                new_category.lower().strip() or "general"
                 if isinstance(new_category, str)
-                else "none"
+                else "general"
             )
+        if new_weight is not None:
+            task["cognitive_weight"] = new_weight
+        if new_desc is not None:
+            task["description"] = new_desc
+        if clear_goal:
+            task["goal_id"] = None
+            task["goal_match_score"] = None
+            task["goal_source"] = "none"
+        else:
+            if goal_id is not None:
+                task["goal_id"] = new_goal_id
+            if goal_match_score is not None:
+                task["goal_match_score"] = new_goal_score
+            if new_goal_source is not None:
+                task["goal_source"] = new_goal_source
+        if new_vector is not None:
+            task["vector"] = new_vector
 
         save_tasks(tasks)
-        # The order file may still hold the old title; ids are stable.
         _rewrite_order_entries(
             lambda entries: [new_title if e == old_title else e for e in entries]
         )
@@ -570,18 +713,11 @@ def mark_task_completed(
     *,
     task_id: str | None = None,
 ):
-    """Move a task to completed history, keeping its real category.
-
-    Returns:
-        str: The title of the task moved to history.
-    """
+    """Move a task to completed history, preserving ``goal_id`` and metadata."""
     key = task_id or task_title
     if not isinstance(key, str) or not key.strip():
         raise ValueError("Task id or title must be a non-empty string")
 
-    # One lock for the whole move, and the history entry is written before
-    # the task is removed: a crash in between leaves the task in both files
-    # (easy to tidy up) instead of in neither.
     with file_lock(TASKS_LOCK_PATH):
         _require_readable(TASKS_FILE_PATH)
         _require_readable(COMPLETED_TASKS_FILE_PATH)
@@ -597,12 +733,18 @@ def mark_task_completed(
             "title": real_title,
             "completed_at": datetime.now().strftime("%Y-%m-%d"),
             "category": real_category,
+            "goal_id": task.get("goal_id"),
+            "goal_source": task.get("goal_source", "none"),
+            "goal_match_score": task.get("goal_match_score"),
+            "cognitive_weight": task.get("cognitive_weight", "medium"),
         }
+        if task.get("created_at"):
+            completion_entry["created_at"] = task["created_at"]
         if real_id:
             completion_entry["id"] = real_id
         else:
-            # Marks the title as literal for the one-time unescape migration.
             completion_entry["literal_title"] = True
+
         if completion_entry not in completed_tasks:
             completed_tasks.append(completion_entry)
         save_completed_tasks(completed_tasks)
@@ -611,3 +753,101 @@ def mark_task_completed(
             remove_tasks(task_id=real_id) if real_id else remove_tasks(real_title)
         )
     return removed_title
+
+
+def _safe_date(value, fallback: date) -> date:
+    try:
+        parsed = to_date(value)
+        return parsed if parsed is not None else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+
+def to_goal_task(
+    entry: dict,
+    *,
+    status: str = PENDING,
+    fallback_id: str | None = None,
+    default_date: date | None = None,
+) -> GoalTask:
+    """Convert an active or completed task dict to ``goal_engine.Task``."""
+    today = default_date or date.today()
+    completed_at = (
+        _safe_date(entry.get("completed_at"), today)
+        if status == COMPLETED and entry.get("completed_at")
+        else None
+    )
+    created_fallback = completed_at or today
+    created_at = _safe_date(entry.get("created_at"), created_fallback)
+    raw_source = entry.get("goal_source", "none")
+    goal_source = raw_source if raw_source in GOAL_SOURCES else "none"
+    task_id = str(entry.get("id") or fallback_id or entry.get("title") or uuid.uuid4().hex)
+    return GoalTask(
+        id=task_id,
+        title=str(entry.get("title") or ""),
+        created_at=created_at,
+        description=str(entry.get("description") or ""),
+        status=status,
+        completed_at=completed_at,
+        vector=entry.get("vector"),
+        goal_id=entry.get("goal_id"),
+        goal_match_score=entry.get("goal_match_score"),
+        goal_source=goal_source,
+    )
+
+
+def load_all_goal_tasks(*, default_date: date | None = None) -> list[GoalTask]:
+    """Return both active (pending) and historical (completed) tasks for ``goal_engine``."""
+    active = [t for t in load_tasks() if isinstance(t, dict)]
+    completed = [c for c in load_completed_tasks() if isinstance(c, dict)]
+
+    out = [
+        to_goal_task(t, status=PENDING, fallback_id=f"pending-{idx}", default_date=default_date)
+        for idx, t in enumerate(active)
+    ]
+    out.extend(
+        to_goal_task(c, status=COMPLETED, fallback_id=f"completed-{idx}", default_date=default_date)
+        for idx, c in enumerate(completed)
+    )
+    return out
+
+
+def to_priority_task(
+    entry: dict,
+    signal: GoalSignal | None = None,
+    *,
+    default_now: datetime | None = None,
+) -> PriorityTask:
+    """Convert an active task dict and its ``GoalSignal`` to ``PriorityTask``."""
+    fallback_now = default_now or datetime.now()
+    created_raw = entry.get("created_at") or fallback_now
+    try:
+        from priority_engine import as_datetime
+
+        created_dt = as_datetime(created_raw) or fallback_now
+    except (TypeError, ValueError):
+        created_dt = fallback_now
+
+    deadline_raw = entry.get("deadline")
+    try:
+        from priority_engine import as_datetime
+
+        deadline_val = as_datetime(deadline_raw, end_of_day=True)
+    except (TypeError, ValueError):
+        deadline_val = None
+
+    raw_weight = entry.get("cognitive_weight", "medium")
+    try:
+        weight = CognitiveWeight.parse(raw_weight)
+    except ValueError:
+        weight = CognitiveWeight.MEDIUM
+
+    return PriorityTask(
+        id=str(entry["id"]),
+        cognitive_weight=weight,
+        created_at=created_dt,
+        deadline=deadline_val,
+        alignment=signal.alignment if signal is not None else None,
+        goal_stalled=signal.goal_stalled if signal is not None else False,
+        title=str(entry.get("title") or "untitled"),
+    )

@@ -10,7 +10,6 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
   <tr>
     <td align="center"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/main.gif?raw=true" width="240" alt="Main menu"/><br/><em>Main menu</em></td>
     <td align="center"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/tasks.gif?raw=true" width="240" alt="Task manager"/><br/><em>Task manager</em></td>
-    <td align="center"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/onboarding.gif?raw=true" width="240" alt="Onboarding wizard"/><br/><em>Onboarding wizard</em></td>
   </tr>
   <tr>
     <td align="center"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/chat.gif?raw=true" width="240" alt="Chat"/><br/><em>Chat</em></td>
@@ -21,10 +20,9 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 
 ## Features
 
-- **Persona Builder** — An optional 10-step onboarding process that builds your Player Profile from your real-world ambitions. Edit it any time from Settings.
 - **Task Management** — Add, edit, complete, and drag to reorder quests with deadlines. Your reordering is saved and applied to the ranking.
 - **Priority Engine** — Context-aware scoring (PRESSURE / GROWTH / RECOVERY) of what to work on next.
-- **NLP Vectorizer** — spaCy-powered persona vectors built from your responses and task history, with temporal decay.
+- **NLP Vectorizer** — `all-MiniLM-L6-v2` persona vectors built from your responses and task history, with temporal decay.
 - **AI Chatbot** — Talk to the System, an AI mentor with task-aware tools, streaming replies, and live markdown. It asks before adding a quest you didn't explicitly request.
 - **Your Choice of Model** — Google Gemini, Ollama, LM Studio, OpenRouter, Groq, Together AI, or any OpenAI-compatible endpoint. Switch models from the chat panel.
 - **Document Attachments** — Attach or drag in a PDF, DOCX, HTML, or text file and review the tasks found in it before they're added. Scanned PDFs are read with OCR.

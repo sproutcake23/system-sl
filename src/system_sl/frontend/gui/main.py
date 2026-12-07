@@ -25,7 +25,11 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
     QMenu,
 )
-from system_sl.frontend.gui.popup_windows import TasksWindow, OnboardingWindow
+from system_sl.frontend.gui.popup_windows import (
+    GoalRemindersDialog,
+    GoalsManagerWindow,
+    TasksWindow,
+)
 from system_sl.frontend.gui.data_issue_reporter import DataIssueMonitor
 from system_sl.frontend.gui.settings_window import AppSettingsDialog
 from system_sl.frontend.gui.theme import THEME_MODE_LABELS, THEME_MODES
@@ -40,8 +44,8 @@ from system_sl.utils import (
     secure_storage,
 )
 from system_sl.core import GoogleSyncEngine, TasksProvider
-from system_sl.core.onboarding import PersonaStorageHandler
 from system_sl.intel import get_intel_service
+from system_sl.core.goals import get_due_reminders, load_goals
 from system_sl.services import BackgroundServiceController, DailyIntelScheduler
 from system_sl.utils.audio_manager import (
     play_sound,
@@ -127,15 +131,17 @@ class MainWindow(QMainWindow):
         self.notifier_view = None
         self.notifier_controller = None
         self.tasks_window = None
-        self.onboarding_window = None
         self.intel_window = None
         self.intel_scheduler = None
         self.intel_service = get_intel_service()
+        self.goals_window = None
+        self._reminders_dialog = None
         self.update_thread = None
         self._sync_thread = None
         self._sync_worker = None
         self._sync_cancel = threading.Event()
         self._allow_exit = False
+        self._shutting_down = False
         self.close_to_tray_enabled = self.settings.value(
             "close_to_tray", False, type=bool
         )
@@ -178,6 +184,10 @@ class MainWindow(QMainWindow):
         self.intel_button.setIcon(get_icon("intel"))
         self.intel_button.clicked.connect(self.open_intel_window)
 
+        self.goals_button = QPushButton("Goals")
+        self.goals_button.setIcon(get_icon("goals"))
+        self.goals_button.clicked.connect(self.open_goals_window)
+
         self.google_button = QPushButton("Google")
         self.google_button.setIcon(get_icon("google"))
         self.google_button.clicked.connect(self.sync_google_tasks)
@@ -188,7 +198,13 @@ class MainWindow(QMainWindow):
 
         # These stay visible in the collapsed rail, reduced to their icons.
         self._sidebar_labels = {}
-        for btn in (self.task_button, self.intel_button, self.google_button, self.settings_button):
+        for btn in (
+            self.task_button,
+            self.intel_button,
+            self.goals_button,
+            self.google_button,
+            self.settings_button,
+        ):
             btn.setFixedHeight(SIDEBAR_BUTTON_SIZE)
             btn.setCursor(Qt.PointingHandCursor)
             self._sidebar_labels[btn] = btn.text()
@@ -196,6 +212,7 @@ class MainWindow(QMainWindow):
 
         left_layout.addWidget(self.task_button)
         left_layout.addWidget(self.intel_button)
+        left_layout.addWidget(self.goals_button)
         left_layout.addWidget(self.google_button)
 
         # Google sign-in only works for accounts allowed on the OAuth client,
@@ -205,10 +222,10 @@ class MainWindow(QMainWindow):
             self.settings.value("google_sync_enabled", False, type=bool)
         )
 
-        # Profile hint
+        # Atomic goals hint
         self.profile_hint = _ClickableLabel(
-            "No player profile — tasks are ranked by urgency only. "
-            "<u>Set up a profile</u>"
+            "No atomic goals yet — tasks are ranked by urgency & weight. "
+            "<u>Add goals</u>"
         )
         self.profile_hint.setTextFormat(Qt.TextFormat.RichText)
         self.profile_hint.setCursor(Qt.PointingHandCursor)
@@ -222,9 +239,9 @@ class MainWindow(QMainWindow):
         self.profile_hint.setAlignment(
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
         )
-        self.profile_hint.clicked.connect(self.open_onboarding)
+        self.profile_hint.clicked.connect(self.open_goals_window)
         left_layout.addWidget(self.profile_hint)
-        self._profile_missing = not PersonaStorageHandler().has_profile()
+        self._goals_missing = not load_goals()
 
         left_layout.addStretch(1)
         left_layout.addWidget(self.settings_button)
@@ -273,6 +290,7 @@ class MainWindow(QMainWindow):
         # tears the windows down, or a live QThread is destroyed and the
         # process aborts.
         QApplication.instance().aboutToQuit.connect(self._shutdown_for_quit)
+        QTimer.singleShot(0, self.check_startup_reminders)
 
     def _build_general_settings_page(self) -> QWidget:
         """Build the Settings window's General tab."""
@@ -329,9 +347,9 @@ class MainWindow(QMainWindow):
             self.theme_manager, button_height=SIDEBAR_BUTTON_SIZE
         )
 
-        self.profile_button = QPushButton("Edit Player Profile")
-        self.profile_button.setIcon(get_icon("profile"))
-        self.profile_button.clicked.connect(self._edit_profile_from_settings)
+        self.profile_button = QPushButton("Manage Goals")
+        self.profile_button.setIcon(get_icon("goals"))
+        self.profile_button.clicked.connect(self._edit_goals_from_settings)
 
         self.close_to_tray_toggle = QCheckBox("Close to System Tray")
         self.close_to_tray_toggle.setChecked(self.close_to_tray_enabled)
@@ -516,10 +534,10 @@ class MainWindow(QMainWindow):
         self._settings_window.set_llm_available(not self.chat_panel.is_busy())
         self._settings_window.show_tab(tab)
 
-    def _edit_profile_from_settings(self) -> None:
-        # Settings is application-modal, so it has to close for the wizard to be usable.
+    def _edit_goals_from_settings(self) -> None:
+        # Settings is application-modal, so it has to close for Goals Manager to be usable.
         self._settings_window.accept()
-        self.open_onboarding()
+        self.open_goals_window()
 
     def _toggle_sidebar(self) -> None:
         self.sidebar_collapsed = not self.sidebar_collapsed
@@ -573,7 +591,7 @@ class MainWindow(QMainWindow):
         self.sidebar_toggle.setAccessibleName(f"{action} sidebar")
 
     def _update_profile_hint(self) -> None:
-        self.profile_hint.setVisible(self._profile_missing and not self.sidebar_collapsed)
+        self.profile_hint.setVisible(self._goals_missing and not self.sidebar_collapsed)
 
     def _set_sidebar_button_label(self, button: QPushButton, label: str) -> None:
         """Record a button's label; the collapsed rail shows it as a tooltip."""
@@ -599,16 +617,16 @@ class MainWindow(QMainWindow):
         return pixmap
 
     def _on_theme_changed(self, tokens: dict) -> None:
-        """Recolour the tray and any open wizard when the palette changes."""
+        """Recolour the tray and any open subwindows when the palette changes."""
         if self.tray_icon is not None:
             self.tray_icon.setIcon(QIcon(self._tray_pixmap(tokens)))
         chat = getattr(self, "chat_panel", None)
         if chat is not None:
             chat.refresh_theme(tokens)
-        if self.onboarding_window is not None:
-            self.onboarding_window.refresh_theme(tokens)
         if self.intel_window is not None:
             self.intel_window.refresh_theme(tokens)
+        if self.goals_window is not None:
+            self.goals_window.refresh_theme(tokens)
 
     def _on_theme_status(self, message: str) -> None:
         self._theme_status_text = message
@@ -698,9 +716,14 @@ class MainWindow(QMainWindow):
 
     def _shutdown_for_quit(self) -> None:
         """Stop background work so nothing outlives the application."""
+        self._shutting_down = True
         self._data_issue_monitor.stop()
         # Hide first: any remaining wait for a ranking pass then happens with
         # no window on screen instead of as a frozen one.
+        if self._reminders_dialog is not None:
+            self._reminders_dialog.close()
+        if self.goals_window is not None:
+            self.goals_window.hide()
         if self.tasks_window is not None:
             self.tasks_window.shutdown()
             self.tasks_window.hide()
@@ -723,30 +746,40 @@ class MainWindow(QMainWindow):
         if self.tasks_window is None:
             self.tasks_window = TasksWindow()
         self.tasks_window.show()
+        self.tasks_window.raise_()
+        self.tasks_window.activateWindow()
 
-    def open_onboarding(self):
-        """Let a player create or replace their prioritization profile."""
-        if self.onboarding_window is not None:
-            self.onboarding_window.raise_()
-            self.onboarding_window.activateWindow()
-            return
+    def open_goals_window(self):
+        """Open the atomic Goals Manager window."""
+        if self.goals_window is None:
+            self.goals_window = GoalsManagerWindow()
+            self.goals_window.goals_changed.connect(self._on_goals_changed)
+        self.goals_window.show()
+        self.goals_window.raise_()
+        self.goals_window.activateWindow()
 
-        self.onboarding_window = OnboardingWindow()
-        self.onboarding_window.onboarding_complete.connect(
-            self._on_onboarding_closed
-        )
-        self.onboarding_window.show()
+    def _on_goals_changed(self) -> None:
+        self._goals_missing = not load_goals()
+        self._update_profile_hint()
+        if self.tasks_window is not None:
+            self.tasks_window._refresh_list()
 
-    def _on_onboarding_closed(self, completed):
-        # Keep no stale reference after either finishing, skipping, or closing
-        # the wizard, so it can be opened again from the main menu.
-        if self.onboarding_window is not None:
-            self.onboarding_window.deleteLater()
-            self.onboarding_window = None
-        if completed:
-            # A profile now exists, so drop the urgency-only explanation.
-            self._profile_missing = False
-            self._update_profile_hint()
+    def check_startup_reminders(self, *, today=None):
+        """Show due STALLED / EMPTY goal reminders on startup and stamp ``last_reminded_at``."""
+        if self._shutting_down:
+            return None
+        reminders = get_due_reminders(today=today, mark_reminded=True)
+        if not reminders:
+            return None
+        if self._reminders_dialog is not None:
+            self._reminders_dialog.close()
+        dialog = GoalRemindersDialog(reminders, today=today, parent=self)
+        dialog.manage_goals_requested.connect(self.open_goals_window)
+        dialog.snoozed.connect(self._on_goals_changed)
+        dialog.finished.connect(lambda _res: setattr(self, "_reminders_dialog", None))
+        self._reminders_dialog = dialog
+        dialog.show()
+        return dialog
 
     def open_intel_window(self):
         """Open the daily briefing, creating it on first use."""
@@ -754,7 +787,6 @@ class MainWindow(QMainWindow):
 
         if self.intel_window is None:
             self.intel_window = DailyIntelWindow(self.intel_service)
-            self.intel_window.persona_requested.connect(self.open_onboarding)
             self.intel_window.tasks_requested.connect(self.open_tasks_window)
             self.intel_window.settings_requested.connect(lambda: self.open_settings())
             self.intel_window.enabled_changed.connect(self._sync_intel_enabled_check)
@@ -1055,6 +1087,60 @@ def _run_theme_check():
     _finish_check("--check-theme", not problems, details)
 
 
+def _run_vector_check():
+    """Verify the frozen build can build persona vectors offline.
+
+    This is the embedding-model equivalent of ``--check-ocr``: it proves the
+    model and torch made it into the bundle, and that the retired spaCy
+    backend did not.
+    """
+    problems = []
+    description = "embedding model"
+    try:
+        from system_sl.core.vector_converter import (
+            SENTENCE_TRANSFORMER_MODEL,
+            _setup_instance,
+            model_source,
+        )
+
+        description = SENTENCE_TRANSFORMER_MODEL
+        source = model_source()
+        if not Path(source).is_dir():
+            # In a release build the model must be bundled. Falling back to the
+            # HuggingFace id means the app would need the network on first run.
+            problems.append(f"model is not bundled (resolved to {source!r})")
+        else:
+            model = _setup_instance.get_model()
+            vector = model.encode(
+                "build the priority engine", normalize_embeddings=True
+            )
+            if len(vector) != 384:
+                problems.append(f"embedding dimension {len(vector)} != 384")
+            norm = float((vector ** 2).sum() ** 0.5)
+            if abs(norm - 1.0) > 1e-3:
+                problems.append(f"embedding is not normalized (norm={norm:.4f})")
+
+        try:
+            import spacy  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            problems.append("spaCy is still bundled")
+    except Exception as exc:
+        problems.append(f"{type(exc).__name__}: {exc}")
+        cause = exc.__cause__
+        while cause is not None:
+            problems.append(f"caused by {type(cause).__name__}: {cause}")
+            cause = cause.__cause__
+
+    details = (
+        "Vector check failed: " + "; ".join(problems)
+        if problems
+        else f"Vector check passed ({description})"
+    )
+    _finish_check("--check-vector", not problems, details)
+
+
 def _run_gui_check():
     """Exercise what trimming the bundle could break, and exit with the result."""
     from googleapiclient.discovery_cache import get_static_doc
@@ -1115,6 +1201,8 @@ def main():
         _run_gui_check()
     if "--check-theme" in sys.argv:
         _run_theme_check()
+    if "--check-vector" in sys.argv:
+        _run_vector_check()
 
     # The background notifier. The frozen binary and the console script reach
     # this through entry.py, which dispatches before importing the GUI stack.
@@ -1155,23 +1243,9 @@ def main():
     # time a message is sent.
 
     try:
-        storage = PersonaStorageHandler()
-        if storage.is_first_time():
-            onboarding = OnboardingWindow()
-            main_window = None
-
-            def _on_onboarding_done(result):
-                nonlocal main_window
-                main_window = MainWindow()
-                main_window.show()
-                main_window._check_for_updates()
-
-            onboarding.onboarding_complete.connect(_on_onboarding_done)
-            onboarding.show()
-        else:
-            main_window = MainWindow()
-            main_window.show()
-            main_window._check_for_updates()
+        main_window = MainWindow()
+        main_window.show()
+        main_window._check_for_updates()
 
     except Exception:
         import traceback

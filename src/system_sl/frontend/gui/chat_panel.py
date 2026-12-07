@@ -448,7 +448,10 @@ class LLMSettingsPage(QWidget):
         # Model table
         self.model_table = QTableWidget()
         self.model_table.setColumnCount(5)
-        self.model_table.setHorizontalHeaderLabels(["✓", "Model", "Provider", "Context", "Price"])
+        self.model_table.setHorizontalHeaderLabels(["", "Model", "Provider", "Context", "Price"])
+        _check_header = self.model_table.horizontalHeaderItem(0)
+        if _check_header is not None:
+            _check_header.setIcon(get_icon("check"))
         self.model_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.model_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.model_table.setAlternatingRowColors(True)
@@ -3095,7 +3098,7 @@ class ChatPanel(QWidget):
         elif status == "end":
             # Tool finished: show a brief tick, then hide the view unless
             # something else (reasoning, another tool) has replaced it.
-            done = f"✓ {friendly.rstrip('…')}"
+            done = f"Done: {friendly.rstrip('…')}"
             self.reasoning_view.setPlainText(done)
 
             def clear_if_unchanged() -> None:
@@ -3388,7 +3391,7 @@ class ChatPanel(QWidget):
                 errors.append(f"{title}: could not save: {e}")
                 failed_tasks.append((title, category))
 
-        # No re-ranking here: it is slow (spaCy, spell checking) and would
+        # No re-ranking here: it is slow (the embedding model, spell checking) and would
         # freeze the chat. The Tasks window ranks off the GUI thread when it
         # refreshes, as it does for a single confirmed task.
 

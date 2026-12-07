@@ -11,7 +11,7 @@ uv run build-sl
 This runs PyInstaller with `packaging/system-sl.spec`, which the release workflow also uses, to produce a single one-file executable named `system-sl` in `dist/`:
 
 - `--windowed --noconsole` — no terminal window on launch
-- Bundles `assets/`, the spaCy model, and the spellchecker dictionary
+- Bundles `assets/`, the `all-MiniLM-L6-v2` embedding model (from `vendor/models/` when present), and the spellchecker dictionary
 - On Linux, bundles the `tesseract` and `poppler` binaries from `/usr/bin`, so install them first. On Windows, this script skips OCR; the release workflow collects those tools itself
 - Bundles `vendor/wallust/wallust` (or `wallust.exe`) when the release workflow has downloaded it. A local build without it warns, and Dynamic mode then needs `wallust` on `PATH` or `SYSTEM_SL_WALLUST` set
 - Leaves out parts of Qt and the Google API library that the app doesn't use
@@ -27,7 +27,7 @@ uv run python packaging/appimage/build-appimage.py
 
 ## Preparing a release
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`), not by hand.
+Releases are built by GitHub Actions (`.github/workflows/release.yml`), not by hand. The workflow downloads `all-MiniLM-L6-v2` into `vendor/models/all-MiniLM-L6-v2` before PyInstaller runs, so the persona engine works offline.
 
 1. Bump `__version__` in `src/system_sl/__init__.py` in a `chore: bump version to X.Y.Z` pull request. `pyproject.toml` reads the version from there.
 2. After it merges, push a `vX.Y.Z` tag:
@@ -47,7 +47,7 @@ The tag triggers the workflow, which builds on Linux and Windows and publishes a
 
 Users with **Auto Update** on receive it at their next launch.
 
-Pull requests that change the build also run the workflow, without publishing anything. Both platforms must pass three checks in the built binary: `--check-ocr` reads a generated scanned PDF using only the bundled tools, `--check-gui` opens the main window, loads a sound, and confirms the Google Tasks API description is present, and `--check-theme` runs the bundled wallust on a generated image and verifies Dynamic mode produces a complete palette.
+Pull requests that change the build also run the workflow, without publishing anything. Both platforms must pass four checks in the built binary: `--check-ocr` reads a generated scanned PDF using only the bundled tools, `--check-gui` opens the main window, loads a sound, and confirms the Google Tasks API description is present, `--check-theme` runs the bundled wallust on a generated image and verifies Dynamic mode produces a complete palette, and `--check-vector` loads the bundled embedding model with the network disabled and confirms it produces a normalized 384-dim vector.
 
 ## Release signing
 

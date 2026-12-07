@@ -50,19 +50,15 @@ ICON_MAP = {
     # Attachment chips
     "remove": "fa6s.xmark",
 
-    # Task window
+    # Task window & goals
     "complete": "fa6s.check",
     "remove_task": "fa6s.trash",
     "edit": "fa6s.pen-to-square",
     "add": "fa6s.plus",
     "deadline": "fa6s.calendar-days",
-
-    # Onboarding / dialogs
-    "begin": "fa6s.arrow-right",
-    "skip": "fa6s.forward-step",
-    "next": "fa6s.chevron-right",
-    "finish": "fa6s.flag-checkered",
-    "back": "fa6s.chevron-left",
+    "goals": "fa6s.bullseye",
+    "energy": "fa6s.bolt",
+    "snooze": "fa6s.clock",
 
     # Batch proposal dialog
     "select_all": "fa6s.check-double",
