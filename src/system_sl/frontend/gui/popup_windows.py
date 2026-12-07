@@ -479,21 +479,31 @@ class _MatrixContainer(QWidget):
         tokens = get_current_theme_tokens()
         grid_color = tokens.get("sys_color_primary", "#ffd700")
 
+        # Scope each rule to the panel's object name: a bare ``QFrame`` selector
+        # would also match the QListWidget inside every panel (QListWidget is a
+        # QFrame), drawing stray in-quadrant lines instead of just the cross.
+        def _border_rule(quadrant: str, declarations: str) -> str:
+            return f"QFrame#quadrantPanel{quadrant} {{ {declarations} }}"
+
         if n == 4:
             # Q1: bottom + right border; Q2: bottom border; Q3: right border; Q4: none
             self._panels["Q1"].setStyleSheet(
-                f"QFrame {{ border-bottom: 1px solid {grid_color}; border-right: 1px solid {grid_color}; }}"
+                _border_rule(
+                    "Q1",
+                    f"border-bottom: 1px solid {grid_color};"
+                    f" border-right: 1px solid {grid_color};",
+                )
             )
             self._panels["Q2"].setStyleSheet(
-                f"QFrame {{ border-bottom: 1px solid {grid_color}; }}"
+                _border_rule("Q2", f"border-bottom: 1px solid {grid_color};")
             )
             self._panels["Q3"].setStyleSheet(
-                f"QFrame {{ border-right: 1px solid {grid_color}; }}"
+                _border_rule("Q3", f"border-right: 1px solid {grid_color};")
             )
-            self._panels["Q4"].setStyleSheet("QFrame { border: none; }")
+            self._panels["Q4"].setStyleSheet(_border_rule("Q4", "border: none;"))
         else:
-            for panel in self._panels.values():
-                panel.setStyleSheet("QFrame { border: none; }")
+            for q, panel in self._panels.items():
+                panel.setStyleSheet(_border_rule(q, "border: none;"))
 
         if n == 1:
             panel = self._panels[active[0]]
