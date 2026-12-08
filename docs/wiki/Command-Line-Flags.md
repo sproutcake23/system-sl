@@ -24,6 +24,16 @@ uv run system-sl --bg
 
 This runs only the hourly task notifier — it never opens the main menu. This is the mode used by the autostart entry. See [Background Service](Background-Service).
 
+## ActivityWatch tracking
+
+```bash
+uv run system-sl --aw-bg
+```
+
+Runs the ActivityWatch supervisor: it starts the bundled `aw-server-rust` and the `aw-awatcher` window/AFK watcher for this user, then supervises them until logout. It is a singleton, so running it twice is harmless. This is the command the login autostart entry uses. See [ActivityWatch Tracking](ActivityWatch).
+
+On a compositor without systemd, add `exec system-sl --aw-bg` (sway, river, Wayfire, labwc) or `exec-once = system-sl --aw-bg` (Hyprland) to the compositor config instead.
+
 ## Desktop integration (AppImage)
 
 ```bash
@@ -38,9 +48,10 @@ Moves the AppImage to `~/Applications` and adds a menu entry for it. **Settings 
 system-sl --check-ocr [report-file]
 system-sl --check-gui [report-file]
 system-sl --check-theme [report-file]
+system-sl --check-activitywatch [--json]
 ```
 
-`--check-ocr` reads a generated scanned PDF. `--check-gui` opens the main window, loads a notification sound, and confirms the Google Tasks API description is present. `--check-theme` runs the bundled wallust on a generated image and verifies that it produces a complete Dynamic palette. Each exits with `0` on success. They print the result and also write it to `report-file` if you give one, which is the only way to see it on Windows.
+`--check-ocr` reads a generated scanned PDF. `--check-gui` opens the main window, loads a notification sound, and confirms the Google Tasks API description is present. `--check-theme` runs the bundled wallust on a generated image and verifies that it produces a complete Dynamic palette. `--check-activitywatch` starts a throw-away ActivityWatch server and watcher, then reports whether the session, binaries and autostart are working; `--json` makes that report machine-readable. See [ActivityWatch Tracking](ActivityWatch#checking-that-it-works). Each exit code is `0` on success and `1` on failure. They print the result and also write it to `report-file` if you give one, which is the only way to see it on Windows.
 
 ## Building a standalone executable
 

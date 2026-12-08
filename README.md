@@ -30,6 +30,7 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 - **Daily Intel** — A personalized daily briefing from trusted technology and industry feeds, organized by your persona, active quests, and general discovery. Includes explainable relevance, AI or local summaries, feedback controls, and offline caching.
 - **Desktop Reminders** — Notifications drawn by the app as styled Qt popups, with custom notification sounds. They are not OS-native notifications.
 - **Background Reminder** — An hourly notifier that keeps you on track, with its own on/off switch.
+- **ActivityWatch Tracking** — Optional local window and AFK tracking through a bundled, checksum-verified ActivityWatch server. Works on GNOME, Plasma, sway, Hyprland and X11 desktops, with per-user data isolation. See [ActivityWatch Tracking](https://github.com/sproutcake23/System-SL/wiki/ActivityWatch).
 - **Cross-Platform Autostart** — Register the notifier on Linux, Windows, or macOS.
 - **Themes** — Follow the system’s light/dark appearance, choose Light, pick a darker near-black Dark palette, or generate colors from your wallpaper.
 - **Tabbed Settings and Collapsible Sidebar** — All options live in one Settings window, and `Ctrl+Shift+S` shrinks the sidebar to a rail of icons.
@@ -121,6 +122,7 @@ Full documentation lives in the wiki:
 - [Google Tasks Sync](https://github.com/sproutcake23/System-SL/wiki/Google-Tasks-Sync)
 - [Command-Line Flags](https://github.com/sproutcake23/System-SL/wiki/Command-Line-Flags)
 - [Background Service](https://github.com/sproutcake23/System-SL/wiki/Background-Service)
+- [ActivityWatch Tracking](https://github.com/sproutcake23/System-SL/wiki/ActivityWatch)
 - [Building and Releasing](https://github.com/sproutcake23/System-SL/wiki/Building-and-Releasing)
 
 ## Contributing

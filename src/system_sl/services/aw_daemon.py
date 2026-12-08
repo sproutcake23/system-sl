@@ -1,0 +1,740 @@
+"""Supervise the bundled ActivityWatch server and watcher.
+
+The public entry point is ``system-sl --aw-bg``.  It is started by a systemd
+user unit (or an XDG autostart entry on non-systemd desktops), which means it
+may run before the compositor, without ``WAYLAND_DISPLAY``/``DISPLAY`` in its
+environment and, on a shared laptop, as one of several users.
+
+Everything here is therefore explicit:
+
+* a ``flock`` makes the daemon a true singleton per user;
+* the session is discovered and waited for instead of assumed;
+* the port and SQLite file are per user, so two accounts never share a DB;
+* the bundled static binaries are installed and checksum-verified per user;
+* stale PID files are validated against ``/proc/<pid>/cmdline``.
+"""
+
+from __future__ import annotations
+
+import errno
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+from system_sl.services import aw_binaries, aw_env
+from system_sl.utils import aw_autostart
+
+log = logging.getLogger(__name__)
+
+# Verbose debug flags (set via env var DEBUG_AW=1 to enable)
+_DEBUG = os.environ.get("DEBUG_AW", "0") == "1"
+
+DEFAULT_IDLE_TIMEOUT = 180
+SERVER_START_TIMEOUT = 30.0
+PORT_RANGE_START = 5601
+PORT_RANGE_END = 5699
+MAX_RESTART_DELAY = 60.0
+
+EXT_UUID = "focused-window-dbus@flexagoon.com"
+DBUS_OBJECT_PATH = "/org/gnome/shell/extensions/FocusedWindow"
+
+CONFIG_DIR = (
+    Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "system-sl"
+)
+SETTINGS_FILE = CONFIG_DIR / "aw_settings.json"
+PID_FILE = CONFIG_DIR / "aw_daemon.pid"
+LOCK_FILE = CONFIG_DIR / "aw_daemon.lock"
+
+_lock_handle = None
+
+
+def dprint(msg: str, *args) -> None:
+    """Print debug state to stderr if DEBUG_AW=1."""
+    if _DEBUG:
+        timestamp = time.strftime("%H:%M:%S")
+        print(f"[AW-DEBUG {timestamp}] {msg % args if args else msg}", file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# Settings and runtime configuration
+# ---------------------------------------------------------------------------
+
+def _read_settings() -> dict:
+    if not SETTINGS_FILE.exists():
+        return {}
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        dprint("Could not read %s: %s", SETTINGS_FILE, exc)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_settings(values: dict) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    data = _read_settings()
+    data.update(values)
+    SETTINGS_FILE.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def is_aw_user_enabled() -> bool:
+    """Defaults to True on a supported Linux install.
+
+    The user explicitly asked for default-on behaviour for now. Unsupported
+    platforms return False so the GUI does not offer a toggle that cannot do
+    anything.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    enabled = _read_settings().get("enabled", True)
+    return bool(enabled)
+
+
+def set_aw_user_enabled(enabled: bool) -> None:
+    _write_settings({"enabled": bool(enabled)})
+    dprint("Set ActivityWatch user enabled to: %s", enabled)
+
+
+def _port_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def default_port() -> int:
+    """A stable per-user port, deliberately away from upstream's 5600."""
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return PORT_RANGE_START + (uid % 99)
+
+
+def allocate_port(preferred: int | None = None) -> int:
+    """Pick a port that is free, or already serving ActivityWatch.
+
+    Port 5600 is what upstream ActivityWatch uses. Sharing it would make two
+    independent trackers fight over one server, so it is never selected.
+    """
+    candidates: list[int] = []
+    if preferred and 1024 <= int(preferred) <= 65535:
+        candidates.append(int(preferred))
+    candidates.append(default_port())
+    candidates.extend(range(PORT_RANGE_START, PORT_RANGE_END + 1))
+    for port in candidates:
+        if port == 5600:
+            continue
+        # Probe the cheap socket first; only pay for an HTTP request when the
+        # port is occupied, to detect an ActivityWatch server already running.
+        if _port_free(port) or is_aw_server_alive(port):
+            return port
+    # Extremely unlikely; let the OS choose and persist it.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def runtime_config() -> dict:
+    """Return (and persist) the per-user port, database and idle timeout."""
+    settings = _read_settings()
+    port = allocate_port(settings.get("port"))
+    database = Path(settings.get("db_path") or aw_binaries.database_path()).expanduser()
+    database.parent.mkdir(parents=True, exist_ok=True)
+    idle = settings.get("idle_timeout", DEFAULT_IDLE_TIMEOUT)
+    try:
+        idle = max(5, int(idle))
+    except (TypeError, ValueError):
+        idle = DEFAULT_IDLE_TIMEOUT
+    changed = {
+        "port": port,
+        "db_path": str(database),
+        "idle_timeout": idle,
+    }
+    if any(settings.get(key) != value for key, value in changed.items()):
+        _write_settings(changed)
+    return changed
+
+
+def is_aw_server_alive(port: int | None = None) -> bool:
+    if port is None:
+        port = _read_settings().get("port") or default_port()
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{int(port)}/api/0/info", timeout=1
+        ) as response:
+            return response.status == 200
+    except Exception as exc:
+        dprint("Server alive check on port %s failed: %s", port, exc)
+        return False
+
+
+def upstream_activitywatch_running() -> bool:
+    """True when the user also runs upstream ActivityWatch on its default port."""
+    return is_aw_server_alive(5600)
+
+
+# ---------------------------------------------------------------------------
+# Process identity
+# ---------------------------------------------------------------------------
+
+def _read_cmdline(pid: int) -> list[str]:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return []
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+
+
+def _pid_is_our_daemon(pid: int) -> bool:
+    """Check liveness and identity, not just ``kill(pid, 0)``.
+
+    A stale PID file left by a test session made the old code believe a
+    tracker was running when the PID had been recycled by an unrelated
+    process. ``/proc/<pid>/cmdline`` is authoritative on Linux.
+    """
+    if os.name == "nt":
+        # os.kill(pid, 0) on Windows terminates the target, so never use it.
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return False
+    cmdline = _read_cmdline(pid)
+    if not cmdline:
+        return False
+    joined = " ".join(cmdline)
+    return "--aw-bg" in cmdline or "system-sl" in joined
+
+
+def is_daemon_running() -> bool:
+    if not PID_FILE.exists():
+        return False
+    try:
+        pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        PID_FILE.unlink(missing_ok=True)
+        return False
+    if _pid_is_our_daemon(pid):
+        return True
+    PID_FILE.unlink(missing_ok=True)
+    return False
+
+
+def _acquire_instance_lock():
+    """Take a non-blocking exclusive lock for the lifetime of the process."""
+    global _lock_handle
+    if os.name == "nt":
+        return None
+    import fcntl
+
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    handle = open(LOCK_FILE, "a+")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        if exc.errno in (errno.EACCES, errno.EAGAIN):
+            return None
+        raise
+    _lock_handle = handle
+    return handle
+
+
+def _release_instance_lock() -> None:
+    global _lock_handle
+    if _lock_handle is not None:
+        try:
+            import fcntl
+
+            fcntl.flock(_lock_handle, fcntl.LOCK_UN)
+        finally:
+            _lock_handle.close()
+            _lock_handle = None
+
+
+# ---------------------------------------------------------------------------
+# GNOME Shell extension
+# ---------------------------------------------------------------------------
+
+def _gnome_major_version() -> int | None:
+    try:
+        result = subprocess.run(
+            ["gnome-shell", "--version"], capture_output=True, text=True, timeout=3, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = (result.stdout or result.stderr).strip()
+    match = re.search(r"(\d+)", text)
+    return int(match.group(1)) if match else None
+
+
+def _extension_source_dir() -> Path | None:
+    uuid = EXT_UUID
+    candidates: list[Path] = []
+    appdir = os.environ.get("APPDIR")
+    if appdir:
+        candidates += [
+            Path(appdir) / "usr" / "share" / "gnome-shell-extensions" / uuid,
+            Path(appdir)
+            / "usr"
+            / "share"
+            / "system-sl"
+            / "activitywatch"
+            / "gnome-shell-extensions"
+            / uuid,
+        ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates += [
+            Path(meipass) / "activitywatch" / "gnome-shell-extensions" / uuid,
+            Path(meipass) / "_internal" / "activitywatch" / "gnome-shell-extensions" / uuid,
+        ]
+    repo = Path(__file__).resolve().parents[3] / "packaging" / "activitywatch" / "gnome-shell-extensions" / uuid
+    candidates.append(repo)
+    return next((path for path in candidates if (path / "metadata.json").is_file()), None)
+
+
+def _extension_destination() -> Path:
+    return (
+        Path.home()
+        / ".local"
+        / "share"
+        / "gnome-shell"
+        / "extensions"
+        / EXT_UUID
+    )
+
+
+def _extension_enabled() -> bool:
+    enabled = subprocess.run(
+        ["gnome-extensions", "info", EXT_UUID],
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=False,
+    )
+    output = f"{enabled.stdout}\n{enabled.stderr}".lower()
+    return "state: enabled" in output or "enabled" in output.split("state:", 1)[-1][:40]
+
+
+def _gnome_dbus_ready() -> bool:
+    gdbus = shutil.which("gdbus")
+    if not gdbus:
+        return False
+    try:
+        result = subprocess.run(
+            [
+                gdbus,
+                "introspect",
+                "--session",
+                "--dest",
+                "org.gnome.Shell",
+                "--object-path",
+                DBUS_OBJECT_PATH,
+            ],
+            capture_output=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def ensure_gnome_wayland_extension() -> str:
+    """Install/refresh the Focused Window extension on GNOME Wayland.
+
+    Returns ``not_needed``, ``active``, ``needs_relogin`` or ``missing``.
+    The extension is installed from the bundle *and* from the source checkout,
+    so a development run behaves exactly like an installed one.
+    """
+    session = aw_env.detect_session()
+    if not (session.is_wayland and session.is_gnome):
+        return "not_needed"
+
+    source = _extension_source_dir()
+    if source is None:
+        log.warning(
+            "GNOME Wayland detected, but the Focused Window D-Bus extension "
+            "is not bundled. Window titles will be empty."
+        )
+        return "missing"
+
+    destination = _extension_destination()
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        metadata = json.loads((source / "metadata.json").read_text(encoding="utf-8"))
+        major = _gnome_major_version()
+        versions = list(metadata.get("shell-version", []))
+        if major is not None and str(major) not in versions:
+            versions.append(str(major))
+            metadata["shell-version"] = versions
+            metadata["_system_sl_patched"] = True
+            log.warning(
+                "GNOME %s is newer than the extension's supported range %s; "
+                "adding it so window tracking can work.",
+                major,
+                versions,
+            )
+        (destination / "metadata.json").write_text(
+            json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+        )
+        for name in ("extension.js", "prefs.js", "stylesheet.css"):
+            src = source / name
+            if src.is_file():
+                shutil.copy2(src, destination / name)
+    except (OSError, json.JSONDecodeError, shutil.Error) as exc:
+        log.error("Could not install the GNOME extension: %s", exc)
+        return "missing"
+
+    if shutil.which("gnome-extensions"):
+        subprocess.run(
+            ["gnome-extensions", "enable", EXT_UUID],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    else:
+        log.warning("gnome-extensions is missing; enable %s manually.", EXT_UUID)
+
+    if _gnome_dbus_ready():
+        return "active"
+    return "needs_relogin"
+
+
+# ---------------------------------------------------------------------------
+# Enable / disable / start
+# ---------------------------------------------------------------------------
+
+def start_aw_background_process() -> None:
+    """Start the daemon now, through systemd when the unit is enabled."""
+    if is_daemon_running():
+        dprint("Daemon already running, returning early")
+        return
+    if aw_autostart.start_now():
+        dprint("ActivityWatch daemon start requested")
+        return
+    log.error("Could not start the ActivityWatch background process")
+
+
+def enable_activitywatch() -> str:
+    """Turn ActivityWatch ON: persist, enable autostart, start immediately."""
+    set_aw_user_enabled(True)
+    mechanism = aw_autostart.sync(True)
+    dprint("Autostart mechanism: %s", mechanism)
+
+    ext_status = ensure_gnome_wayland_extension()
+    start_aw_background_process()
+
+    if mechanism == "manual":
+        log.warning(
+            "This desktop does not honour XDG autostart or systemd user units. "
+            "Add this line to your window manager config: %s",
+            aw_env.manual_autostart_hint(),
+        )
+    return ext_status
+
+
+def stop_background_process(timeout: float = 5.0) -> bool:
+    """Terminate the supervisor via its pid file, if it is one of ours.
+
+    Used by the update path to replace a supervisor that is already running
+    with a freshly installed binary, and by :func:`disable_activitywatch`.
+    Only a process whose ``/proc`` cmdline still matches ours is signalled, so
+    a recycled pid is never killed. Returns True when a live daemon was
+    signalled.
+    """
+    if not PID_FILE.exists():
+        return False
+    try:
+        pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        PID_FILE.unlink(missing_ok=True)
+        return False
+    if not _pid_is_our_daemon(pid):
+        PID_FILE.unlink(missing_ok=True)
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+    except (OSError, ProcessLookupError):
+        pass
+    finally:
+        PID_FILE.unlink(missing_ok=True)
+    return True
+
+
+def disable_activitywatch() -> None:
+    """Turn ActivityWatch OFF and stop every process we started."""
+    set_aw_user_enabled(False)
+    aw_autostart.disable()
+    stop_background_process()
+
+
+# ---------------------------------------------------------------------------
+# Daemon
+# ---------------------------------------------------------------------------
+
+class _Child:
+    def __init__(self, name: str, args: list[str], env: dict[str, str]):
+        self.name = name
+        self.args = args
+        self.env = env
+        self.process: subprocess.Popen | None = None
+        self.next_start = 0.0
+        self.delay = 5.0
+        # A server that was already running when we started is not ours to
+        # restart while it keeps answering; the main loop watches it instead.
+        self.external = False
+
+    def start(self) -> None:
+        self.process = subprocess.Popen(
+            self.args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=self.env,
+            start_new_session=True,
+        )
+        log.info("Started %s (pid %s)", self.name, self.process.pid)
+        self.next_start = 0.0
+
+    def running(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def stop(self, timeout: float = 5.0) -> None:
+        if self.process is None or self.process.poll() is not None:
+            return
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=timeout)
+
+    def supervise(self, now: float) -> None:
+        """Restart a dead child with exponential backoff."""
+        if self.external:
+            return
+        if self.process is None:
+            if now >= self.next_start:
+                self.start()
+            return
+        if self.process.poll() is None:
+            return
+        log.warning(
+            "%s exited with code %s; restarting in %.0fs",
+            self.name,
+            self.process.returncode,
+            self.delay,
+        )
+        self.next_start = now + self.delay
+        self.delay = min(self.delay * 2, MAX_RESTART_DELAY)
+        self.process = None
+
+
+def _child_environment(session: aw_env.SessionInfo) -> dict[str, str]:
+    env = dict(os.environ)
+    env.update(aw_env.session_environment(session))
+    # Keep the systemd unit's stdout out of the user's terminal/journal noise.
+    env.setdefault("RUST_LOG", "info")
+    return env
+
+
+def run_activitywatch_daemon(port: int | None = None) -> int:
+    """Entrypoint for ``system-sl --aw-bg``. Returns an exit code."""
+    dprint("=== run_activitywatch_daemon starting ===")
+
+    if not sys.platform.startswith("linux"):
+        log.info("ActivityWatch tracking is only available on Linux; exiting.")
+        return 0
+    if not is_aw_user_enabled():
+        log.info("ActivityWatch disabled by user, exiting")
+        return 0
+
+    if _acquire_instance_lock() is None:
+        log.info("Another ActivityWatch daemon already holds the lock; exiting")
+        return 0
+
+    try:
+        status = aw_env.support_status()
+        if not status.supported:
+            log.warning("ActivityWatch cannot run here: %s", status.reason)
+            return 0
+
+        session = aw_env.wait_for_session(timeout=180)
+        if not session.has_graphics:
+            log.warning(
+                "No Wayland/X11 session appeared after 180s; not starting the "
+                "watcher. It will start at the next login."
+            )
+            return 0
+        os.environ.update(aw_env.session_environment(session))
+
+        config = runtime_config()
+        port = int(port or config["port"])
+        database = Path(config["db_path"])
+        idle_timeout = int(config["idle_timeout"])
+
+        ext_status = ensure_gnome_wayland_extension()
+        if ext_status == "needs_relogin":
+            log.warning(
+                "GNOME extension installed; log out and back in once to enable "
+                "window title tracking."
+            )
+
+        binaries = aw_binaries.ensure_binaries()
+        server_bin = binaries.get("aw-server-rust")
+        watcher_bin = binaries.get("aw-awatcher")
+        if server_bin is None or watcher_bin is None:
+            log.error("ActivityWatch binaries are unavailable; not starting.")
+            return 1
+
+        if upstream_activitywatch_running():
+            log.info(
+                "Upstream ActivityWatch is also running on port 5600; both "
+                "trackers will record separately."
+            )
+
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+        child_env = _child_environment(session)
+
+        children: list[_Child] = []
+        stopping = False
+
+        def shutdown(reason: str = "") -> None:
+            nonlocal stopping
+            if stopping:
+                return
+            stopping = True
+            if reason:
+                log.info("Stopping ActivityWatch: %s", reason)
+            for child in reversed(children):
+                child.stop()
+            PID_FILE.unlink(missing_ok=True)
+            _release_instance_lock()
+
+        def handle_signal(_signum, _frame) -> None:
+            shutdown("signal")
+            raise SystemExit(0)
+
+        signal.signal(signal.SIGTERM, handle_signal)
+        signal.signal(signal.SIGINT, handle_signal)
+
+        server = _Child(
+            "aw-server-rust",
+            [str(server_bin), "--host", "127.0.0.1", "--port", str(port), "--dbpath", str(database)],
+            child_env,
+        )
+        children.append(server)
+
+        if is_aw_server_alive(port):
+            log.info("ActivityWatch server already answers on port %s", port)
+            server.external = True
+        else:
+            server.start()
+            deadline = time.monotonic() + SERVER_START_TIMEOUT
+            while time.monotonic() < deadline and not is_aw_server_alive(port):
+                if server.process is not None and server.process.poll() is not None:
+                    break
+                time.sleep(0.25)
+            if not is_aw_server_alive(port):
+                log.error(
+                    "aw-server-rust did not answer on port %s within %.0fs",
+                    port,
+                    SERVER_START_TIMEOUT,
+                )
+                shutdown("server failed to start")
+                return 1
+
+        watcher = _Child(
+            "aw-awatcher",
+            [
+                str(watcher_bin),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--idle-timeout",
+                str(idle_timeout),
+            ],
+            child_env,
+        )
+        children.append(watcher)
+        watcher.start()
+
+        # wlroots only reports the focused toplevel when focus *changes*.
+        # Re-focus the current window once so a tracker started after login
+        # (or after the user switches it on) records the window immediately.
+        time.sleep(1.5)
+        aw_env.nudge_focused_window(session)
+
+        log.info(
+            "ActivityWatch is running (port %s, db %s, idle %ss)",
+            port,
+            database,
+            idle_timeout,
+        )
+
+        while not stopping:
+            time.sleep(5)
+            if not is_aw_user_enabled():
+                shutdown("disabled by user")
+                break
+            now = time.monotonic()
+            if server.external and not is_aw_server_alive(port):
+                log.warning(
+                    "The external ActivityWatch server on port %s stopped; "
+                    "starting a supervised copy",
+                    port,
+                )
+                server.external = False
+                server.process = None
+                server.next_start = now
+            for child in children:
+                child.supervise(now)
+        return 0
+    finally:
+        if PID_FILE.exists():
+            try:
+                if int(PID_FILE.read_text(encoding="utf-8").strip()) == os.getpid():
+                    PID_FILE.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                PID_FILE.unlink(missing_ok=True)
+        _release_instance_lock()
+
+
+def activitywatch_status() -> dict:
+    """A read-only snapshot used by the GUI and ``--check-activitywatch``."""
+    config = _read_settings()
+    session = aw_env.detect_session()
+    return {
+        "supported": aw_env.support_status().supported,
+        "enabled": is_aw_user_enabled(),
+        "daemon_running": is_daemon_running(),
+        "server_alive": is_aw_server_alive(config.get("port")),
+        "port": config.get("port"),
+        "db_path": config.get("db_path"),
+        "autostart": aw_autostart.mechanism(session),
+        "session": session,
+        "upstream_activitywatch": upstream_activitywatch_running(),
+    }
