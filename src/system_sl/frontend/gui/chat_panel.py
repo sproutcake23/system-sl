@@ -49,6 +49,12 @@ from PySide6.QtGui import (
 
 # --- Dynamic Theming Utilities ---
 from system_sl.core import add_tasks, load_tasks
+from system_sl.core.goals import (
+    add_goal as core_add_goal,
+    load_goals,
+    remove_goal as core_remove_goal,
+    update_goal as core_update_goal,
+)
 from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.frontend.gui.icons import get_icon
 from system_sl.utils.i18n import tr
@@ -1027,9 +1033,96 @@ class _ChatWorker(QObject):
 # CHAT PANEL
 # =============================================================================
 
+class _GoalWriteWorker(QObject):
+    """Run goal writes off the GUI thread.
+
+    ``add_goal`` and ``update_goal`` may load the MiniLM model on first use,
+    which can take seconds. The confirmation bar must stay responsive while
+    that happens, so all writes go through this worker.
+    """
+
+    finished = Signal(list)  # one result dict per operation
+    failed = Signal(str)
+
+    def __init__(self, operations: list[dict]):
+        super().__init__()
+        self._operations = list(operations)
+
+    @staticmethod
+    def _summary(goal) -> dict:
+        return {"id": goal.id, "text": goal.text, "impact": goal.impact}
+
+    def run(self) -> None:
+        results: list[dict] = []
+        try:
+            for operation in self._operations:
+                action = operation.get("action")
+                text = (
+                    operation.get("new_text")
+                    or operation.get("text")
+                    or operation.get("old_text")
+                    or ""
+                )
+                try:
+                    if action == "add":
+                        goal = core_add_goal(
+                            operation.get("text", ""),
+                            int(operation.get("impact", 3)),
+                        )
+                        results.append(
+                            {"action": "add", "ok": True, "goal": self._summary(goal)}
+                        )
+                    elif action == "update":
+                        goal = core_update_goal(
+                            operation["goal_id"],
+                            text=operation.get("new_text"),
+                            impact=operation.get("new_impact"),
+                        )
+                        results.append(
+                            {
+                                "action": "update",
+                                "ok": True,
+                                "goal": self._summary(goal),
+                                "old_text": operation.get("old_text", ""),
+                            }
+                        )
+                    elif action == "remove":
+                        goal = core_remove_goal(operation["goal_id"])
+                        results.append(
+                            {
+                                "action": "remove",
+                                "ok": True,
+                                "goal": self._summary(goal),
+                            }
+                        )
+                    else:
+                        results.append(
+                            {
+                                "action": str(action or "unknown"),
+                                "ok": False,
+                                "text": text,
+                                "error": f"unknown goal action {action!r}",
+                            }
+                        )
+                except Exception as exc:
+                    results.append(
+                        {
+                            "action": str(action or "unknown"),
+                            "ok": False,
+                            "text": text,
+                            "error": f"{type(exc).__name__}: {exc}",
+                        }
+                    )
+        except Exception as exc:  # pragma: no cover - defensive
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            return
+        self.finished.emit(results)
+
+
 class ChatPanel(QWidget):
     settings_requested = Signal()
     busy_changed = Signal(bool)
+    goals_changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1115,6 +1208,13 @@ class ChatPanel(QWidget):
         # the checkpoint while the agent is still running would race with it,
         # so they are flushed from _cleanup_thread().
         self._pending_confirmations: list[tuple] = []
+        self._pending_goal_confirmations: list[tuple] = []
+        # Goal writes run on their own thread so MiniLM loading cannot freeze
+        # the confirmation bar. One write batch at a time.
+        self._goal_write_thread: QThread | None = None
+        self._goal_write_worker: "_GoalWriteWorker | None" = None
+        self._goal_write_callback: Callable[[list[dict]], None] | None = None
+        self._goal_write_results: list[dict] | None = None
         self._notes_after_turn: list[tuple[Callable[[str], None], str]] = []
         # Transcript id of the Player message whose reply is running, and of
         # the one whose reply failed last (offered as "Retry").
@@ -3085,8 +3185,24 @@ class ChatPanel(QWidget):
             "mark_task_completed": "Marking task complete…",
             "get_random_task": "Picking a focus task…",
             "propose_tasks_batch": "Proposing tasks from document…",
+            "load_goals": "Reading your goals…",
+            "add_goal": "Adding goal…",
+            "update_goal": "Updating goal…",
+            "remove_goal": "Removing goal…",
+            "snooze_goal": "Snoozing goal reminders…",
+            "propose_goals_batch": "Proposing goals from document…",
             "read_persona": "Reading your profile…",
         }
+
+        if status == "end" and tool_name in {
+            "add_goal",
+            "update_goal",
+            "remove_goal",
+            "snooze_goal",
+        }:
+            # The tool may have executed directly, or queued a confirmation.
+            # Refreshing either way is harmless and keeps open windows current.
+            self.goals_changed.emit()
         
         friendly = tool_descriptions.get(tool_name, f"Running {tool_name}…")
         
@@ -3162,6 +3278,9 @@ class ChatPanel(QWidget):
         if proposal.get("type") == "batch":
             self._show_batch_proposal_dialog(proposal, session)
             return
+        if proposal.get("type") == "goal_batch":
+            self._show_goal_batch_dialog(proposal, session)
+            return
 
         queued = dict(proposal)
         queued["_session"] = session
@@ -3228,15 +3347,56 @@ class ChatPanel(QWidget):
         proposal = self._pending_proposals.pop(0)
         self._current_proposal = proposal
 
-        title = str(proposal.get("title") or "(untitled)")
-        category = str(proposal.get("category") or "none")
         queued = len(self._pending_proposals)
         suffix = f"   (+{queued} more queued)" if queued else ""
+        if proposal.get("type") == "goal":
+            self.confirm_label.setText(self._goal_proposal_label(proposal) + suffix)
+            self.confirm_yes.setEnabled(True)
+            self.confirm_no.setEnabled(True)
+            self.confirm_bar.setVisible(True)
+            return
+
+        title = str(proposal.get("title") or "(untitled)")
+        category = str(proposal.get("category") or "none")
         self.confirm_label.setText(f'Add "{title}" to {category}?{suffix}')
         self.confirm_bar.setVisible(True)
 
+    @staticmethod
+    def _goal_proposal_label(proposal: dict) -> str:
+        """One-line description of a proposed goal change."""
+        action = proposal.get("action")
+        if action == "add":
+            text = str(proposal.get("text") or "(untitled)")
+            impact = proposal.get("impact", 3)
+            return f'Create goal "{text}" (impact {impact}/5)?'
+        if action == "update":
+            old = str(proposal.get("old_text") or proposal.get("text") or "")
+            new = str(proposal.get("new_text") or "")
+            old_impact = proposal.get("old_impact")
+            new_impact = proposal.get("new_impact")
+            if old == new:
+                return f'Change impact of "{old}" from {old_impact} to {new_impact}?'
+            return (
+                f'Change goal "{old}" to "{new}" '
+                f'(impact {old_impact} -> {new_impact})?'
+            )
+        if action == "delete":
+            text = str(proposal.get("text") or "(untitled)")
+            linked = int(proposal.get("linked_task_count") or 0)
+            if linked:
+                return (
+                    f'Delete goal "{text}"? This unlinks {linked} active '
+                    f'task{"s" if linked != 1 else ""}.'
+                )
+            return f'Delete goal "{text}"?'
+        return "Apply this goal change?"
+
     def _on_confirm_yes(self) -> None:
         proposal = self._current_proposal
+        if proposal is not None and proposal.get("type") == "goal":
+            self._confirm_goal_proposal(proposal)
+            return
+
         self._current_proposal = None
 
         if proposal is not None:
@@ -3270,8 +3430,117 @@ class ChatPanel(QWidget):
 
         self._show_next_proposal()
 
+    def _confirm_goal_proposal(self, proposal: dict) -> None:
+        """Run an approved goal change on a worker thread."""
+        action = proposal.get("action")
+        if action == "add":
+            operation = {
+                "action": "add",
+                "text": proposal.get("text", ""),
+                "impact": proposal.get("impact", 3),
+            }
+        elif action == "update":
+            operation = {
+                "action": "update",
+                "goal_id": proposal.get("goal_id"),
+                "old_text": proposal.get("old_text", ""),
+                "new_text": proposal.get("new_text"),
+                "new_impact": proposal.get("new_impact"),
+            }
+        elif action == "delete":
+            operation = {
+                "action": "remove",
+                "goal_id": proposal.get("goal_id"),
+                "text": proposal.get("text", ""),
+            }
+        else:
+            self._current_proposal = None
+            self._show_after_turn(
+                self._append_alert, "this goal proposal is no longer valid"
+            )
+            self._show_next_proposal()
+            return
+
+        session = proposal.get("_session")
+        self.confirm_label.setText("Saving goal change…")
+        self.confirm_yes.setEnabled(False)
+        self.confirm_no.setEnabled(False)
+        self._start_goal_writes(
+            [operation],
+            lambda results: self._finish_goal_confirmation(proposal, results, session),
+        )
+
+    def _finish_goal_confirmation(self, proposal, results, session) -> None:
+        """Report an approved goal change and move to the next proposal."""
+        self.confirm_yes.setEnabled(True)
+        self.confirm_no.setEnabled(True)
+        self._current_proposal = None
+
+        action = proposal.get("action")
+        result = results[0] if results else {
+            "ok": False,
+            "error": "the goal write returned no result",
+        }
+        text = str(proposal.get("text") or "")
+
+        if result.get("ok"):
+            goal = result.get("goal") or {}
+            if action == "add":
+                new_text = str(goal.get("text") or text)
+                impact = goal.get("impact", proposal.get("impact", 3))
+                self._show_after_turn(
+                    self._append_confirmation,
+                    f'Added goal "{new_text}" (impact {impact}/5).',
+                )
+                self._record_goal_confirmation(
+                    added=[(new_text, int(impact))], session=session
+                )
+            elif action == "update":
+                old = str(result.get("old_text") or proposal.get("old_text") or text)
+                new = str(goal.get("text") or proposal.get("new_text") or "")
+                self._show_after_turn(
+                    self._append_confirmation, f'Updated goal "{old}" -> "{new}".'
+                )
+                self._record_goal_confirmation(
+                    updated=[(old, new)], session=session
+                )
+            else:
+                removed = str(goal.get("text") or text)
+                linked = int(proposal.get("linked_task_count") or 0)
+                extra = (
+                    f" Unlinked {linked} active task"
+                    f'{"s" if linked != 1 else ""}.'
+                    if linked
+                    else ""
+                )
+                self._show_after_turn(
+                    self._append_confirmation, f'Deleted goal "{removed}".{extra}'
+                )
+                self._record_goal_confirmation(
+                    removed=[removed], session=session
+                )
+            self.goals_changed.emit()
+        else:
+            error = result.get("error") or "unknown error"
+            self._show_after_turn(
+                self._append_alert, f"Could not save the goal: {error}"
+            )
+            self._record_goal_confirmation(failed=[text], session=session)
+
+        self._show_next_proposal()
+
     def _on_confirm_no(self) -> None:
         proposal = self._current_proposal
+        if proposal is not None and proposal.get("type") == "goal":
+            text = str(proposal.get("text") or "").strip()
+            self._record_goal_confirmation(
+                declined=[text] if text else [],
+                session=proposal.get("_session"),
+            )
+            self._current_proposal = None
+            self._show_next_proposal()
+            return
+
         if proposal is not None:
             title = str(proposal.get("title") or "").strip()
             category = str(proposal.get("category") or "none")
@@ -3324,6 +3593,58 @@ class ChatPanel(QWidget):
                 added=added, declined=declined, failed=failed
             )
 
+    def _record_goal_confirmation(
+        self,
+        *,
+        added=(),
+        updated=(),
+        removed=(),
+        declined=(),
+        failed=(),
+        session=None,
+    ) -> None:
+        """Tell the conversation what happened to a proposed goal change.
+
+        Like task outcomes, the write waits while a reply is streaming so it
+        cannot race the agent in the shared checkpoint.
+        """
+        added = list(added or [])
+        updated = list(updated or [])
+        removed = list(removed or [])
+        declined = list(declined or [])
+        failed = list(failed or [])
+        if not (added or updated or removed or declined or failed):
+            return
+
+        session = session if session is not None else self._session
+        if session is None:
+            logger.warning("goal outcome dropped: no conversation to record it in")
+            return
+
+        payload = (session, added, updated, removed, declined, failed)
+        if self.is_busy():
+            self._pending_goal_confirmations.append(payload)
+            return
+        session.record_goal_confirmation(
+            added=added,
+            updated=updated,
+            removed=removed,
+            declined=declined,
+            failed=failed,
+        )
+
+    def _flush_pending_goal_confirmations(self) -> None:
+        """Write the goal outcomes queued while the reply was streaming."""
+        pending, self._pending_goal_confirmations = self._pending_goal_confirmations, []
+        for session, added, updated, removed, declined, failed in pending:
+            session.record_goal_confirmation(
+                added=added,
+                updated=updated,
+                removed=removed,
+                declined=declined,
+                failed=failed,
+            )
+
     def _repair_session_after_turn(self, session) -> None:
         """Close a graph step the finished worker left pending (Stop, crash).
 
@@ -3348,16 +3669,24 @@ class ChatPanel(QWidget):
         if self._current_proposal is not None:
             queue.append(self._current_proposal)
 
-        # One note per conversation that proposed something.
+        # One note per conversation that proposed something, split by kind.
         by_session: dict[int, tuple[object, list[tuple[str, str]]]] = {}
+        goals_by_session: dict[int, tuple[object, list[str]]] = {}
         for proposal in queue:
+            session = proposal.get("_session") or self._session
+            if proposal.get("type") == "goal":
+                text = str(proposal.get("text") or "").strip()
+                if text:
+                    goals_by_session.setdefault(id(session), (session, []))[1].append(text)
+                continue
             title = str(proposal.get("title") or "").strip()
             category = str(proposal.get("category") or "none")
             if title:
-                session = proposal.get("_session") or self._session
                 by_session.setdefault(id(session), (session, []))[1].append((title, category))
         for session, declined in by_session.values():
             self._record_task_confirmation(declined=declined, session=session)
+        for session, declined in goals_by_session.values():
+            self._record_goal_confirmation(declined=declined, session=session)
 
         self._pending_proposals.clear()
         self._current_proposal = None
@@ -3409,6 +3738,152 @@ class ChatPanel(QWidget):
         )
         for err in errors:
             self._show_after_turn(self._append_alert, err)
+
+    def _show_goal_batch_dialog(self, proposal: dict, session=None) -> None:
+        """Show the batch goal proposal dialog (non-modal)."""
+        from system_sl.frontend.gui.popup_windows import GoalBatchProposalDialog
+
+        goals = proposal.get("goals", [])
+        if not goals:
+            return
+
+        existing = {g.text.casefold() for g in load_goals()}
+        dialog = GoalBatchProposalDialog(goals, self, existing_texts=existing)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.confirmed.connect(
+            lambda selected: self._on_goal_batch_confirmed(selected, goals, session)
+        )
+        dialog.cancelled.connect(
+            lambda: self._on_goal_batch_cancelled(goals, session)
+        )
+        dialog.show()
+
+    def _on_goal_batch_confirmed(
+        self, selected: list[dict], all_goals: list[dict], session=None
+    ) -> None:
+        chosen = {goal.get("source_index") for goal in selected}
+        skipped = [
+            str(goal.get("text") or "")
+            for index, goal in enumerate(all_goals)
+            if index not in chosen
+        ]
+        operations = [
+            {
+                "action": "add",
+                "text": goal.get("text", ""),
+                "impact": goal.get("impact", 3),
+            }
+            for goal in selected
+            if str(goal.get("text") or "").strip()
+        ]
+        if not operations:
+            self._record_goal_confirmation(declined=skipped, session=session)
+            return
+        self._start_goal_writes(
+            operations,
+            lambda results: self._finish_goal_batch(results, skipped, session),
+        )
+
+    def _on_goal_batch_cancelled(self, all_goals: list[dict], session=None) -> None:
+        declined = [str(goal.get("text") or "") for goal in all_goals]
+        self._record_goal_confirmation(declined=declined, session=session)
+
+    def _finish_goal_batch(self, results, skipped, session) -> None:
+        added: list[tuple[str, int]] = []
+        failed: list[str] = []
+        for result in results:
+            if result.get("ok"):
+                goal = result.get("goal") or {}
+                text = str(goal.get("text") or "")
+                if text:
+                    added.append((text, int(goal.get("impact", 3))))
+            else:
+                text = str(result.get("text") or "")
+                if text:
+                    failed.append(text)
+                self._show_after_turn(
+                    self._append_alert,
+                    f"Could not add goal '{text or '(untitled)'}': "
+                    f"{result.get('error') or 'unknown error'}",
+                )
+
+        if added:
+            names = ", ".join(f'"{text}"' for text, _impact in added)
+            self._show_after_turn(
+                self._append_confirmation,
+                f"Added {len(added)} goal(s) from document: {names}.",
+            )
+            self.goals_changed.emit()
+
+        self._record_goal_confirmation(
+            added=added,
+            declined=list(skipped or []),
+            failed=failed,
+            session=session,
+        )
+
+    def _start_goal_writes(
+        self,
+        operations: list[dict],
+        callback: Callable[[list[dict]], None],
+    ) -> None:
+        """Run goal writes on a worker thread and call ``callback`` when done."""
+        if self._goal_write_thread is not None:
+            callback(
+                [
+                    {
+                        "action": "unknown",
+                        "ok": False,
+                        "text": "",
+                        "error": "another goal change is still saving",
+                    }
+                ]
+            )
+            return
+
+        self._goal_write_callback = callback
+        self._goal_write_results = None
+        thread = QThread(self)
+        worker = _GoalWriteWorker(operations)
+        self._goal_write_thread = thread
+        self._goal_write_worker = worker
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_goal_writes_finished)
+        worker.failed.connect(self._on_goal_writes_failed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(self._cleanup_goal_write_thread)
+        thread.start()
+
+    def _on_goal_writes_finished(self, results: list) -> None:
+        self._goal_write_results = list(results or [])
+
+    def _on_goal_writes_failed(self, message: str) -> None:
+        self._goal_write_results = [
+            {
+                "action": "unknown",
+                "ok": False,
+                "text": "",
+                "error": message,
+            }
+        ]
+
+    def _cleanup_goal_write_thread(self) -> None:
+        worker = self._goal_write_worker
+        thread = self._goal_write_thread
+        results = self._goal_write_results or []
+        callback = self._goal_write_callback
+        self._goal_write_worker = None
+        self._goal_write_thread = None
+        self._goal_write_callback = None
+        self._goal_write_results = None
+        if worker is not None:
+            worker.deleteLater()
+        if thread is not None:
+            thread.deleteLater()
+        if callback is not None:
+            callback(results)
 
     def _append_confirmation(self, text: str) -> None:
         from system_sl.chatbot.transcript import CONFIRMATION
@@ -4055,6 +4530,7 @@ class ChatPanel(QWidget):
         for append, text in notes:
             append(text)
         self._flush_pending_confirmations()
+        self._flush_pending_goal_confirmations()
         if self._theme_redraw_pending:
             self._redraw_for_theme()
         self.stop_button.setToolTip("Interrupt the reply")
@@ -4086,6 +4562,19 @@ class ChatPanel(QWidget):
         self._message_queue.clear()
         self._cancel_edit(clear_input=False)
 
+        goal_thread = self._goal_write_thread
+        if goal_thread is not None:
+            goal_thread.quit()
+            if goal_thread.wait(wait_ms):
+                # No callback: the app is quitting and the goal file is already
+                # written atomically, so there is no UI left to report into.
+                self._goal_write_callback = None
+                self._cleanup_goal_write_thread()
+            else:
+                logger.warning(
+                    "a goal write did not finish within %d ms", wait_ms
+                )
+
         thread = self._thread
         if thread is not None:
             self._on_stop()
@@ -4106,6 +4595,7 @@ class ChatPanel(QWidget):
             self._cleanup_thread()
         else:
             self._flush_pending_confirmations()
+            self._flush_pending_goal_confirmations()
 
     def worker_stopped(self) -> bool:
         """False when a reply worker is still running after ``shutdown``.

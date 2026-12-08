@@ -255,6 +255,7 @@ class MainWindow(QMainWindow):
         self.chat_panel.settings_requested.connect(
             lambda: self.open_settings(AppSettingsDialog.LLM_TAB)
         )
+        self.chat_panel.goals_changed.connect(self._on_goals_changed)
 
         layout.addWidget(self._sidebar, stretch=1)
         layout.addWidget(self.chat_panel, stretch=3)
@@ -761,6 +762,8 @@ class MainWindow(QMainWindow):
     def _on_goals_changed(self) -> None:
         self._goals_missing = not load_goals()
         self._update_profile_hint()
+        if self.goals_window is not None:
+            self.goals_window.refresh_goals()
         if self.tasks_window is not None:
             self.tasks_window._refresh_list()
 
