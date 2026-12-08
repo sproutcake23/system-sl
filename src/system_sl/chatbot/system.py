@@ -30,7 +30,6 @@ from system_sl.core.goals import (
     add_goal as core_add_goal,
     load_goal_settings,
     load_goals as core_load_goals,
-    remove_goal as core_remove_goal,
     snooze_goal as core_snooze_goal,
     update_goal as core_update_goal,
 )

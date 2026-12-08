@@ -129,10 +129,6 @@ def test_remove_goal_proposes_with_linked_task_count(monkeypatch):
         ],
     )
 
-    def fail(*_args, **_kwargs):
-        raise AssertionError("core_remove_goal must not be called")
-
-    monkeypatch.setattr(system_mod, "core_remove_goal", fail)
     proposals = []
     system_mod.set_turn_context("delete my goal", on_proposal=proposals.append)
 
