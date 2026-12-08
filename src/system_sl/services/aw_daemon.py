@@ -447,27 +447,46 @@ def enable_activitywatch() -> str:
     return ext_status
 
 
+def stop_background_process(timeout: float = 5.0) -> bool:
+    """Terminate the supervisor via its pid file, if it is one of ours.
+
+    Used by the update path to replace a supervisor that is already running
+    with a freshly installed binary, and by :func:`disable_activitywatch`.
+    Only a process whose ``/proc`` cmdline still matches ours is signalled, so
+    a recycled pid is never killed. Returns True when a live daemon was
+    signalled.
+    """
+    if not PID_FILE.exists():
+        return False
+    try:
+        pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        PID_FILE.unlink(missing_ok=True)
+        return False
+    if not _pid_is_our_daemon(pid):
+        PID_FILE.unlink(missing_ok=True)
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+    except (OSError, ProcessLookupError):
+        pass
+    finally:
+        PID_FILE.unlink(missing_ok=True)
+    return True
+
+
 def disable_activitywatch() -> None:
     """Turn ActivityWatch OFF and stop every process we started."""
     set_aw_user_enabled(False)
     aw_autostart.disable()
-
-    if PID_FILE.exists():
-        try:
-            pid = int(PID_FILE.read_text(encoding="utf-8").strip())
-            if _pid_is_our_daemon(pid):
-                os.kill(pid, signal.SIGTERM)
-                deadline = time.monotonic() + 5
-                while time.monotonic() < deadline:
-                    try:
-                        os.kill(pid, 0)
-                    except ProcessLookupError:
-                        break
-                    time.sleep(0.1)
-        except (OSError, ValueError, ProcessLookupError):
-            pass
-        finally:
-            PID_FILE.unlink(missing_ok=True)
+    stop_background_process()
 
 
 # ---------------------------------------------------------------------------

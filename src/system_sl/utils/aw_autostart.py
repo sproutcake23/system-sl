@@ -278,16 +278,43 @@ def sync(enabled: bool) -> str:
     return "manual"
 
 
-def repair_paths() -> None:
-    """Rewrite paths after an AppImage rename, update or install move."""
+def repair_paths() -> bool:
+    """Rewrite paths after an AppImage rename, update or install move.
+
+    Returns True when a unit or desktop entry actually changed, so the caller
+    can restart a running supervisor that still points at the old executable.
+    """
+    changed = False
     if not sys.platform.startswith("linux"):
-        return
+        return False
     if unit_path().is_file():
-        changed = write_unit()
-        if changed:
+        if write_unit():
+            changed = True
             daemon_reload()
     if xdg_entry_path().is_file():
-        CrossPlatformAutostart(XDG_APP_NAME, ["--aw-bg"]).ensure_synced()
+        autostart = CrossPlatformAutostart(XDG_APP_NAME, ["--aw-bg"])
+        before = autostart.recorded_args()
+        autostart.ensure_synced()
+        if autostart.recorded_args() != before:
+            changed = True
+    return changed
+
+
+def restart_now() -> bool:
+    """Restart the tracker so a freshly installed binary is used.
+
+    The systemd unit, when enabled, is restarted so systemd launches the new
+    executable. Desktops without systemd stop the pid-tracked daemon and spawn
+    a new one.
+    """
+    if unit_path().is_file() and wants_link().is_symlink():
+        result = _systemctl("restart", "--no-block", UNIT_NAME)
+        if result is not None and result.returncode == 0:
+            return True
+    from system_sl.services.aw_daemon import stop_background_process
+
+    stop_background_process()
+    return _spawn_daemon()
 
 
 def mechanism(session=None) -> str:

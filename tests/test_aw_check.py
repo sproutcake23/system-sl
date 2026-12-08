@@ -2,7 +2,7 @@
 
 import json
 
-from system_sl.services import aw_check
+from system_sl.services import aw_check, aw_env
 
 
 def test_latest_picks_the_newest_event():
@@ -115,3 +115,29 @@ def test_main_json_returns_nonzero_on_failure(monkeypatch, capsys):
     assert aw_check.main(["--check-activitywatch", "--json"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
+
+
+def test_run_probe_reuses_a_running_tracker(monkeypatch):
+    """A live tracker must be read, not raced with a second watcher."""
+    monkeypatch.setattr(aw_check.aw_binaries, "ensure_binaries", lambda **kwargs: {})
+    monkeypatch.setattr(aw_check, "_live_daemon_port", lambda: 5678)
+    monkeypatch.setattr(
+        aw_check,
+        "_collect_events",
+        lambda port: {
+            "window": [{"timestamp": "t1", "data": {"app": "kitty"}}],
+            "afk": [{"timestamp": "t0", "data": {"status": "not-afk"}}],
+            "buckets": ["aw-watcher-window_host", "aw-watcher-afk_host"],
+        },
+    )
+
+    def explode(*args, **kwargs):
+        raise AssertionError("a second tracker must not be started")
+
+    monkeypatch.setattr(aw_check.subprocess, "Popen", explode)
+
+    report = aw_check._run_probe(aw_env.SessionInfo(), 0.5)
+    assert report["reused_live_tracker"] == 5678
+    assert report["server_started"] and report["watcher_started"]
+    assert report["window_event"] == {"app": "kitty"}
+    assert report["afk_event"] == {"status": "not-afk"}

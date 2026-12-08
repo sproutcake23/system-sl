@@ -112,3 +112,31 @@ def test_binary_report_marks_missing_binaries(tmp_path, monkeypatch):
     monkeypatch.setattr(aw_binaries, "_bundle_roots", lambda: [])
     report = aw_binaries.binary_report()
     assert report["aw-server-rust"]["version"] == "missing"
+
+
+def test_stale_binaries_is_empty_after_install(bundle):
+    aw_binaries.ensure_binaries()
+    assert aw_binaries.stale_binaries() == []
+
+
+def test_stale_binaries_detects_a_rebuilt_bundle(bundle):
+    """A newer release (e.g. one that embeds the web UI) must read as stale."""
+    aw_binaries.ensure_binaries()
+
+    rebuilt = bundle / "x86_64" / "aw-server-rust"
+    _write_binary(rebuilt, "#!/bin/sh\necho aw-server-rust 10.0\n")
+
+    manifest_path = bundle / aw_binaries.MANIFEST_NAME
+    manifest = json.loads(manifest_path.read_text())
+    manifest["binaries"]["x86_64"]["aw-server-rust"]["sha256"] = hashlib.sha256(
+        rebuilt.read_bytes()
+    ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+
+    assert aw_binaries.stale_binaries() == ["aw-server-rust"]
+
+
+def test_stale_binaries_without_a_manifest_is_empty(bundle):
+    """With no manifest there is nothing to compare, so never claim stale."""
+    (bundle / aw_binaries.MANIFEST_NAME).unlink()
+    assert aw_binaries.stale_binaries() == []

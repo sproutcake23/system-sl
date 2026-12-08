@@ -3,6 +3,7 @@ import os
 import platform
 import plistlib
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -35,10 +36,27 @@ class CrossPlatformAutostart:
                 return [os.path.abspath(appimage), *self.exec_args]
             return [os.path.abspath(sys.executable), *self.exec_args]
 
-        script_path = os.path.abspath(sys.argv[0])
-        if not script_path.endswith(".py"):
-            return [script_path, *self.exec_args]
-        return [os.path.abspath(sys.executable), script_path, *self.exec_args]
+        # A source checkout runs through the console script or ``entry.py``.
+        # ``sys.argv[0]`` is not always the program to launch: ``python -c``
+        # sets it to "-c", a launcher may pass a bare name, and an empty value
+        # turns into a directory. A unit built from that never starts, so only
+        # accept a path that is an executable file, then fall back to the
+        # installed console script and finally to ``python -m entry``.
+        argv0 = sys.argv[0] if sys.argv else ""
+        script_path = os.path.abspath(argv0) if argv0 else ""
+        if script_path.endswith(".py") and os.path.isfile(script_path):
+            return [os.path.abspath(sys.executable), script_path, *self.exec_args]
+
+        for candidate in (script_path, shutil.which("system-sl")):
+            if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return [candidate, *self.exec_args]
+
+        return [
+            os.path.abspath(sys.executable),
+            "-m",
+            "system_sl.frontend.gui.entry",
+            *self.exec_args,
+        ]
 
     def command_args(self) -> list[str]:
         """The public argument vector this entry should launch."""

@@ -104,16 +104,23 @@ few seconds, and reports:
   ActivityWatch also running, manual autostart line required);
 - failures for anything that means tracking does not work.
 
+If a tracker is already running, the check reads that one instead of starting a
+second watcher: two watchers cannot share KWin's scripting interface, and the
+second would abort and report a failure the machine does not have. In that case
+the report marks the reused tracker and the backends are not re-detected.
+
 It exits with `0` on success and `1` on failure. `--json` prints the same
 report as machine-readable data, suitable for a bug report. The check never
 touches your real database.
 
-On wlroots compositors, the focused window is announced only when focus
-changes. The supervisor focuses the current window (or the first visible
-window when the workspace itself has focus), which is normally invisible. If
-the compositor does not announce the initial window at all, the check briefly
-cycles focus through another window and back so a real event is recorded. The
-long-running supervisor never does that cycle; it only needs one window.
+On wlroots compositors and KWin, the focused window is announced only when
+focus changes. The supervisor focuses the current window (or the first visible
+window when the workspace itself has focus), which is normally invisible. On
+wlroots it uses `swaymsg`/`hyprctl`; on KDE it loads a one-shot KWin script that
+re-activates the current window. If the compositor does not announce the
+initial window at all, the check briefly cycles focus through another window and
+back so a real event is recorded. The long-running supervisor never does that
+cycle; it only needs one window.
 
 ### GNOME Wayland
 
@@ -136,13 +143,15 @@ Result: PASS
 
 ## Bundled binaries
 
-Two static musl builds are shipped for `x86_64` and `aarch64`, pinned by
-SHA-256 in `packaging/activitywatch/bin/manifest.json`:
+Two static musl binaries are shipped for `x86_64` and `aarch64`, pinned by
+SHA-256 in `packaging/activitywatch/bin/manifest.json`, alongside one vendored
+component and the web UI that is embedded at build time:
 
 | Component | Upstream | Version | License |
 |---|---|---|---|
 | `aw-server-rust` | ActivityWatch/aw-server-rust | 0.14.0 | MPL-2.0 |
 | `aw-awatcher` | 2e3s/awatcher | 0.4.0 | MPL-2.0 |
+| `aw-webui` | ActivityWatch/aw-webui | pinned submodule | MPL-2.0 |
 | Focused Window D-Bus | flexagoon/focused-window-dbus | vendored | MIT |
 
 Static linking means no glibc version gate: the same binaries run on Arch,
@@ -151,7 +160,11 @@ verifies the checksum before running a copy, so a corrupted download is refused
 instead of started. License texts and provenance are in
 `packaging/activitywatch/licenses/`.
 
-To rebuild them (Rust musl targets plus Zig 0.17 or newer):
+`aw-server-rust` embeds the compiled `aw-webui` (Vue) assets into the binary,
+so browsing to `http://127.0.0.1:<port>/` serves the full ActivityWatch UI,
+not just the API.
+
+To rebuild them (Rust musl targets, Zig 0.17 or newer, and Node.js/npm):
 
 ```bash
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
@@ -160,11 +173,11 @@ python packaging/activitywatch/verify-binaries.py
 ```
 
 The script clones the pinned upstream commits into `build/activitywatch-src`,
-builds with `zig cc` and Rust's `rust-lld`, writes
-`packaging/activitywatch/bin/<arch>/`, and regenerates the manifest. CI runs
-`verify-binaries.py` in a two-architecture matrix, checking the manifest,
-hashes, ELF architecture and static linkage on every change; see
-`.github/workflows/ci.yml`.
+builds the pinned `aw-webui` submodule, builds with `zig cc` and Rust's
+`rust-lld`, writes `packaging/activitywatch/bin/<arch>/`, and regenerates the
+manifest. CI runs `verify-binaries.py` in a two-architecture matrix, checking
+the manifest, hashes, ELF architecture, static linkage and that the web UI is
+embedded, on every change; see `.github/workflows/ci.yml`.
 
 ## Troubleshooting
 
@@ -181,6 +194,12 @@ hashes, ELF architecture and static linkage on every change; see
 - **The unit points at an old AppImage.** Installing, updating or moving the
   AppImage repairs the unit automatically. To repair it by hand, toggle
   ActivityWatch off and on, or run the check.
+- **Opening the port shows "ActivityWatch: web UI missing" but the API works.**
+  That server binary was built without the bundled `aw-webui`. Update THE
+  SYSTEM; the shipped `aw-server-rust` embeds the UI. The runtime copies the
+  new binary on the next launch and restarts the tracker, so no reinstall or
+  re-login is needed. If it persists, the build is missing Node.js and must be
+  rebuilt (see Bundled binaries above).
 - **Logs.** `~/.config/system-sl/system-sl-aw.log` contains the supervisor and
   child startup failures. `journalctl --user -u sl-activitywatch.service`
   shows the unit's own output.

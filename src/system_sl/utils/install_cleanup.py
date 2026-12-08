@@ -124,23 +124,41 @@ def _repair_autostart() -> None:
 
 
 def _repair_activitywatch_autostart() -> None:
-    """Keep the ActivityWatch systemd unit/XDG entry pointing at this copy.
+    """Keep ActivityWatch on this copy *and* running the current tracker binary.
 
     The update and install paths rename or delete AppImages, which leaves a
     unit whose ExecStart points at a file that no longer exists. It used to be
     repaired only for the notifier, so a renamed AppImage silently stopped
-    tracking at the next login.
+    tracking at the next login. A supervisor that is already running also
+    keeps the old process image, so an updated ``aw-server-rust`` (now carrying
+    the web UI) would not take effect until the next login; restart it here.
     """
     import sys
 
     if not sys.platform.startswith("linux"):
         return
-    from system_sl.utils.aw_autostart import repair_paths, unit_path, xdg_entry_path
+    from system_sl.services.aw_binaries import stale_binaries
+    from system_sl.services.aw_daemon import is_aw_user_enabled, is_daemon_running
+    from system_sl.utils.aw_autostart import (
+        is_active,
+        repair_paths,
+        restart_now,
+        unit_path,
+        xdg_entry_path,
+    )
 
+    if not is_aw_user_enabled():
+        return
     if not unit_path().is_file() and not xdg_entry_path().is_file():
         return
-    repair_paths()
-    print("[cleanup] Repaired ActivityWatch autostart paths")
+
+    paths_changed = repair_paths()
+    running = is_daemon_running() or is_active()
+    # stale_binaries() is what catches a source/git update, where the autostart
+    # path is unchanged but the bundled server binary was rebuilt.
+    if running and (paths_changed or stale_binaries()):
+        if restart_now():
+            print("[cleanup] Restarted ActivityWatch to use the updated tracker")
 
 
 def _desktop_entry_executable(desktop_file: Path) -> Path | None:

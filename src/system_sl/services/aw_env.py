@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -591,6 +592,121 @@ def _hyprland_clients(hyprctl: str, env: dict[str, str]) -> list[str]:
     return addresses
 
 
+# KWin exposes no toplevel protocol, so aw-awatcher drives it through a KWin
+# script that reports on ``workspace.windowActivated``. That signal fires only
+# on a *change* of focus, so a watcher started while a window is already focused
+# records nothing until the user switches windows. Re-assigning
+# ``workspace.activeWindow`` (a read-write property that calls
+# Workspace::activateWindow) makes KWin emit it; ``force`` first activates
+# another window and then the original, guaranteeing a transition.
+_KWIN_NUDGE_SCRIPT = """\
+(function () {
+    var w = workspace.activeWindow;
+    var list = workspace.stackingOrder || (workspace.clientList ? workspace.clientList() : []);
+    var others = list.filter(function (c) { return c !== w; });
+    if (FORCE && others.length) {
+        workspace.activeWindow = others[0];
+    }
+    if (w) {
+        workspace.activeWindow = w;
+    }
+})();
+"""
+
+
+def _kwin_dbus_tool() -> tuple[str, str] | None:
+    """Return ``(binary, style)`` for a KWin scripting call, or None."""
+    for name in ("qdbus6", "qdbus"):
+        binary = shutil.which(name)
+        if binary:
+            return binary, "qdbus"
+    binary = shutil.which("dbus-send")
+    if binary:
+        return binary, "dbus-send"
+    return None
+
+
+def _kwin_method(
+    tool_style: tuple[str, str],
+    object_path: str,
+    interface: str,
+    method: str,
+    args: tuple[str, ...] = (),
+) -> str | None:
+    """Call one method on KWin's session bus; return stdout, or None on failure."""
+    tool, style = tool_style
+    if style == "qdbus":
+        command = [tool, "org.kde.KWin", object_path, f"{interface}.{method}", *args]
+    else:
+        command = [
+            tool,
+            "--session",
+            "--dest=org.kde.KWin",
+            "--type=method_call",
+            "--print-reply",
+            object_path,
+            f"{interface}.{method}",
+            *[f"string:{arg}" for arg in args],
+        ]
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=3, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout
+
+
+def _first_int(text: str) -> int | None:
+    match = re.search(r"-?\d+", text or "")
+    return int(match.group(0)) if match else None
+
+
+def _kwin_nudge(force: bool) -> bool:
+    """Load a one-shot KWin script that re-activates the active window."""
+    tool_style = _kwin_dbus_tool()
+    if tool_style is None:
+        return False
+    script = _KWIN_NUDGE_SCRIPT.replace("FORCE", "true" if force else "false")
+    name = "sl_aw_nudge"
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", prefix="sl-nudge-", suffix=".js", delete=False
+        ) as handle:
+            handle.write(script)
+            path = handle.name
+    except OSError:
+        return False
+
+    try:
+        loaded = _kwin_method(
+            tool_style, "/Scripting", "org.kde.kwin.Scripting", "loadScript", (path, name)
+        )
+        number = _first_int(loaded or "")
+        if number is None:
+            return False
+        try:
+            session_version = int(os.environ.get("KDE_SESSION_VERSION", "6") or "6")
+        except ValueError:
+            session_version = 6
+        run_path = (
+            f"/Scripting/Script{number}" if session_version >= 6 else f"/{number}"
+        )
+        return (
+            _kwin_method(tool_style, run_path, "org.kde.kwin.Script", "run") is not None
+        )
+    finally:
+        _kwin_method(
+            tool_style, "/Scripting", "org.kde.kwin.Scripting", "unloadScript", (name,)
+        )
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def nudge_focused_window(
     session: SessionInfo | None = None, *, force: bool = False
 ) -> bool:
@@ -694,5 +810,8 @@ def nudge_focused_window(
             return result.returncode == 0
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
+
+    if compositor == "kde":
+        return _kwin_nudge(force)
 
     return False

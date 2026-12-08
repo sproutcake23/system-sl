@@ -34,6 +34,14 @@ if [ -z "$ZIG" ] || [ ! -x "$ZIG" ]; then
     exit 1
 fi
 
+# aw-server-rust embeds the compiled aw-webui into the binary at build time, so
+# Node is needed to build the web assets (the same toolchain upstream's own
+# Docker build uses). Without it the server would only serve the API.
+if ! command -v npm >/dev/null 2>&1; then
+    echo "error: npm not found. Node.js is required to build the aw-webui assets." >&2
+    exit 1
+fi
+
 for arch in "${ARCHES[@]}"; do
     case "$arch" in
         x86_64|aarch64) ;;
@@ -58,6 +66,20 @@ clone_rev() {
 
 clone_rev "$AW_SERVER_REPO" "$AW_SERVER_REV" "$WORK/aw-server-rust"
 clone_rev "$AWATCHER_REPO" "$AWATCHER_REV" "$WORK/awatcher"
+
+# aw-server-rust embeds the compiled web UI with rust-embed, reading the assets
+# from $AW_WEBUI_DIR (aw-server/build.rs). The submodule is pinned by the
+# aw-server-rust revision above, and its lockfile makes the build reproducible.
+# If aw-webui is not built, build.rs merely warns and the shipped binary serves
+# the API but a "web UI missing" placeholder at "/".
+git -C "$WORK/aw-server-rust" submodule update --init --recursive
+make -C "$WORK/aw-server-rust/aw-webui" build
+WEBUI_DIR="$WORK/aw-server-rust/aw-webui/dist"
+if [ ! -f "$WEBUI_DIR/index.html" ]; then
+    echo "error: aw-webui did not build ($WEBUI_DIR/index.html missing);" >&2
+    echo "       refusing to produce an aw-server-rust without the web UI." >&2
+    exit 1
+fi
 
 # cc-rs adds the Rust triple to a clang-compatible compiler. Zig wants
 # "<arch>-linux-musl", so drop the injected --target and add our own.
@@ -111,6 +133,7 @@ EOF
         "RUSTFLAGS=-C linker=rust-lld"
         "PKG_CONFIG_ALLOW_CROSS=1"
         "PKG_CONFIG_PATH=$WORK/fakepc"
+        "AW_WEBUI_DIR=$WEBUI_DIR"
     )
 
     ( cd "$WORK/aw-server-rust" && env "${common_env[@]}" \

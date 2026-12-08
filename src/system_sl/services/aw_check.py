@@ -150,7 +150,30 @@ def _run_probe(session: aw_env.SessionInfo, duration: float) -> dict:
         "buckets": [],
         "log": "",
         "errors": [],
+        "reused_live_tracker": None,
     }
+
+    # Never start a second aw-awatcher next to a live one. On KDE the watcher
+    # registers a fixed KWin scripting name; a second instance cannot take it
+    # and aborts, which would report a failure the machine does not have.
+    live_port = _live_daemon_port()
+    if live_port is not None:
+        time.sleep(min(2.0, max(0.5, duration)))
+        events = _collect_events(live_port)
+        window = _latest(events["window"])
+        afk = _latest(events["afk"])
+        report["reused_live_tracker"] = live_port
+        report["server_started"] = True
+        report["watcher_started"] = True
+        report["window_event"] = window.get("data") if window else None
+        report["afk_event"] = afk.get("data") if afk else None
+        report["buckets"] = events["buckets"]
+        report["log"] = (
+            f"Reused the already-running tracker on port {live_port}; "
+            "no second server or watcher was started."
+        )
+        return report
+
     server_bin = binaries.get("aw-server-rust")
     watcher_bin = binaries.get("aw-awatcher")
     if server_bin is None or watcher_bin is None:
@@ -316,6 +339,22 @@ def _upstream_running() -> bool:
         return False
 
 
+def _live_daemon_port() -> int | None:
+    """Port of THE SYSTEM's tracker when it is already running, else None."""
+    from system_sl.services.aw_daemon import activitywatch_status, is_aw_server_alive
+
+    try:
+        status = activitywatch_status()
+    except Exception:
+        return None
+    if not status.get("daemon_running"):
+        return None
+    port = status.get("port")
+    if isinstance(port, int) and is_aw_server_alive(port):
+        return port
+    return None
+
+
 def _gnome_extension_status() -> str:
     from system_sl.services.aw_daemon import ensure_gnome_wayland_extension
 
@@ -341,19 +380,38 @@ def run_check(duration: float = 10.0) -> dict:
     warnings: list[str] = []
     if not environment["supported"]:
         problems.append(environment["support_reason"] or "Unsupported configuration.")
+    reused = probe.get("reused_live_tracker")
     if not probe.get("server_started"):
         problems.append("The ActivityWatch server did not start.")
     if not probe.get("watcher_started"):
         problems.append("The ActivityWatch watcher did not start.")
     if not probe.get("window_backend"):
-        problems.append("No active-window backend was selected.")
+        if reused:
+            warnings.append(
+                f"Reused the tracker already running on port {reused}; the "
+                "active-window backend was not re-detected."
+            )
+        else:
+            problems.append("No active-window backend was selected.")
     if not probe.get("idle_backend"):
-        problems.append("No idle/AFK backend was selected.")
+        if reused:
+            warnings.append(
+                "Reused the already-running tracker; the idle/AFK backend was "
+                "not re-detected."
+            )
+        else:
+            problems.append("No idle/AFK backend was selected.")
     if probe.get("window_event") is None:
-        problems.append(
-            "The watcher recorded no window event. If a backend was selected, "
-            "its compositor integration may have failed to load."
-        )
+        if reused:
+            warnings.append(
+                "The tracker already running has recorded no window event; "
+                "switch windows and run the check again."
+            )
+        else:
+            problems.append(
+                "The watcher recorded no window event. If a backend was selected, "
+                "its compositor integration may have failed to load."
+            )
     if probe.get("afk_event") is None:
         warnings.append("No AFK event was recorded; idle detection is unconfirmed.")
     if environment.get("gnome_extension") == "missing":

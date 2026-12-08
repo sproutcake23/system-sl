@@ -236,6 +236,37 @@ def test_nudge_is_a_noop_on_other_compositors(session_for):
     assert aw_env.nudge_focused_window(session_for(compositor="gnome")) is False
 
 
+def test_nudge_kde_loads_and_runs_a_kwin_script(monkeypatch, session_for):
+    calls = []
+
+    monkeypatch.setattr(aw_env, "_kwin_dbus_tool", lambda: ("qdbus6", "qdbus"))
+
+    def fake_method(tool_style, object_path, interface, method, args=()):
+        calls.append((object_path, interface, method))
+        return "42" if method == "loadScript" else ""
+
+    monkeypatch.setattr(aw_env, "_kwin_method", fake_method)
+
+    assert aw_env.nudge_focused_window(session_for(compositor="kde")) is True
+    methods = [call[2] for call in calls]
+    assert "loadScript" in methods
+    assert "run" in methods
+    assert "unloadScript" in methods
+    # The script number is needed to run only our script, not the watcher's.
+    assert any(path == "/Scripting/Script42" for path, _, _ in calls)
+
+
+def test_nudge_kde_without_a_dbus_tool_is_a_noop(monkeypatch, session_for):
+    monkeypatch.setattr(aw_env, "_kwin_dbus_tool", lambda: None)
+    assert aw_env.nudge_focused_window(session_for(compositor="kde")) is False
+
+
+def test_nudge_kde_returns_false_when_the_script_cannot_load(monkeypatch, session_for):
+    monkeypatch.setattr(aw_env, "_kwin_dbus_tool", lambda: ("qdbus6", "qdbus"))
+    monkeypatch.setattr(aw_env, "_kwin_method", lambda *a, **k: None)
+    assert aw_env.nudge_focused_window(session_for(compositor="kde")) is False
+
+
 def test_manual_autostart_hint_uses_compositor_syntax(monkeypatch, session_for):
     from system_sl.utils.autostart import CrossPlatformAutostart
 

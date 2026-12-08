@@ -2,6 +2,7 @@
 
 import pytest
 
+from system_sl.utils import autostart as autostart_module
 from system_sl.utils import aw_autostart
 
 
@@ -119,3 +120,97 @@ def test_repair_paths_updates_an_xdg_entry(config, monkeypatch):
     )
     aw_autostart.repair_paths()
     assert "/home/me/Apps/SL.AppImage" in aw_autostart.xdg_entry_path().read_text()
+
+
+def test_repair_paths_reports_whether_it_changed(config, monkeypatch):
+    monkeypatch.setattr(aw_autostart, "systemd_user_available", lambda: True)
+    aw_autostart.sync(True)
+    # Same executable: nothing to repair.
+    assert aw_autostart.repair_paths() is False
+
+    monkeypatch.setattr(
+        aw_autostart, "command_args", lambda: ["/home/me/Apps/SL.AppImage", "--aw-bg"]
+    )
+    assert aw_autostart.repair_paths() is True
+
+
+def test_restart_now_restarts_the_systemd_unit(config, monkeypatch):
+    calls = []
+
+    class _Result:
+        returncode = 0
+
+    def fake_systemctl(*args, **kwargs):
+        calls.append(args)
+        return _Result()
+
+    monkeypatch.setattr(aw_autostart, "systemd_user_available", lambda: True)
+    aw_autostart.sync(True)
+    monkeypatch.setattr(aw_autostart, "_systemctl", fake_systemctl)
+
+    assert aw_autostart.restart_now() is True
+    assert ("restart", "--no-block", aw_autostart.UNIT_NAME) in calls
+
+
+def test_restart_now_respawns_without_systemd(config, monkeypatch):
+    monkeypatch.setattr(aw_autostart, "systemd_user_available", lambda: False)
+    monkeypatch.setattr(aw_autostart, "_xdg_desktop_supported", lambda session=None: True)
+    aw_autostart.sync(True)  # XDG entry only, so no unit to restart
+
+    stopped = []
+    monkeypatch.setattr(
+        "system_sl.services.aw_daemon.stop_background_process",
+        lambda *a, **k: stopped.append(True) or True,
+    )
+    monkeypatch.setattr(aw_autostart, "_spawn_daemon", lambda: True)
+
+    assert aw_autostart.restart_now() is True
+    assert stopped
+
+
+def test_exec_args_prefers_a_real_executable(monkeypatch, tmp_path):
+    exe = tmp_path / "system-sl"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    monkeypatch.setattr(autostart_module.sys, "frozen", False, raising=False)
+    monkeypatch.setattr(autostart_module.sys, "argv", [str(exe), "--aw-bg"])
+
+    args = autostart_module.CrossPlatformAutostart("SL-ActivityWatch", ["--aw-bg"]).command_args()
+    assert args == [str(exe), "--aw-bg"]
+
+
+def test_exec_args_rejects_a_non_executable_argv0(monkeypatch, tmp_path):
+    # ``python -c`` makes argv[0] "-c"; a unit built from that never starts.
+    fallback = tmp_path / "system-sl"
+    fallback.write_text("#!/bin/sh\n")
+    fallback.chmod(0o755)
+    monkeypatch.setattr(autostart_module.sys, "frozen", False, raising=False)
+    monkeypatch.setattr(autostart_module.sys, "argv", ["-c", "--aw-bg"])
+    monkeypatch.setattr(
+        autostart_module.shutil,
+        "which",
+        lambda name: str(fallback) if name == "system-sl" else None,
+    )
+
+    args = autostart_module.CrossPlatformAutostart("SL-ActivityWatch", ["--aw-bg"]).command_args()
+    assert args == [str(fallback), "--aw-bg"]
+
+
+def test_exec_args_falls_back_to_the_module(monkeypatch):
+    monkeypatch.setattr(autostart_module.sys, "frozen", False, raising=False)
+    monkeypatch.setattr(autostart_module.sys, "argv", ["", "--aw-bg"])
+    monkeypatch.setattr(autostart_module.shutil, "which", lambda name: None)
+
+    args = autostart_module.CrossPlatformAutostart("SL-ActivityWatch", ["--aw-bg"]).command_args()
+    assert args[1:4] == ["-m", "system_sl.frontend.gui.entry", "--aw-bg"]
+
+
+def test_exec_args_runs_an_existing_py_script_with_the_interpreter(monkeypatch, tmp_path):
+    script = tmp_path / "entry.py"
+    script.write_text("print('x')\n")
+    monkeypatch.setattr(autostart_module.sys, "frozen", False, raising=False)
+    monkeypatch.setattr(autostart_module.sys, "argv", [str(script), "--aw-bg"])
+
+    args = autostart_module.CrossPlatformAutostart("SL-ActivityWatch", ["--aw-bg"]).command_args()
+    assert args[0] == autostart_module.sys.executable
+    assert args[1] == str(script)

@@ -247,6 +247,31 @@ def resolve_binary(name: str) -> Path | None:
     return ensure_binaries().get(name)
 
 
+def stale_binaries() -> list[str]:
+    """Installed binaries whose copy no longer matches the bundled one.
+
+    After an update the per-user copies in ``installed_bin_dir`` are still the
+    old build until :func:`ensure_binaries` runs again. A supervisor that is
+    already running keeps the old process image, so this is what tells the
+    update path to restart it and pick up the freshly built tracker (for
+    example, an ``aw-server-rust`` that now carries the web UI). An empty list
+    also means "cannot tell": with no manifest there is nothing to compare.
+    """
+    if not sys.platform.startswith("linux"):
+        return []
+    manifest = load_manifest()
+    if not manifest:
+        return []
+    stale: list[str] = []
+    for name in BINARY_NAMES:
+        expected = _expected_hash(manifest, name)
+        if expected is None:
+            continue
+        if not _matches(installed_bin_dir() / name, expected):
+            stale.append(name)
+    return stale
+
+
 def binary_version(path: Path) -> str:
     """Ask the binary for its version without letting a hang block startup."""
     try:

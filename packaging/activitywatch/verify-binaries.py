@@ -26,6 +26,13 @@ NAMES = ("aw-server-rust", "aw-awatcher")
 ELF_MACHINE = {"x86_64": 62, "aarch64": 183}
 PT_INTERP = 3
 
+# After a vue-cli build, aw-webui/dist/index.html still contains this element,
+# so its presence in the binary proves the web UI was embedded at compile time
+# (aw-server/build.rs only warns and compiles without it when AW_WEBUI_DIR is
+# unset, which silently ships an API-only server).
+WEBUI_MARKER = b'<div id="app">'
+WEBUI_OWNER = "aw-server-rust"
+
 
 def verify(arch: str, name: str, entry: dict) -> None:
     path = BIN_DIR / arch / name
@@ -52,6 +59,12 @@ def verify(arch: str, name: str, entry: dict) -> None:
     }
     if PT_INTERP in kinds:
         raise SystemExit(f"{path} is dynamically linked")
+
+    if name == WEBUI_OWNER and WEBUI_MARKER not in data:
+        raise SystemExit(
+            f"{path} has no embedded web UI (marker {WEBUI_MARKER!r} missing); "
+            "rebuild with AW_WEBUI_DIR pointing at a built aw-webui"
+        )
 
     print(f"ok {arch}/{name} {entry.get('version', '')} {digest[:16]}…")
 
