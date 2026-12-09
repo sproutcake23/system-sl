@@ -471,8 +471,66 @@ class ChatSession:
             parts.append(
                 "Could not be added: " + ", ".join(f'"{t}" ({c})' for t, c in failed)
             )
-        text = f"{APP_NOTE_PREFIX} {'; '.join(parts)}."
+        return self._write_app_note(parts)
 
+    def record_goal_confirmation(
+        self,
+        added: Iterable[tuple[str, int]] = (),
+        updated: Iterable[tuple[str, str]] = (),
+        removed: Iterable[str] = (),
+        declined: Iterable[str] = (),
+        failed: Iterable[str] = (),
+    ) -> bool:
+        """Append one note telling the model what happened to proposed goals.
+
+        ``added`` holds ``(text, impact)`` pairs, ``updated`` holds
+        ``(old_text, new_text)`` pairs, and the rest are goal texts. Kept
+        separate from task notes so the model never confuses a goal with a
+        task when it reads the conversation back.
+        """
+        added = [(t, i) for t, i in added if t]
+        updated = [(o, n) for o, n in updated if o or n]
+        removed = [t for t in removed if t]
+        declined = [t for t in declined if t]
+        failed = [t for t in failed if t]
+        if not (added or updated or removed or declined or failed):
+            return False
+
+        parts: list[str] = []
+        if added:
+            parts.append(
+                "Player confirmed; added goals: "
+                + ", ".join(f'"{t}" (impact {i}/5)' for t, i in added)
+            )
+        if updated:
+            parts.append(
+                "Player confirmed; updated goals: "
+                + ", ".join(f'"{o}" -> "{n}"' for o, n in updated)
+            )
+        if removed:
+            parts.append(
+                "Player confirmed; deleted goals: "
+                + ", ".join(f'"{t}"' for t in removed)
+            )
+        if declined:
+            parts.append(
+                "Player declined; goal changes not applied: "
+                + ", ".join(f'"{t}"' for t in declined)
+            )
+        if failed:
+            parts.append(
+                "Could not apply goal changes: "
+                + ", ".join(f'"{t}"' for t in failed)
+            )
+        return self._write_app_note(parts)
+
+    def _write_app_note(self, parts: list[str]) -> bool:
+        """Write one ``[APP]`` note into the conversation checkpoint."""
+        parts = [p for p in parts if p]
+        if not parts:
+            return False
+
+        text = f"{APP_NOTE_PREFIX} {'; '.join(parts)}."
         note = HumanMessage(content=text)
         try:
             # Written as the model's step so the thread is not left paused:
@@ -481,7 +539,7 @@ class ChatSession:
             self.agent.update_state(self.config, {"messages": [note]}, as_node="model")
         except Exception:
             logger.warning(
-                "could not record a task confirmation in conversation %s",
+                "could not record an app note in conversation %s",
                 self.thread_id,
                 exc_info=True,
             )

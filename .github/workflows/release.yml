@@ -25,6 +25,10 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   build-linux:
+    # The activitywatch-binaries checks run inside ci.yml, which the quality
+    # job above calls as a reusable workflow; gating on quality therefore
+    # gates on them too. (Naming activitywatch-binaries here referenced a
+    # job that does not exist in this workflow and failed planning.)
     needs: quality
     runs-on: ubuntu-22.04
 
@@ -169,6 +173,38 @@ jobs:
       - name: Build AppImage
         run: |
           uv run python packaging/appimage/build-appimage.py
+
+      - name: Check ActivityWatch assets are bundled
+        run: |
+          uv run python - <<'EOF'
+          from PyInstaller.archive.readers import CArchiveReader
+
+          bundled = {
+              name.rsplit("/", 1)[-1]
+              for name in CArchiveReader("dist/system-sl").toc
+          }
+          required = [
+              "aw-server-rust", "aw-awatcher", "manifest.json",
+              "extension.js", "metadata.json",
+          ]
+          missing = [name for name in required if name not in bundled]
+          if missing:
+              raise SystemExit(f"Not bundled in the binary: {', '.join(missing)}")
+          print("ActivityWatch binaries, manifest and GNOME extension are bundled.")
+          EOF
+
+          appimage=$(ls dist/system-sl-*-x86_64.AppImage | head -1)
+          appimage=$(realpath "$appimage")
+          work="$RUNNER_TEMP/aw-appimage"
+          rm -rf "$work"
+          mkdir -p "$work"
+          ( cd "$work" && "$appimage" --appimage-extract >/dev/null )
+          root="$work/squashfs-root"
+          test -x "$root/usr/bin/aw-server-rust"
+          test -x "$root/usr/bin/aw-awatcher"
+          test -f "$root/usr/share/system-sl/activitywatch/manifest.json"
+          test -f "$root/usr/share/gnome-shell-extensions/focused-window-dbus@flexagoon.com/metadata.json"
+          echo "AppImage contains the ActivityWatch binaries, manifest and extension."
 
       - name: Smoke-test AppImage launcher
         run: |

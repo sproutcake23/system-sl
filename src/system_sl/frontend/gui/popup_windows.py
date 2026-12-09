@@ -1765,3 +1765,223 @@ class BatchProposalDialog(QDialog):
                         }
                     ))
         return result
+
+
+class GoalBatchProposalDialog(QDialog):
+    """Review and confirm several goals proposed from an uploaded document.
+
+    The dialog only collects the Player's choices; it never embeds or writes
+    anything. The chat panel performs the writes on a worker thread so MiniLM
+    loading cannot freeze the GUI.
+    """
+
+    confirmed = Signal(list)  # list of selected goal dicts
+    cancelled = Signal()
+
+    def __init__(self, goals: list[dict], parent=None, *, existing_texts=None):
+        super().__init__(parent)
+        self.setWindowTitle("Confirm Goals from Document")
+        self.setMinimumSize(640, 420)
+        # Non-modal, like BatchProposalDialog: exactly one of confirmed or
+        # cancelled is emitted however the window closes.
+        self._decided = False
+
+        tokens = get_current_theme_tokens()
+        self._duplicate_tint = self._tint_for(tokens)
+        self._duplicate_rows: list[int] = []
+
+        if existing_texts is None:
+            existing_texts = {g.text.casefold() for g in load_goals()}
+        self._existing_texts = {str(t).strip().casefold() for t in existing_texts}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(8)
+
+        self._header = QLabel(f"Review {len(goals)} goal(s) extracted from the document:")
+        self._style_header(tokens)
+        root.addWidget(self._header)
+
+        self.table = QTableWidget()
+        self.table.setColumnCount(3)
+        self.table.setHorizontalHeaderLabels(["", "Goal", "Impact (1-5)"])
+        self.table.setRowCount(len(goals))
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(
+            QAbstractItemView.DoubleClicked | QAbstractItemView.SelectedClicked
+        )
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setShowGrid(True)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+
+        header_item = QTableWidgetItem()
+        header_item.setIcon(get_icon("complete", size=14))
+        self.table.setHorizontalHeaderItem(0, header_item)
+
+        for row, goal in enumerate(goals):
+            checkbox = QTableWidgetItem()
+            checkbox.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            checkbox.setCheckState(Qt.Checked)
+            self.table.setItem(row, 0, checkbox)
+
+            text = str(goal.get("text") or "").strip()
+            text_item = QTableWidgetItem(text)
+            text_item.setFlags(
+                Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable
+            )
+            self.table.setItem(row, 1, text_item)
+
+            try:
+                impact = int(goal.get("impact", 3))
+            except (TypeError, ValueError):
+                impact = 3
+            impact_item = QTableWidgetItem(str(impact))
+            impact_item.setTextAlignment(Qt.AlignCenter)
+            impact_item.setFlags(
+                Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable
+            )
+            self.table.setItem(row, 2, impact_item)
+
+            if text.casefold() in self._existing_texts:
+                self._duplicate_rows.append(row)
+                for col in range(3):
+                    item = self.table.item(row, col)
+                    if item:
+                        item.setBackground(self._duplicate_tint)
+                        item.setToolTip(
+                            "A goal with this text already exists. Adding it "
+                            "creates a second goal with the same text."
+                        )
+
+        root.addWidget(self.table, stretch=1)
+
+        btn_row = QHBoxLayout()
+        self.select_all_btn = QPushButton()
+        self.select_all_btn.setIcon(get_icon("select_all"))
+        self.select_all_btn.setText("Select All")
+        self.select_all_btn.clicked.connect(self._select_all)
+        btn_row.addWidget(self.select_all_btn)
+
+        self.deselect_all_btn = QPushButton()
+        self.deselect_all_btn.setIcon(get_icon("deselect_all"))
+        self.deselect_all_btn.setText("Deselect All")
+        self.deselect_all_btn.clicked.connect(self._deselect_all)
+        btn_row.addWidget(self.deselect_all_btn)
+
+        btn_row.addStretch(1)
+
+        self.ok_btn = QPushButton()
+        self.ok_btn.setIcon(get_icon("confirm_add"))
+        self.ok_btn.setText("Add Selected Goals")
+        self.ok_btn.clicked.connect(self._on_accept)
+        btn_row.addWidget(self.ok_btn)
+
+        self.cancel_btn = QPushButton()
+        self.cancel_btn.setIcon(get_icon("cancel"))
+        self.cancel_btn.setText("Cancel")
+        self.cancel_btn.clicked.connect(self._on_cancel)
+        btn_row.addWidget(self.cancel_btn)
+
+        root.addLayout(btn_row)
+
+    @staticmethod
+    def _tint_for(tokens: dict) -> QColor:
+        tint = QColor(tokens.get("sys_color_alert", "#ff6b8a"))
+        tint.setAlpha(70)
+        return tint
+
+    def _style_header(self, tokens: dict) -> None:
+        self._header.setStyleSheet(
+            "font-weight: bold; font-size: 13px; "
+            f"color: {tokens.get('sys_color_text_main', '#d6e7ff')};"
+        )
+
+    def refresh_theme(self, tokens: dict | None = None) -> None:
+        tokens = tokens or get_current_theme_tokens()
+        self._style_header(tokens)
+        self._duplicate_tint = self._tint_for(tokens)
+        for row in self._duplicate_rows:
+            for col in range(self.table.columnCount()):
+                item = self.table.item(row, col)
+                if item:
+                    item.setBackground(self._duplicate_tint)
+
+    def _select_all(self) -> None:
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item:
+                item.setCheckState(Qt.Checked)
+
+    def _deselect_all(self) -> None:
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item:
+                item.setCheckState(Qt.Unchecked)
+
+    def get_selected_goals(self) -> list[tuple[int, dict]]:
+        """Return ``(row, goal)`` for every checked, valid row."""
+        result: list[tuple[int, dict]] = []
+        for row in range(self.table.rowCount()):
+            checkbox = self.table.item(row, 0)
+            if not checkbox or checkbox.checkState() != Qt.Checked:
+                continue
+            text_item = self.table.item(row, 1)
+            impact_item = self.table.item(row, 2)
+            text = text_item.text().strip() if text_item else ""
+            if not text:
+                continue
+            try:
+                impact = int(impact_item.text().strip()) if impact_item else 3
+            except (TypeError, ValueError):
+                impact = 0
+            result.append(
+                (
+                    row,
+                    {
+                        "text": text,
+                        "impact": impact,
+                        "source_index": row,
+                    },
+                )
+            )
+        return result
+
+    def _on_accept(self) -> None:
+        selected = self.get_selected_goals()
+        if not selected:
+            QMessageBox.warning(self, "No Goals Selected", "Select at least one goal.")
+            return
+
+        errors = []
+        for row, goal in selected:
+            if not 1 <= int(goal["impact"]) <= 5:
+                errors.append(
+                    f"Row {row + 1}: impact must be a whole number from 1 to 5."
+                )
+        if errors:
+            QMessageBox.warning(self, "Invalid Goals", "\n".join(errors))
+            return
+
+        self._decided = True
+        self.confirmed.emit([goal for _row, goal in selected])
+        self.close()
+
+    def _on_cancel(self) -> None:
+        if not self._decided:
+            self._decided = True
+            self.cancelled.emit()
+        self.close()
+
+    def reject(self) -> None:
+        """Esc counts as Cancel, so the proposal is recorded as declined."""
+        self._on_cancel()
+
+    def closeEvent(self, event) -> None:
+        """Closing with the window's X also counts as Cancel."""
+        if not self._decided:
+            self._decided = True
+            self.cancelled.emit()
+        super().closeEvent(event)

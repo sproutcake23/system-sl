@@ -52,3 +52,24 @@ jobs:
           ulimit -v 4194304
           TMPDIR="$B/tmp" QT_QPA_PLATFORM=offscreen \
             timeout 300 uv run --frozen --extra test pytest -q --basetemp="$B/run"
+
+  # The Linux artifacts bundle one static ActivityWatch pair per architecture.
+  # Verify both even though this workflow runs on x86_64, so an aarch64
+  # checksum or ELF regression cannot reach a release.
+  activitywatch-binaries:
+    name: ActivityWatch ${{ matrix.arch }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Verify pinned static binary
+        run: python packaging/activitywatch/verify-binaries.py ${{ matrix.arch }}

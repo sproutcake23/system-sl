@@ -24,4 +24,5 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 - [Google Tasks Sync](Google-Tasks-Sync)
 - [Command-Line Flags](Command-Line-Flags)
 - [Background Service](Background-Service)
+- [ActivityWatch Tracking](ActivityWatch)
 - [Building and Releasing](Building-and-Releasing)

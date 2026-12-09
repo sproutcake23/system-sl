@@ -55,3 +55,7 @@ Place `.mp3` or `.wav` files in the `sounds/` folder inside the system-sl data d
 - Windows: `%APPDATA%\system-sl\sounds\`
 
 The GUI lets you preview sounds and set the one used for notifications. Files are validated for duration before use.
+
+## ActivityWatch supervisor
+
+ActivityWatch tracking is a separate long-lived process, `system-sl --aw-bg`. It starts the bundled `aw-server-rust` (on a private per-user port) and `aw-awatcher`, then restarts either child if it exits. It does not use the notifier's lock, database or settings. See [ActivityWatch Tracking](ActivityWatch).

@@ -6,6 +6,7 @@ using a configurable LLM backend (Google Gemini or OpenAI-compatible).
 
 import logging
 from dataclasses import replace
+from datetime import date
 from typing import Any, Callable, Optional
 from functools import lru_cache
 import re
@@ -25,6 +26,16 @@ from system_sl.core import (
     load_completed_tasks as core_load_completed_tasks,
     get_random_task as core_get_random_task,
 )
+from system_sl.core.goals import (
+    add_goal as core_add_goal,
+    load_goal_settings,
+    load_goals as core_load_goals,
+    snooze_goal as core_snooze_goal,
+    update_goal as core_update_goal,
+)
+from system_sl.core.tasks import load_all_goal_tasks
+
+from goal_engine import evaluate_goal, is_snoozed
 
 from system_sl.utils import (
     load_data,
@@ -52,6 +63,16 @@ _EXPLICIT_ADD = re.compile(
     r"(?:add|create)\b[^.?!\n]{0,60}\b(?:tasks?|list)\b"
     r"|remind\s+me\s+to\b"
     r")",
+    re.IGNORECASE,
+)
+
+# Goals are strategic: only a clause-initial "add/create/set/make a goal"
+# counts as the Player asking for one. "add a task to my goal" deliberately
+# does not match because the object of the verb is "task".
+_EXPLICIT_GOAL = re.compile(
+    _CLAUSE_START
+    + r"(?:please\s+)?(?:add|create|set|make)\s+"
+    r"(?:(?:a|an|the|my|new|another)\s+)*goals?\b",
     re.IGNORECASE,
 )
 
@@ -104,6 +125,15 @@ def is_explicit_task_request(text: str) -> bool:
     documents are not the Player's instruction (see ``player_typed_text``).
     """
     return bool(text and _EXPLICIT_ADD.search(text))
+
+
+def is_explicit_goal_request(text: str) -> bool:
+    """Return True when the Player directly asked to add a goal.
+
+    Same strictness as the task gate: a suggestion or a question ("would a
+    goal help?") must go through the confirmation bar.
+    """
+    return bool(text and _EXPLICIT_GOAL.search(text))
 
 
 # Context variable for the current turn's user text and proposal callback.
@@ -304,6 +334,369 @@ def propose_tasks_batch(tasks: list[dict]) -> Any:
     }
 
 
+# =============================================================================
+# GOAL TOOLS
+# =============================================================================
+
+class _GoalLookupError(ValueError):
+    """A goal name/id could not be resolved to exactly one goal."""
+
+    def __init__(self, message: str, *, kind: str = "not_found", hint: str | None = None):
+        super().__init__(message)
+        self.kind = kind
+        self.hint = hint
+
+
+def _goal_error(kind: str, message: str, *, hint: str | None = None) -> dict:
+    payload = {"status": "error", "error": kind, "message": message}
+    if hint:
+        payload["hint"] = hint
+    return payload
+
+
+def _goal_summary(goal) -> dict:
+    """Return the small, JSON-safe goal shape used by tool results."""
+    return {"id": goal.id, "text": goal.text, "impact": goal.impact}
+
+
+def _goal_view(goal, tasks, settings, today: date) -> dict:
+    """Return a goal plus its current health, for ``load_goals``."""
+    status = evaluate_goal(goal, tasks, today, settings)
+    return {
+        **_goal_summary(goal),
+        "state": status.state.value.upper(),
+        "pending_count": status.pending_count,
+        "days_since_completion": status.days_since_completion,
+        "snoozed_until": (
+            goal.snooze_until.isoformat()
+            if goal.snooze_until and is_snoozed(goal, today)
+            else None
+        ),
+    }
+
+
+def _resolve_goal_id(value: str):
+    """Return the one goal the model named, by id or exact text.
+
+    New goals may share a text with an older goal, so duplicates are refused
+    rather than guessed. The error tells the model how to recover: read the
+    list and retry with the exact id.
+    """
+    wanted = (value or "").strip()
+    if not wanted:
+        raise _GoalLookupError("goal is required", kind="invalid")
+
+    try:
+        goals = core_load_goals()
+    except Exception as exc:  # ModelMismatchError, damaged JSON, etc.
+        raise _GoalLookupError(f"Could not read goals: {exc}", kind="storage") from exc
+
+    by_id = next((g for g in goals if g.id == wanted), None)
+    if by_id is not None:
+        return by_id
+
+    matches = [g for g in goals if g.text.strip().casefold() == wanted.casefold()]
+    if not matches:
+        raise _GoalLookupError(
+            f"Goal '{wanted}' not found. Call load_goals() to see the current goals.",
+            kind="not_found",
+            hint="Call load_goals() and retry with the exact goal text or id.",
+        )
+    if len(matches) > 1:
+        raise _GoalLookupError(
+            f"Several goals are named '{wanted}'. Call load_goals() and retry "
+            "with the exact goal id.",
+            kind="ambiguous",
+            hint="Call load_goals() and retry with the exact goal id.",
+        )
+    return matches[0]
+
+
+def _emit_goal_proposal(proposal: dict, on_proposal) -> None:
+    if on_proposal is None:
+        return
+    try:
+        on_proposal(proposal)
+    except Exception as exc:
+        logger.warning("on_proposal callback failed for a goal: %s", exc)
+
+
+def _pending_goal_result(proposal: dict, message: str) -> dict:
+    return {"status": "pending_confirmation", "message": message, **proposal}
+
+
+@tool
+def load_goals() -> Any:
+    """Return every atomic goal with its id, impact and current health.
+
+    The CONTEXT block already lists goal names and impacts. Call this tool when
+    you need exact ids (for an edit or delete), the ON TRACK / STALLED / EMPTY
+    state, pending task counts, or to verify a change you just made.
+    """
+    try:
+        goals = core_load_goals()
+        settings = load_goal_settings()
+        tasks = load_all_goal_tasks()
+        today = date.today()
+        return {"goals": [_goal_view(g, tasks, settings, today) for g in goals]}
+    except Exception as exc:
+        return _goal_error("storage", f"Could not read goals: {exc}")
+
+
+@tool
+def add_goal(text: str, impact: int = 3) -> Any:
+    """Create a new atomic goal, with an impact from 1 (low) to 5 (core).
+
+    Only creates the goal immediately when the Player explicitly asked for a
+    goal in their latest message ("add a goal to...", "create a goal...",
+    "set a goal..."). Otherwise the result is ``pending_confirmation`` and the
+    Player is shown a Yes/No prompt. Never claim the goal was created unless
+    the result status is ``ok``.
+    """
+    clean_text = (text or "").strip()
+    if not clean_text:
+        return _goal_error("invalid", "Goal text is required.")
+
+    if isinstance(impact, bool):
+        return _goal_error("invalid", "Impact must be an integer from 1 to 5.")
+    try:
+        impact_value = int(impact)
+    except (TypeError, ValueError):
+        return _goal_error("invalid", "Impact must be an integer from 1 to 5.")
+    if not 1 <= impact_value <= 5:
+        return _goal_error("invalid", "Impact must be an integer from 1 to 5.")
+
+    user_text, on_proposal = _get_turn_context()
+    if not is_explicit_goal_request(user_text):
+        proposal = {
+            "type": "goal",
+            "action": "add",
+            "text": clean_text,
+            "impact": impact_value,
+        }
+        _emit_goal_proposal(proposal, on_proposal)
+        return _pending_goal_result(
+            proposal,
+            "The goal was NOT created. The Player has been shown a Yes/No "
+            "prompt and must confirm it. Do not tell them it was created.",
+        )
+
+    try:
+        goal = core_add_goal(clean_text, impact_value)
+    except ValueError as exc:
+        return _goal_error("invalid", str(exc))
+    except OSError as exc:
+        return _goal_error("storage", f"Could not save the goal: {exc}")
+    except RuntimeError as exc:
+        return _goal_error("storage", f"Could not create the goal: {exc}")
+
+    return {
+        "status": "ok",
+        "goal": _goal_summary(goal),
+        "message": f"Created goal '{goal.text}' (impact {goal.impact}/5).",
+    }
+
+
+@tool
+def update_goal(goal: str, text: Optional[str] = None, impact: Optional[int] = None) -> Any:
+    """Propose renaming a goal and/or changing its impact.
+
+    This tool NEVER writes directly. It returns ``pending_confirmation`` and
+    the Player must approve the change with a Yes/No prompt. Pass the goal id
+    when known; the goal text also works if it is unique. Renaming a goal
+    re-embeds its vector, so every linked task is re-scored on the next run.
+    """
+    if text is None and impact is None:
+        return _goal_error("invalid", "Provide a new text, a new impact, or both.")
+
+    try:
+        target = _resolve_goal_id(goal)
+    except _GoalLookupError as exc:
+        return _goal_error(exc.kind, str(exc), hint=exc.hint)
+
+    new_text = target.text if text is None else str(text).strip()
+    if not new_text:
+        return _goal_error("invalid", "Goal text is required.")
+
+    if impact is None:
+        new_impact = target.impact
+    else:
+        if isinstance(impact, bool):
+            return _goal_error("invalid", "Impact must be an integer from 1 to 5.")
+        try:
+            new_impact = int(impact)
+        except (TypeError, ValueError):
+            return _goal_error("invalid", "Impact must be an integer from 1 to 5.")
+        if not 1 <= new_impact <= 5:
+            return _goal_error("invalid", "Impact must be an integer from 1 to 5.")
+
+    if new_text == target.text and new_impact == target.impact:
+        return _goal_error("invalid", "That change would not alter the goal.")
+
+    proposal = {
+        "type": "goal",
+        "action": "update",
+        "goal_id": target.id,
+        "old_text": target.text,
+        "new_text": new_text,
+        "old_impact": target.impact,
+        "new_impact": new_impact,
+        "text": target.text,
+    }
+    _, on_proposal = _get_turn_context()
+    _emit_goal_proposal(proposal, on_proposal)
+    return _pending_goal_result(
+        proposal,
+        "The goal was NOT changed. The Player must approve the edit in the "
+        "confirmation bar. Do not tell them it was changed yet.",
+    )
+
+
+@tool
+def remove_goal(goal: str) -> Any:
+    """Propose deleting a goal. Linked open tasks will be unlinked.
+
+    This tool NEVER deletes directly. It returns ``pending_confirmation`` with
+    the number of open tasks that will be unlinked, and the Player must press
+    Yes. Pass the goal id when known; the goal text also works if it is unique.
+    """
+    try:
+        target = _resolve_goal_id(goal)
+    except _GoalLookupError as exc:
+        return _goal_error(exc.kind, str(exc), hint=exc.hint)
+
+    try:
+        linked = sum(
+            1
+            for task in core_load_tasks()
+            if isinstance(task, dict) and task.get("goal_id") == target.id
+        )
+    except Exception as exc:
+        return _goal_error("storage", f"Could not inspect linked tasks: {exc}")
+
+    proposal = {
+        "type": "goal",
+        "action": "delete",
+        "goal_id": target.id,
+        "text": target.text,
+        "impact": target.impact,
+        "linked_task_count": linked,
+    }
+    _, on_proposal = _get_turn_context()
+    _emit_goal_proposal(proposal, on_proposal)
+    return _pending_goal_result(
+        proposal,
+        "The goal was NOT deleted. The Player must approve the deletion. "
+        "Do not tell them it was deleted yet.",
+    )
+
+
+@tool
+def snooze_goal(goal: str, days: int) -> Any:
+    """Snooze a goal's neglect reminders for ``days`` days (0 clears the snooze).
+
+    This is reversible and therefore runs directly. Use the goal id when known;
+    the goal text also works if it is unique.
+    """
+    try:
+        target = _resolve_goal_id(goal)
+    except _GoalLookupError as exc:
+        return _goal_error(exc.kind, str(exc), hint=exc.hint)
+
+    if isinstance(days, bool):
+        return _goal_error("invalid", "days must be a non-negative integer.")
+    try:
+        days_value = int(days)
+    except (TypeError, ValueError):
+        return _goal_error("invalid", "days must be a non-negative integer.")
+    if days_value < 0:
+        return _goal_error("invalid", "days must be a non-negative integer.")
+    if days_value > 3650:
+        # ~10 years; anything larger is a model mix-up, and unbounded days
+        # would overflow the date arithmetic in core_snooze_goal.
+        return _goal_error("invalid", "days must be at most 3650.")
+
+    try:
+        if days_value == 0:
+            updated = core_update_goal(target.id, clear_snooze=True)
+        else:
+            updated = core_snooze_goal(target.id, days_value)
+    except ValueError as exc:
+        return _goal_error("invalid", str(exc))
+    except OSError as exc:
+        return _goal_error("storage", f"Could not update the goal: {exc}")
+    except RuntimeError as exc:
+        return _goal_error("storage", f"Could not update the goal: {exc}")
+
+    return {
+        "status": "ok",
+        "goal": _goal_summary(updated),
+        "snoozed_until": (
+            updated.snooze_until.isoformat() if updated.snooze_until else None
+        ),
+    }
+
+
+@tool
+def propose_goals_batch(goals: list[dict]) -> Any:
+    """Propose several new goals at once from an uploaded document.
+
+    This tool ALWAYS returns ``pending_confirmation`` and shows a preview
+    dialog. It never creates goals directly, even when the request looks
+    explicit.
+
+    Args:
+        goals: List of goal dicts, each with keys:
+            - text (str, required): One concrete goal, e.g. "Learn Docker".
+            - impact (int, optional): 1-5, default 3.
+    """
+    if not isinstance(goals, list):
+        return _goal_error("invalid", "goals must be a list of goal dicts.")
+
+    validated: list[dict] = []
+    errors: list[str] = []
+    for index, item in enumerate(goals):
+        if not isinstance(item, dict):
+            errors.append(f"Item {index}: not a dict")
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            errors.append(f"Item {index}: missing or empty text")
+            continue
+
+        raw_impact = item.get("impact", 3)
+        if isinstance(raw_impact, bool):
+            errors.append(f"Item {index}: impact must be 1-5")
+            continue
+        try:
+            impact = int(raw_impact)
+        except (TypeError, ValueError):
+            errors.append(f"Item {index}: impact must be 1-5")
+            continue
+        if not 1 <= impact <= 5:
+            errors.append(f"Item {index}: impact must be 1-5")
+            continue
+
+        validated.append({"text": text, "impact": impact})
+
+    if not validated:
+        return _goal_error(
+            "invalid", "No valid goals in batch: " + "; ".join(errors)
+        )
+
+    proposal = {"type": "goal_batch", "goals": validated}
+    _, on_proposal = _get_turn_context()
+    _emit_goal_proposal(proposal, on_proposal)
+    result = _pending_goal_result(
+        proposal,
+        f"Proposed {len(validated)} goal(s). The Player must confirm them in "
+        "the preview dialog; do not say they were created.",
+    )
+    if errors:
+        result["warnings"] = errors
+    return result
+
+
 @tool
 def read_persona() -> Any:
     """Read the Player's persona: background, values and goals.
@@ -324,6 +717,12 @@ SYSTEM_TOOLS = [
     mark_task_completed,
     get_random_task,
     propose_tasks_batch,
+    load_goals,
+    add_goal,
+    update_goal,
+    remove_goal,
+    snooze_goal,
+    propose_goals_batch,
     read_persona,
 ]
 
