@@ -44,6 +44,7 @@ def test_ensure_synced_repairs_changed_arguments(tmp_path, monkeypatch):
     import sys
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     first = tmp_path / "First.AppImage"
     second = tmp_path / "Second.AppImage"
@@ -72,6 +73,7 @@ def test_linux_entry_round_trips_and_path_is_unquoted(tmp_path, monkeypatch):
     import sys
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     autostart = CrossPlatformAutostart("Test")
     monkeypatch.setattr(autostart, "os_type", "Linux")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -91,6 +93,7 @@ def test_dev_entry_path_is_never_quoted(tmp_path, monkeypatch):
     import sys
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     repo = tmp_path / "dev dir"
     (repo / ".venv").mkdir(parents=True)
     script = repo / "run.py"
