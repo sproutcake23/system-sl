@@ -334,6 +334,56 @@ def test_goal_batch_cancel_records_every_goal_as_declined(panel):
     assert session.added == []
 
 
+def test_goal_batch_confirmed_during_a_write_is_queued_not_dropped(panel, monkeypatch):
+    import system_sl.frontend.gui.chat_panel as chat_panel_mod
+
+    widget, app = panel
+    session = _Session()
+    widget._session = session
+    calls: list = []
+
+    def slow_first_add(text, impact):
+        calls.append((text, impact))
+        if len(calls) == 1:
+            time.sleep(0.35)  # stand in for a cold MiniLM load
+        return _goal(text, impact)
+
+    monkeypatch.setattr(chat_panel_mod, "core_add_goal", slow_first_add)
+
+    # Start a single-goal write from the confirmation bar.
+    widget._on_proposal(
+        {"type": "goal", "action": "add", "text": "Learn Rust", "impact": 4}
+    )
+    widget._on_confirm_yes()
+    assert widget._goal_write_thread is not None
+
+    # Confirm a batch from the (non-modal) dialog while it is still saving.
+    all_goals = [
+        {"text": "Learn Go", "impact": 3},
+        {"text": "Learn Docker", "impact": 3},
+    ]
+    selected = [{"text": "Learn Go", "impact": 3, "source_index": 0}]
+    widget._on_goal_batch_confirmed(selected, all_goals, session=session)
+
+    # Queued, not failed synchronously: nothing recorded yet, no placeholder
+    # result for the selected goals.
+    assert session.added == []
+    assert widget._pending_goal_writes
+
+    assert _pump(
+        app,
+        lambda: widget._goal_write_thread is None
+        and not widget._pending_goal_writes,
+    )
+
+    assert calls == [("Learn Rust", 4), ("Learn Go", 3)]
+    assert session.added == [("Learn Rust", 4), ("Learn Go", 3)]
+    assert session.declined == ["Learn Docker"]
+    assert not any(
+        "(untitled)" in (m.text or "") for m in widget._messages
+    )
+
+
 def test_goal_tool_activity_refreshes_goal_windows(panel):
     widget, _app = panel
     changed: list = []

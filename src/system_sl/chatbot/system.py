@@ -611,6 +611,10 @@ def snooze_goal(goal: str, days: int) -> Any:
         return _goal_error("invalid", "days must be a non-negative integer.")
     if days_value < 0:
         return _goal_error("invalid", "days must be a non-negative integer.")
+    if days_value > 3650:
+        # ~10 years; anything larger is a model mix-up, and unbounded days
+        # would overflow the date arithmetic in core_snooze_goal.
+        return _goal_error("invalid", "days must be at most 3650.")
 
     try:
         if days_value == 0:

@@ -187,6 +187,24 @@ def test_snooze_goal_runs_directly(monkeypatch):
     assert result["snoozed_until"] == goal.snooze_until.isoformat()
 
 
+def test_snooze_goal_rejects_unbounded_days(monkeypatch):
+    goal = _goal()
+    monkeypatch.setattr(system_mod, "core_load_goals", lambda: [goal])
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("core_snooze_goal must not be called")
+
+    monkeypatch.setattr(system_mod, "core_snooze_goal", fail)
+    system_mod.set_turn_context("snooze my goal")
+
+    result = system_mod.snooze_goal.invoke(
+        {"goal": "Learn Rust", "days": 10**9}
+    )
+
+    assert result["status"] == "error"
+    assert result["error"] == "invalid"
+
+
 def test_propose_goals_batch_always_pending_and_validates(monkeypatch):
     proposals = []
     system_mod.set_turn_context(

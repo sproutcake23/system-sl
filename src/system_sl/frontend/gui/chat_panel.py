@@ -1210,7 +1210,12 @@ class ChatPanel(QWidget):
         self._pending_confirmations: list[tuple] = []
         self._pending_goal_confirmations: list[tuple] = []
         # Goal writes run on their own thread so MiniLM loading cannot freeze
-        # the confirmation bar. One write batch at a time.
+        # the confirmation bar. One write batch at a time on the thread;
+        # further confirmed batches wait in this FIFO queue instead of being
+        # failed (see _start_goal_writes).
+        self._pending_goal_writes: list[
+            tuple[list[dict], Callable[[list[dict]], None]]
+        ] = []
         self._goal_write_thread: QThread | None = None
         self._goal_write_worker: "_GoalWriteWorker | None" = None
         self._goal_write_callback: Callable[[list[dict]], None] | None = None
@@ -3827,18 +3832,15 @@ class ChatPanel(QWidget):
         operations: list[dict],
         callback: Callable[[list[dict]], None],
     ) -> None:
-        """Run goal writes on a worker thread and call ``callback`` when done."""
+        """Run goal writes on a worker thread and call ``callback`` when done.
+
+        Only one batch writes at a time. A batch confirmed while another is
+        still saving (the first write can take seconds while MiniLM loads)
+        is queued FIFO and runs next; failing it here would drop the
+        selected goals from both the file and the conversation record.
+        """
         if self._goal_write_thread is not None:
-            callback(
-                [
-                    {
-                        "action": "unknown",
-                        "ok": False,
-                        "text": "",
-                        "error": "another goal change is still saving",
-                    }
-                ]
-            )
+            self._pending_goal_writes.append((list(operations), callback))
             return
 
         self._goal_write_callback = callback
@@ -3884,6 +3886,16 @@ class ChatPanel(QWidget):
             thread.deleteLater()
         if callback is not None:
             callback(results)
+        # Start the next queued batch, unless the callback already started
+        # one itself or the panel is shutting down (shutdown clears the
+        # queue and waits for the in-flight write only).
+        if (
+            not self._shut_down
+            and self._goal_write_thread is None
+            and self._pending_goal_writes
+        ):
+            operations, next_callback = self._pending_goal_writes.pop(0)
+            self._start_goal_writes(operations, next_callback)
 
     def _append_confirmation(self, text: str) -> None:
         from system_sl.chatbot.transcript import CONFIRMATION
@@ -4564,6 +4576,9 @@ class ChatPanel(QWidget):
 
         goal_thread = self._goal_write_thread
         if goal_thread is not None:
+            # Queued batches never start during shutdown; the in-flight
+            # write below is the last one waited for.
+            self._pending_goal_writes.clear()
             goal_thread.quit()
             if goal_thread.wait(wait_ms):
                 # No callback: the app is quitting and the goal file is already
