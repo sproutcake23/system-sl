@@ -25,7 +25,11 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   build-linux:
-    needs: [quality, activitywatch-binaries]
+    # The activitywatch-binaries checks run inside ci.yml, which the quality
+    # job above calls as a reusable workflow; gating on quality therefore
+    # gates on them too. (Naming activitywatch-binaries here referenced a
+    # job that does not exist in this workflow and failed planning.)
+    needs: quality
     runs-on: ubuntu-22.04
 
     steps:
