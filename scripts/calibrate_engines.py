@@ -15,8 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
-from goal_engine import Goal, Settings as GoalSettings, make_goal
-from priority_engine import PrioritySettings, rank_tasks
+from goal_engine import Settings as GoalSettings, make_goal
+from priority_engine import rank_tasks
 from priority_engine.adapters import goal_signals
 from system_sl.core import goals as goals_mod
 from system_sl.core import tasks as tasks_mod
