@@ -6,8 +6,8 @@ The manager is the only place that changes the application stylesheet. It:
 * follows OS light/dark changes in System mode;
 * watches the wallpaper in Dynamic mode and refreshes wallust off the GUI
   thread, keeping the last good palette when detection fails;
-* emits ``themeChanged`` so chat, onboarding, notifications and the tray can
-  update without re-reading settings themselves.
+* emits ``themeChanged`` so the main window and the theme preview can update
+  without re-reading settings themselves.
 """
 
 from __future__ import annotations
