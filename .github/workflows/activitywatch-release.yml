@@ -42,7 +42,7 @@ jobs:
           echo "/tmp/zig-x86_64-linux-0.17.0" >> "$GITHUB_PATH"
 
       - name: Build static binaries from pinned upstream revs
-        run: ./packaging/activitywatch/build-musl.sh ${{ matrix.arch }}
+        run: bash packaging/activitywatch/build-musl.sh ${{ matrix.arch }}
 
       - name: Package per-arch archive
         run: |
