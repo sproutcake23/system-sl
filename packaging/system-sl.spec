@@ -179,51 +179,29 @@ if not IS_WINDOWS:
     else:
         datas.append((tessdata, "tessdata"))
 
-# The AppImage puts the ActivityWatch binaries in AppDir/usr/bin itself (and
-# does not need a second copy inside the PyInstaller folder). Every other
-# Linux artifact bundles them here, so a tar.xz/deb/rpm install has a working
-# tracker instead of silently relying on whatever is on the host.
-if not IS_WINDOWS and os.environ.get("SYSTEM_SL_APPIMAGE") != "1":
-    import platform
-
-    aw_arch = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(
-        platform.machine().lower()
-    )
+# ActivityWatch binaries are no longer bundled: the app downloads the pinned
+# pair on demand (services/aw_installer.py) and verifies it against this
+# manifest. Only the manifest, the GNOME extension and the licenses ship.
+if not IS_WINDOWS:
     aw_root = ROOT / "packaging" / "activitywatch"
-    if aw_arch is None:
-        print(
-            f"[build] WARNING: no ActivityWatch binary for {platform.machine()}; "
-            "tracking will be disabled",
-            file=sys.stderr,
-        )
-    else:
-        for aw_name in ("aw-server-rust", "aw-awatcher"):
-            aw_binary = aw_root / "bin" / aw_arch / aw_name
-            if not aw_binary.is_file():
-                print(
-                    f"[build] WARNING: missing {aw_binary}; tracking will be disabled",
-                    file=sys.stderr,
-                )
-                continue
-            binaries.append((str(aw_binary), "activitywatch/bin"))
-        manifest = aw_root / "bin" / "manifest.json"
-        if manifest.is_file():
-            datas.append((str(manifest), "activitywatch"))
-        extension = (
-            aw_root
-            / "gnome-shell-extensions"
-            / "focused-window-dbus@flexagoon.com"
-        )
-        if (extension / "metadata.json").is_file():
-            datas.append(
-                (
-                    str(extension),
-                    "activitywatch/gnome-shell-extensions/focused-window-dbus@flexagoon.com",
-                )
+    manifest = aw_root / "manifest.json"
+    if manifest.is_file():
+        datas.append((str(manifest), "activitywatch"))
+    extension = (
+        aw_root
+        / "gnome-shell-extensions"
+        / "focused-window-dbus@flexagoon.com"
+    )
+    if (extension / "metadata.json").is_file():
+        datas.append(
+            (
+                str(extension),
+                "activitywatch/gnome-shell-extensions/focused-window-dbus@flexagoon.com",
             )
-        licenses = aw_root / "licenses"
-        if licenses.is_dir():
-            datas.append((str(licenses), "activitywatch/licenses"))
+        )
+    licenses = aw_root / "licenses"
+    if licenses.is_dir():
+        datas.append((str(licenses), "activitywatch/licenses"))
 
 a = Analysis(
     [str(ROOT / "src/system_sl/frontend/gui/entry.py")],

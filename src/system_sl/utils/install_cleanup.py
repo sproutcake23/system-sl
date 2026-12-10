@@ -139,6 +139,11 @@ def _repair_activitywatch_autostart() -> None:
         return
     from system_sl.services.aw_binaries import stale_binaries
     from system_sl.services.aw_daemon import is_aw_user_enabled, is_daemon_running
+    from system_sl.services.aw_provider import MODE_MANAGED, resolve_mode
+
+    # External/off installs are not ours to repair or restart.
+    if resolve_mode() != MODE_MANAGED:
+        return
     from system_sl.utils.aw_autostart import (
         is_active,
         repair_paths,

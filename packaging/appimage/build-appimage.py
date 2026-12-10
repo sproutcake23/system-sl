@@ -78,35 +78,15 @@ def build_bundle(project_root: Path) -> Path:
 
 
 def bundle_activitywatch(project_root: Path, appdir: Path) -> None:
-    """Copy ActivityWatch binaries and the GNOME Wayland extension into AppDir."""
-    import platform
+    """Copy the ActivityWatch manifest, licenses and GNOME extension into AppDir.
 
+    The binaries themselves are no longer bundled: the app downloads the
+    pinned pair on demand and verifies it against the manifest.
+    """
     aw_assets = project_root / "packaging" / "activitywatch"
-    aw_arch = {
-        "x86_64": "x86_64",
-        "amd64": "x86_64",
-        "aarch64": "aarch64",
-        "arm64": "aarch64",
-    }.get(platform.machine().lower())
-    if aw_arch is None:
-        raise SystemExit(f"No ActivityWatch build for {platform.machine()}")
-
-    bin_dst = appdir / "usr" / "bin"
-    bin_dst.mkdir(parents=True, exist_ok=True)
-    for binary_name in ("aw-server-rust", "aw-awatcher"):
-        src = aw_assets / "bin" / aw_arch / binary_name
-        if not src.is_file():
-            # Older checkouts kept a single flat pair.
-            src = aw_assets / "bin" / binary_name
-        if not src.is_file():
-            raise SystemExit(f"Missing required ActivityWatch binary: {src}")
-        dst = bin_dst / binary_name
-        shutil.copy2(src, dst)
-        dst.chmod(0o755)
-
     data_dst = appdir / "usr" / "share" / "system-sl" / "activitywatch"
     data_dst.mkdir(parents=True, exist_ok=True)
-    manifest = aw_assets / "bin" / "manifest.json"
+    manifest = aw_assets / "manifest.json"
     if manifest.is_file():
         shutil.copy2(manifest, data_dst / "manifest.json")
     licenses = aw_assets / "licenses"

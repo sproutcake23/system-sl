@@ -86,6 +86,16 @@ def _write_settings(values: dict) -> None:
     SETTINGS_FILE.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
+def load_aw_settings() -> dict:
+    """Public read of the ActivityWatch settings file (provider facade)."""
+    return _read_settings()
+
+
+def update_aw_settings(values: dict) -> None:
+    """Public merge-write of the ActivityWatch settings file (provider facade)."""
+    _write_settings(values)
+
+
 def is_aw_user_enabled() -> bool:
     """Defaults to True on a supported Linux install.
 
