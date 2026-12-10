@@ -30,59 +30,62 @@ try:
 except ImportError:
     ChatOpenAI = None  # type: ignore
 
-# Track the HTTP client(s) of the currently active LLM for cancellation support.
-# Only one chat request runs at a time (enforced by ChatPanel), so a single
-# reference is sufficient. Set to None when no request is active.
-_current_llm_client: Any = None
-_current_llm_async_client: Any = None
-
-# Reference to the cached LLM instance, so we can access its HTTP clients.
-_cached_llm_instance: BaseChatModel | None = None
+# HTTP clients and LLM instances are tracked per conversation id. Browser-style
+# tabs can stream replies in parallel, so Stop in one tab must close only that
+# tab's clients; the old single global registry would cancel another tab's reply.
+# The empty key is the legacy/default session used by callers without a tab.
+_current_llm_clients: dict[str, tuple[Any, Any]] = {}
+_cached_llms: dict[str, BaseChatModel] = {}
 
 
-def _set_current_llm_clients(sync_client: Any = None, async_client: Any = None) -> None:
-    """Register the HTTP client(s) of the LLM currently handling a request."""
-    global _current_llm_client, _current_llm_async_client
-    _current_llm_client = sync_client
-    _current_llm_async_client = async_client
+def _session_key(session_id: str | None) -> str:
+    return session_id or ""
 
 
-def _clear_current_llm_clients() -> None:
-    """Clear the tracked HTTP clients (called when request completes or is cancelled)."""
-    global _current_llm_client, _current_llm_async_client
-    _current_llm_client = None
-    _current_llm_async_client = None
+def _set_current_llm_clients(
+    session_id: str = "", sync_client: Any = None, async_client: Any = None
+) -> None:
+    """Register the HTTP client(s) of the LLM answering ``session_id``."""
+    _current_llm_clients[_session_key(session_id)] = (sync_client, async_client)
 
 
-def _register_cached_llm(llm: BaseChatModel) -> None:
-    """Store a reference to the cached LLM for client access."""
-    global _cached_llm_instance
-    _cached_llm_instance = llm
+def _clear_current_llm_clients(session_id: str = "") -> None:
+    """Forget the tracked clients of one session (or all of them)."""
+    if session_id is None:
+        _current_llm_clients.clear()
+    else:
+        _current_llm_clients.pop(_session_key(session_id), None)
 
 
-def register_active_llm(llm: BaseChatModel | None) -> None:
-    """Point the client registry at the LLM that is about to answer.
+def _register_cached_llm(session_id: str, llm: BaseChatModel) -> None:
+    """Remember the LLM instance used by ``session_id`` for client access."""
+    _cached_llms[_session_key(session_id)] = llm
 
-    Each model in the dropdown has its own LLM instance. Registering it before
-    a turn starts makes ``get_cached_llm_clients()`` return the right HTTP
-    clients, so Stop cancels the stream that is actually running.
+
+def register_active_llm(
+    session_id: str = "", llm: BaseChatModel | None = None
+) -> None:
+    """Point one session's registry at the LLM about to answer it.
+
+    Every tab builds its own LLM (with its own HTTP clients). Registering it
+    before a turn starts makes ``get_cached_llm_clients(session_id)`` return
+    the right clients, so Stop cancels only the stream in that tab.
     """
     if llm is not None:
-        _register_cached_llm(llm)
+        _register_cached_llm(session_id, llm)
 
 
-def get_cached_llm_clients() -> tuple[Any, Any]:
-    """Get the HTTP client(s) from the cached LLM instance.
+def get_cached_llm_clients(session_id: str = "") -> tuple[Any, Any]:
+    """Get the HTTP client(s) of the LLM answering ``session_id``.
 
     Returns (sync_client, async_client) or (None, None) if not available.
     For OpenAI-compatible LLMs, returns the httpx.Client / httpx.AsyncClient.
     For Google GenAI, returns the google.genai.Client / its aio attribute.
     """
-    global _cached_llm_instance
-    if _cached_llm_instance is None:
+    llm = _cached_llms.get(_session_key(session_id))
+    if llm is None:
         return None, None
 
-    llm = _cached_llm_instance
     # OpenAI-compatible (ChatOpenAI / ReasoningChatOpenAI) - uses http_client/http_async_client
     if hasattr(llm, "http_client") and hasattr(llm, "http_async_client"):
         return getattr(llm, "http_client", None), getattr(llm, "http_async_client", None)
@@ -94,44 +97,50 @@ def get_cached_llm_clients() -> tuple[Any, Any]:
     return None, None
 
 
-def cancel_current_stream() -> bool:
-    """Cancel the in-flight LLM streaming request by closing its HTTP client(s).
+def cancel_current_stream(session_id: str = "") -> bool:
+    """Cancel one session's in-flight stream by closing its HTTP client(s).
 
-    Returns True if a client was closed, False if no active stream was tracked.
-    Callers should follow up with reset_agent_cache() to ensure a fresh LLM
-    with new HTTP clients for the next request.
+    Returns True if a client was closed, False if no stream was tracked for
+    that session. Callers should follow up with ``reset_agent_cache`` for the
+    same session so its next turn builds a fresh LLM and fresh clients.
     """
-    global _current_llm_client, _current_llm_async_client
+    sync_client, async_client = _current_llm_clients.pop(
+        _session_key(session_id), (None, None)
+    )
     closed = False
-    if _current_llm_client is not None:
+    if sync_client is not None:
         try:
             # OpenAI-compatible: httpx.Client has close()
             # Google GenAI: google.genai.Client has close()
-            _current_llm_client.close()
+            sync_client.close()
             closed = True
         except Exception:
             logger.debug("could not close the LLM client", exc_info=True)
-    if _current_llm_async_client is not None:
+    if async_client is not None:
         try:
             # OpenAI-compatible: httpx.AsyncClient has aclose()
             # Google GenAI: client.aio has aclose()
             import asyncio
 
-            asyncio.run(_current_llm_async_client.aclose())
+            asyncio.run(async_client.aclose())
             closed = True
         except Exception:
             logger.debug("could not close the async LLM client", exc_info=True)
-    _clear_current_llm_clients()
     return closed
 
 
-def clear_cached_llm() -> None:
-    """Clear the cached LLM instance reference.
+def clear_cached_llm(session_id: str | None = None) -> None:
+    """Forget cached LLM(s), so the next request creates a fresh one.
 
-    Called by reset_agent_cache() to ensure the next request creates a fresh LLM.
+    With a session id only that conversation is affected; with ``None`` every
+    session is cleared (global config change / explicit settings reload).
     """
-    global _cached_llm_instance
-    _cached_llm_instance = None
+    if session_id is None:
+        _cached_llms.clear()
+        _current_llm_clients.clear()
+    else:
+        _cached_llms.pop(_session_key(session_id), None)
+        _clear_current_llm_clients(session_id)
 
 
 if ChatOpenAI is not None:
@@ -282,6 +291,7 @@ def create_llm(
     api_key: str | None = None,
     temperature: float | None = 0.0,
     max_tokens: int | None = None,
+    session_id: str = "",
     **kwargs,
 ) -> BaseChatModel:
     """Create a LangChain chat model for the given provider.
@@ -294,6 +304,8 @@ def create_llm(
         temperature: Sampling temperature (default 0.0 for deterministic output).
             None omits it from the request, for models that reject it.
         max_tokens: Maximum output tokens (optional, model default if not set)
+        session_id: Conversation id the clients belong to, so one tab's Stop
+            cannot cancel another tab's stream.
         **kwargs: Additional arguments passed to the model constructor
 
     Returns:
@@ -335,7 +347,9 @@ def create_llm(
         # the in-flight request by closing them.
         http_client = httpx.Client()
         http_async_client = httpx.AsyncClient()
-        _set_current_llm_clients(sync_client=http_client, async_client=http_async_client)
+        _set_current_llm_clients(
+            session_id, sync_client=http_client, async_client=http_async_client
+        )
 
         options = {}
         if temperature is not None:
@@ -362,8 +376,10 @@ def create_llm(
         raise LLMFactoryError(f"Unknown provider: {provider}")
 
 
-def create_llm_from_config(config: "ChatConfig") -> BaseChatModel:
-    """Convenience: create LLM from a ChatConfig object."""
+def create_llm_from_config(
+    config: "ChatConfig", session_id: str = ""
+) -> BaseChatModel:
+    """Convenience: create LLM from a ChatConfig object for one session."""
     llm = create_llm(
         provider=config.provider,
         model=config.system_model,
@@ -371,6 +387,7 @@ def create_llm_from_config(config: "ChatConfig") -> BaseChatModel:
         api_key=config.api_key,
         temperature=config.temperature,
         max_tokens=config.max_tokens,
+        session_id=session_id,
     )
-    _register_cached_llm(llm)
+    _register_cached_llm(session_id, llm)
     return llm

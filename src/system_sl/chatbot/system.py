@@ -5,10 +5,10 @@ using a configurable LLM backend (Google Gemini or OpenAI-compatible).
 """
 
 import logging
+import threading
 from dataclasses import replace
 from datetime import date
 from typing import Any, Callable, Optional
-from functools import lru_cache
 import re
 
 logger = logging.getLogger(__name__)
@@ -738,57 +738,47 @@ def _maybe_reset_on_config_change() -> None:
         reset_agent_cache()
 
 
-@lru_cache(maxsize=1)
-def _get_cached_llm():
-    """Build (once) and return the shared LLM based on current config.
-
-    Construction is deferred until first use so that config is loaded
-    and any required API keys are available.
-    """
-    config = load_config()
-    errors = validate_config(config)
-    if errors:
-        raise LLMFactoryError("; ".join(errors))
-    return create_llm_from_config(config)
+# Agents (and their LLMs) are cached per (model, conversation). The model part
+# keeps a per-conversation dropdown choice across turns; the session part gives
+# each open chat tab its own LLM instance and HTTP clients, so two tabs can
+# stream in parallel and Stop in one only cancels that tab's request.
+_agent_cache: dict[tuple[str, str], tuple] = {}
+_agent_cache_lock = threading.RLock()
 
 
-def build_agent_for_model(model_name: str):
-    """Return the agent for ``model_name`` and its LLM, as ``(agent, llm)``.
+def _session_key(session_id: str | None) -> str:
+    return session_id or ""
 
-    Built once per model and cached. The config file is checked first on
-    every call: if it was changed outside the app (another window, an
-    editor), the cache is dropped so the new settings take effect. The check
+
+def build_agent_for_model(model_name: str, session_id: str = ""):
+    """Return ``(agent, llm)`` for ``model_name`` in conversation ``session_id``.
+
+    Built once per model *and* session and cached. The config file is checked
+    first on every call: if it was changed outside the app (another window, an
+    editor), all caches are dropped so the new settings take effect. The check
     has to sit in front of the cache — inside a cached builder it would only
     ever run on the first build.
     """
     _maybe_reset_on_config_change()
-    return _build_agent_for_model(model_name)
+    key = (model_name, _session_key(session_id))
+    with _agent_cache_lock:
+        cached = _agent_cache.get(key)
+    if cached is not None:
+        return cached
 
-
-@lru_cache(maxsize=8)
-def _build_agent_for_model(model_name: str):
-    """Build (once per model) an agent and return ``(agent, llm)``.
-
-    Every agent shares the one process-wide checkpointer, so switching models
-    continues the same conversation instead of starting from empty state.
-    The LLM is returned alongside because the chat panel has to know which
-    HTTP clients belong to the model that is about to answer, to cancel a
-    stream on Stop.
-    """
     config = load_config()
-
-    # LLMFactoryError is raised unchanged so callers can tell "no API key
-    # configured" apart from a genuine failure. The chat panel uses that to
-    # offer the settings dialog instead of showing a raw error.
-    if model_name == config.system_model:
-        llm = _get_cached_llm()
+    # A model picked in the dropdown is a per-conversation override; it must
+    # never be written into the saved default. Building the default this way
+    # too gives it exactly one LLM per session (with session-owned clients).
+    override = replace(config, system_model=model_name)
+    errors = validate_config(override)
+    if errors:
+        raise LLMFactoryError("; ".join(errors))
+    # Keep the legacy one-argument call for the default session; tests and
+    # non-GUI callers patch this factory with a single-argument stub.
+    if session_id:
+        llm = create_llm_from_config(override, session_id=session_id)
     else:
-        # A model picked in the dropdown is a per-conversation override; it
-        # must never be written into the saved default.
-        override = replace(config, system_model=model_name)
-        errors = validate_config(override)
-        if errors:
-            raise LLMFactoryError("; ".join(errors))
         llm = create_llm_from_config(override)
 
     # Build system prompt with optional addendum
@@ -804,7 +794,10 @@ def _build_agent_for_model(model_name: str):
         middleware=[make_context_middleware()],
         checkpointer=get_checkpointer(),
     )
-    return agent, llm
+    result = (agent, llm)
+    with _agent_cache_lock:
+        _agent_cache[key] = result
+    return result
 
 
 def get_system_agent():
@@ -826,14 +819,35 @@ def get_system_agent_for_model(model_name: str):
     return build_agent_for_model(model_name)[0]
 
 
-# Force rebuild of agent when config changes
-def reset_agent_cache() -> None:
-    """Clear the cached agents and LLMs. Call after config changes.
+# Force rebuild of agents when config changes or a tab's reply is stopped.
+def reset_agent_cache(
+    model_name: str | None = None, session_id: str | None = None
+) -> None:
+    """Clear cached agents and LLMs, optionally scoped to one tab/model.
+
+    ``session_id`` lets a chat tab evict only its own agent after Stop: other
+    tabs keep streaming through their own LLM clients. With neither argument
+    (a config change or settings save) everything is rebuilt.
 
     The checkpointer is intentionally left alone: the conversation memory is
     not an agent cache entry, and dropping it would erase every conversation.
     """
     from system_sl.chatbot.llm_factory import clear_cached_llm
-    _get_cached_llm.cache_clear()
-    _build_agent_for_model.cache_clear()
-    clear_cached_llm()
+
+    with _agent_cache_lock:
+        if model_name is None and session_id is None:
+            _agent_cache.clear()
+        else:
+            wanted_session = (
+                _session_key(session_id) if session_id is not None else None
+            )
+            for key in list(_agent_cache):
+                if model_name is not None and key[0] != model_name:
+                    continue
+                if wanted_session is not None and key[1] != wanted_session:
+                    continue
+                _agent_cache.pop(key, None)
+    # There is no model-keyed LLM registry; only clear it when the whole app
+    # or one specific conversation is being invalidated.
+    if session_id is not None or model_name is None:
+        clear_cached_llm(session_id)
