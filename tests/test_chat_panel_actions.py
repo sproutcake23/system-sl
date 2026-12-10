@@ -48,7 +48,7 @@ def panel(tmp_path, monkeypatch):
     memory_mod.close_checkpointer()
     model = _Model(replies=[])
 
-    def build_agent_for_model(_name):
+    def build_agent_for_model(_name, session_id=""):
         agent = create_agent(
             model=model,
             tools=[],
