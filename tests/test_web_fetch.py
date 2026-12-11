@@ -43,13 +43,17 @@ class FakeSession:
         return self.routes[url]
 
 
+def _allow_all(url):
+    return True
+
+
 def _robots(session):
-    return RobotsPolicy(session=session)
+    return RobotsPolicy(session=session, url_guard=_allow_all)
 
 
 def test_fetch_extracts_text_title_and_links():
     session = FakeSession({"https://example.com/article": FakeResponse(ARTICLE_HTML.encode())})
-    page = fetch_page("https://example.com/article", session=session, robots=_robots(session))
+    page = fetch_page("https://example.com/article", session=session, robots=_robots(session), url_guard=_allow_all)
     assert page.ok
     assert page.title == "Example Article"
     assert "sufficiently long paragraph" in page.text
@@ -72,7 +76,15 @@ def test_redirect_into_private_address_is_blocked():
             )
         }
     )
-    page = fetch_page("https://example.com/jump", session=session, robots=_robots(session))
+    def _not_private(url):
+        return not url.startswith(("http://127.", "http://169.254."))
+
+    page = fetch_page(
+        "https://example.com/jump",
+        session=session,
+        robots=RobotsPolicy(session=session, url_guard=_not_private),
+        url_guard=_not_private,
+    )
     assert not page.ok
     assert "non-public" in page.error
 
@@ -86,7 +98,7 @@ def test_run_web_fetch_formats_block():
 
     original = wf.fetch_page
     wf.fetch_page = lambda url, **kw: fetch_page(
-        url, session=session, robots=_robots(session)
+        url, session=session, robots=_robots(session), url_guard=_allow_all
     )
     try:
         out = wf.run_web_fetch("https://example.com/article")
@@ -100,3 +112,24 @@ def test_run_web_fetch_formats_block():
 def test_run_web_fetch_never_raises_on_network_error():
     out = run_web_fetch("https://nonexistent.invalid.example/page", timeout=1)
     assert "Web fetch failed" in out
+
+def test_hanging_dns_guard_times_out_instead_of_hanging():
+    import time
+
+    def hanging_guard(url):
+        time.sleep(30)
+        return True
+
+    session = FakeSession({})
+    started = time.monotonic()
+    page = fetch_page(
+        "https://example.com/article",
+        session=session,
+        robots=_robots(session),
+        url_guard=hanging_guard,
+    )
+    elapsed = time.monotonic() - started
+    assert not page.ok
+    assert "timed out" in page.error
+    assert elapsed < 15
+    assert session.calls == []

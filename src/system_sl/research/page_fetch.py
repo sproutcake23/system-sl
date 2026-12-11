@@ -16,6 +16,7 @@ from __future__ import annotations
 import html
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from urllib.parse import urljoin
@@ -36,7 +37,39 @@ _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _TAG_RE = re.compile(r"<[^>]+>")
 # One process-wide robots cache: hosts recur across a research crawl and
 # re-reading robots.txt per page would hammer the same file.
-_DEFAULT_ROBOTS = RobotsPolicy()
+_DEFAULT_ROBOTS = RobotsPolicy(url_guard=lambda url: _bounded_guard(is_public_url, url))
+
+
+def _bounded_guard(guard, url: str, timeout: float = 10.0) -> bool:
+    """Run a URL guard with a hard time bound; a stuck DNS lookup is a block.
+
+    ``socket.getaddrinfo`` has no timeout parameter, and a degraded
+    resolver can hang it for minutes — long past every fetch deadline
+    built on top of it. The lookup runs on a daemon thread: on timeout we
+    treat the URL as blocked and move on (the orphaned thread finishes or
+    dies with the process; a handful of stuck threads per crawl is the
+    accepted cost).
+    """
+    result: dict[str, bool] = {}
+
+    def run() -> None:
+        try:
+            result["ok"] = bool(guard(url))
+        except Exception:
+            result["ok"] = False
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        logger.warning("URL guard timed out after %.0fs for %r", timeout, url)
+        return False
+    return result.get("ok", False)
+
+
+def is_public_url_bounded(url: str, timeout: float = 10.0) -> bool:
+    """``is_public_url`` with the DNS lookup time-bounded (see _bounded_guard)."""
+    return _bounded_guard(is_public_url, url, timeout=timeout)
 
 
 @dataclass
@@ -101,8 +134,8 @@ def fetch_page(
     if not url:
         page.error = "empty URL"
         return page
-    if not url_guard(url):
-        page.error = "URL is not a public address"
+    if not _bounded_guard(url_guard, url):
+        page.error = "URL is not a public address (or DNS lookup timed out)"
         return page
 
     policy = robots if robots is not None else _DEFAULT_ROBOTS
@@ -118,7 +151,7 @@ def fetch_page(
         current = url
         response = None
         for _hop in range(MAX_REDIRECTS + 1):
-            if not url_guard(current):
+            if not _bounded_guard(url_guard, current):
                 page.error = "redirected to a non-public address"
                 page.final_url = current
                 return page

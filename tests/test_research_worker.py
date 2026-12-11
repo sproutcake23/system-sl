@@ -39,6 +39,7 @@ def _fake_fetch(url, **kwargs):
 
 def test_static_bfs_same_domain_depth_and_dedupe(monkeypatch):
     monkeypatch.setattr(worker, "fetch_page", _fake_fetch)
+    monkeypatch.setattr(worker, "is_public_url_bounded", lambda url: True)
     job = {
         "seeds": ["https://example.com/"],
         "engine": "static",
@@ -54,6 +55,7 @@ def test_static_bfs_same_domain_depth_and_dedupe(monkeypatch):
 
 def test_static_bfs_respects_max_pages(monkeypatch):
     monkeypatch.setattr(worker, "fetch_page", _fake_fetch)
+    monkeypatch.setattr(worker, "is_public_url_bounded", lambda url: True)
     job = {
         "seeds": ["https://example.com/"],
         "engine": "static",
@@ -67,6 +69,9 @@ def test_static_bfs_respects_max_pages(monkeypatch):
 
 def test_private_seed_is_skipped(monkeypatch):
     monkeypatch.setattr(worker, "fetch_page", _fake_fetch)
+    monkeypatch.setattr(
+        worker, "is_public_url_bounded", lambda url: "127.0.0.1" not in url
+    )
     job = {
         "seeds": ["http://127.0.0.1/secret"],
         "engine": "static",
@@ -105,3 +110,12 @@ def test_crawl4ai_result_page_normalisation():
 
     page = worker._result_page(Result(), max_chars=100)
     assert page == {"url": "https://example.com/", "title": "T", "text": "fit text"}
+
+def test_clear_loader_path_env_removes_library_paths(monkeypatch):
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/bundle/_internal")
+    monkeypatch.setenv("DYLD_LIBRARY_PATH", "/bundle/_internal")
+    worker._clear_loader_path_env()
+    import os
+
+    assert "LD_LIBRARY_PATH" not in os.environ
+    assert "DYLD_LIBRARY_PATH" not in os.environ

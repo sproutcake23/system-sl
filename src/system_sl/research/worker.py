@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import importlib.metadata
 import importlib.util
 import json
@@ -43,9 +44,22 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from system_sl.intel.extraction import extract_readable_text
-from system_sl.intel.net_safety import is_public_url
 from system_sl.research.browser_detect import BrowserChoice, detect_system_browser
-from system_sl.research.page_fetch import FetchedPage, extract_links, fetch_page
+from system_sl.research.page_fetch import FetchedPage, extract_links, fetch_page, is_public_url_bounded
+
+
+def _clear_loader_path_env() -> None:
+    """Drop LD_LIBRARY_PATH/DYLD_LIBRARY_PATH from the worker environment.
+
+    The PyInstaller bootloader points these at the bundle's ``_internal``
+    dir so bundled libraries resolve. External browsers inherit the
+    environment, so a system Chromium then loads the bundle's (older,
+    CI-built) ``libbrotlidec.so.1`` instead of the distro one and dies
+    with an undefined-symbol error. The worker's own libraries are found
+    via RUNPATH, so clearing the variables only affects child browsers.
+    """
+    for var in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
+        os.environ.pop(var, None)
 
 
 def _emit_progress(payload: dict) -> None:
@@ -127,7 +141,7 @@ async def _crawl_crawl4ai(job: dict, deadline: float, progress) -> list[dict]:
         for seed in job.get("seeds") or []:
             if time.monotonic() > deadline or len(pages) >= max_pages:
                 break
-            if not is_public_url(seed):
+            if not is_public_url_bounded(seed):
                 continue
             progress({"url": seed, "pages": len(pages), "engine": "crawl4ai"})
             results = await crawler.arun(url=seed, config=run_config)
@@ -162,7 +176,7 @@ async def _bfs(job: dict, deadline: float, progress, fetch_one) -> list[dict]:
         seen.add(url)
         attempted += 1
         progress({"url": url, "pages": len(pages), "attempted": attempted})
-        if not is_public_url(url):
+        if not is_public_url_bounded(url):
             continue
         page: FetchedPage = await fetch_one(url)
         if page.error or not page.text:
@@ -187,7 +201,12 @@ async def _crawl_playwright(job: dict, deadline: float, progress) -> list[dict]:
     browser = BrowserChoice.from_dict(job.get("browser"))
     page_timeout_ms = int(min(30.0, max(1.0, float(job.get("timeout_s") or 30))) * 1000)
 
-    launch_kwargs: dict = {"headless": True}
+    launch_kwargs: dict = {
+        "headless": True,
+        # Belt and braces alongside _clear_loader_path_env(): never let the
+        # bundle's library path leak into an external browser process.
+        "env": {**os.environ, "LD_LIBRARY_PATH": "", "DYLD_LIBRARY_PATH": ""},
+    }
     if browser.kind == "executable" and browser.executable_path:
         launch_kwargs["executable_path"] = browser.executable_path
     elif browser.kind == "channel" and browser.channel:
@@ -280,6 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--job", help="Path to the JSON job file")
     parser.add_argument("--out", help="Path to write the JSON result file")
     parser.add_argument("--check", action="store_true", help="Print capabilities as JSON and exit")
+    _clear_loader_path_env()
     args = parser.parse_args(argv)
 
     if args.check:
