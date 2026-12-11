@@ -125,3 +125,51 @@ def test_extract_preserves_executable_bits_without_setuid(tmp_path):
     assert node_mode & stat_mod.S_IXUSR
     sneaky_mode = (dest / "sneaky").stat().st_mode
     assert not sneaky_mode & stat_mod.S_ISUID
+
+
+class _FakeHTTPResponse:
+    def __init__(self, chunks, status=200, total=None, stall_after=False):
+        self._chunks = list(chunks)
+        self.status = status
+        self.headers = {"Content-Length": str(total)} if total is not None else {}
+        self._stall_after = stall_after
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, _n=-1):
+        if self._stall_after and not self._chunks:
+            self._stall_after = False
+            raise TimeoutError("read timed out")
+        if self._chunks:
+            return self._chunks.pop(0)
+        return b""
+
+
+def test_download_resumes_after_stall(tmp_path, monkeypatch):
+    data = b"0123456789"
+    responses = [
+        _FakeHTTPResponse([data[:4]], status=200, total=len(data), stall_after=True),
+        _FakeHTTPResponse([data[4:]], status=206, total=len(data) - 4),
+    ]
+    seen_ranges = []
+
+    def fake_urlopen(request, timeout=None):
+        seen_ranges.append(request.headers.get("Range"))
+        return responses.pop(0)
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", fake_urlopen)
+    dest = tmp_path / "worker.tar.gz"
+    progress = []
+    installer.download(
+        "https://example.invalid/worker.tar.gz",
+        dest,
+        progress_cb=lambda done, total: progress.append(done),
+    )
+    assert dest.read_bytes() == data
+    assert seen_ranges[0] is None
+    assert seen_ranges[1] == "bytes=4-"
+    assert progress[-1] == len(data)

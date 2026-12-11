@@ -161,37 +161,65 @@ def download(
     progress_cb=None,
     cancel_event: threading.Event | None = None,
     max_bytes: int = MAX_ARCHIVE_BYTES,
+    max_attempts: int = 6,
 ) -> Path:
-    """Fetch ``url`` to ``dest``, reporting (done_bytes, total_bytes|None)."""
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "system-sl/research-worker-installer"}
+    """Fetch ``url`` to ``dest``, reporting (done_bytes, total_bytes|None).
+
+    The worker archive is ~200 MB, so a dropped connection must not restart
+    it from zero: failed attempts resume with an HTTP Range request. The
+    socket timeout (30 s of silence) only detects a stall; the retry is
+    what makes progress. Integrity is unaffected — the caller still
+    verifies the pinned SHA-256 over the completed file and fails closed.
+    """
+    done = 0
+    total: int | None = None
+    last_exc: Exception | None = None
+    for _attempt in range(max_attempts):
+        if cancel_event is not None and cancel_event.is_set():
+            raise ResearchInstallError("Download cancelled")
+        headers = {"User-Agent": "system-sl/research-worker-installer"}
+        if done:
+            headers["Range"] = f"bytes={done}-"
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                status = getattr(response, "status", 200) or 200
+                if done and status == 200:
+                    # Server ignored the Range request: start over cleanly.
+                    done = 0
+                total_header = response.headers.get("Content-Length")
+                try:
+                    length = int(total_header) if total_header else None
+                except ValueError:
+                    length = None
+                if length is not None:
+                    total = done + length if status == 206 else length
+                mode = "ab" if done else "wb"
+                with open(dest, mode) as handle:
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise ResearchInstallError("Download cancelled")
+                        chunk = response.read(256 * 1024)
+                        if not chunk:
+                            break
+                        done += len(chunk)
+                        if done > max_bytes:
+                            raise ResearchInstallError("Download is larger than expected")
+                        handle.write(chunk)
+                        if progress_cb:
+                            progress_cb(done, total)
+            return dest
+        except ResearchInstallError:
+            raise
+        except Exception as exc:
+            if getattr(exc, "code", None) == 416 and done:
+                return dest  # Range not satisfiable: already complete
+            last_exc = exc
+            if cancel_event is not None and cancel_event.is_set():
+                raise ResearchInstallError("Download cancelled") from exc
+    raise ResearchInstallError(
+        f"Download failed after {max_attempts} attempts: {last_exc}"
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            total_header = response.headers.get("Content-Length")
-            try:
-                total = int(total_header) if total_header else None
-            except ValueError:
-                total = None
-            done = 0
-            with open(dest, "wb") as handle:
-                while True:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise ResearchInstallError("Download cancelled")
-                    chunk = response.read(256 * 1024)
-                    if not chunk:
-                        break
-                    done += len(chunk)
-                    if done > max_bytes:
-                        raise ResearchInstallError("Download is larger than expected")
-                    handle.write(chunk)
-                    if progress_cb:
-                        progress_cb(done, total)
-    except ResearchInstallError:
-        raise
-    except Exception as exc:
-        raise ResearchInstallError(f"Download failed: {exc}") from exc
-    return dest
 
 
 def _sha256_file(path: Path) -> str:
