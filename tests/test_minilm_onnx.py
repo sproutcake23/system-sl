@@ -169,4 +169,6 @@ def test_resolve_downloads_missing_files_with_progress(tmp_path, monkeypatch):
     assert (root / "onnx" / "model.onnx").read_bytes() == blob.read_bytes()
     assert progress, "download must report progress"
     assert progress[-1][0] == sum(len(v) for v in files.values())
+    assert progress[-1][1] == sum(len(v) for v in files.values())
+    assert all(done <= (total or 0) for done, total in progress if total)
     assert set(served) == set(files)

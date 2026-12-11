@@ -224,7 +224,11 @@ def _fetch_pinned_file(rel: str, progress_cb=None, done_before: int = 0, total_k
                     handle.write(chunk)
                     written += len(chunk)
                     if progress_cb:
-                        progress_cb(done_before + written, total_known or None)
+                        # Include this file's length as soon as its headers
+                        # arrive, so the first (largest) file already drives
+                        # a determinate bar instead of a busy indicator.
+                        effective_total = total_known + (content_length or 0)
+                        progress_cb(done_before + written, effective_total or None)
     except RuntimeError:
         tmp_path.unlink(missing_ok=True)
         raise
