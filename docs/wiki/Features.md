@@ -53,7 +53,7 @@ Each task is placed into an Eisenhower-style quadrant:
 
 ## Embeddings (goal matching)
 
-Uses `all-MiniLM-L6-v2` (via ONNX Runtime) to embed your goal text and task titles/descriptions into 384-dimensional vectors. When you add a task, the SYSTEM compares it to your goals: strong matches are linked automatically, likely matches are suggested for you to confirm, and the resulting alignment feeds the importance score above.
+Uses `all-MiniLM-L6-v2` (via ONNX Runtime) to embed your goal text and task titles/descriptions into 384-dimensional vectors. The weights are not bundled with the app: they are pinned by HuggingFace revision and SHA-256 hash and downloaded once into the local cache on first use — first-time setup needs internet (~91 MB), after which everything works offline. When you add a task, the SYSTEM compares it to your goals: strong matches are linked automatically, likely matches are suggested for you to confirm, and the resulting alignment feeds the importance score above.
 
 ## ActivityWatch Tracking
 

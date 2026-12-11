@@ -81,3 +81,92 @@ def test_model_source_prefers_bundled_dir(tmp_path, monkeypatch):
     monkeypatch.delenv("SYSTEM_SL_MINILM_MODEL", raising=False)
     monkeypatch.setattr(vc.sys, "_MEIPASS", str(tmp_path), raising=False)
     assert vc.model_source() == str(bundled)
+
+def _fake_pins(files, monkeypatch):
+    import hashlib
+
+    pins = {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
+    monkeypatch.setattr(vc, "HF_MODEL_FILES", pins)
+    return pins
+
+
+def test_resolve_uses_complete_local_cache_without_download(tmp_path, monkeypatch):
+    files = {"onnx/model.onnx": b"model-bytes", "tokenizer.json": b"tok"}
+    _fake_pins(files, monkeypatch)
+    root = (
+        tmp_path
+        / "hub"
+        / "models--sentence-transformers--all-MiniLM-L6-v2"
+        / "snapshots"
+        / "rev123"
+    )
+    for rel, data in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def fake_hf_download(repo, rel, revision=None, local_files_only=False):
+        return str(root / rel)
+
+    def boom(*args, **kwargs):
+        raise AssertionError("must not download when the cache is complete")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", fake_hf_download)
+    monkeypatch.setattr("huggingface_hub.snapshot_download", boom)
+    assert vc._resolve_model_dir() == root
+
+
+def test_resolve_downloads_missing_files_with_progress(tmp_path, monkeypatch):
+    import io
+
+    files = {"onnx/model.onnx": b"model-bytes", "tokenizer.json": b"tok"}
+    pins = _fake_pins(files, monkeypatch)
+    cache_root = tmp_path / "hub"
+    monkeypatch.setattr(vc, "_hub_cache_root", lambda: cache_root)
+
+    def missing(repo, rel, revision=None, local_files_only=False):
+        raise OSError("not cached")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", missing)
+
+    class Response:
+        def __init__(self, data):
+            self._buf = io.BytesIO(data)
+            self.headers = {"Content-Length": str(len(data))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, n=-1):
+            return self._buf.read(n)
+
+    served = []
+
+    def fake_urlopen(request, timeout=None):
+        url = request.full_url
+        rel = url.split(f"/{vc.HF_MODEL_REVISION}/", 1)[1]
+        served.append(rel)
+        return Response(files[rel])
+
+    monkeypatch.setattr(vc.urllib.request, "urlopen", fake_urlopen)
+
+    progress = []
+    root = vc._resolve_model_dir(
+        progress_cb=lambda done, total: progress.append((done, total))
+    )
+    assert (root / "onnx" / "model.onnx").read_bytes() == b"model-bytes"
+    assert (root / "tokenizer.json").read_bytes() == b"tok"
+    blob = (
+        cache_root
+        / "models--sentence-transformers--all-MiniLM-L6-v2"
+        / "blobs"
+        / pins["onnx/model.onnx"]
+    )
+    assert blob.is_file()
+    assert (root / "onnx" / "model.onnx").read_bytes() == blob.read_bytes()
+    assert progress, "download must report progress"
+    assert progress[-1][0] == sum(len(v) for v in files.values())
+    assert set(served) == set(files)

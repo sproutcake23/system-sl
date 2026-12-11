@@ -136,19 +136,10 @@ for package in (
     binaries += package_binaries
     hiddenimports += package_imports
 
-# Ship the model itself so a frozen build works offline. release.yml downloads
-# it into vendor/models; vector_converter.model_source() looks for it under
-# sys._MEIPASS/models/all-MiniLM-L6-v2-onnx.
-MINILM_MODEL = ROOT / "vendor" / "models" / "all-MiniLM-L6-v2-onnx"
-MINILM_BUNDLE_DIR = Path("models") / "all-MiniLM-L6-v2-onnx"
-if MINILM_MODEL.is_dir():
-    datas.append((str(MINILM_MODEL), str(MINILM_BUNDLE_DIR)))
-else:
-    print(
-        "[build] WARNING: vendor/models/all-MiniLM-L6-v2-onnx is missing; the frozen "
-        "build will download the model from HuggingFace on first run",
-        file=sys.stderr,
-    )
+# The embedding model is NOT bundled (it was ~90 MB of every artifact).
+# vector_converter pins the HuggingFace revision + per-file SHA-256 hashes
+# and resolves the files from the local hub cache, downloading once on
+# first use. Nothing to add here.
 
 # pillow-heif loads libheif from a sibling directory rather than importing it,
 # so PyInstaller's scanner does not find it. Copy it in explicitly or HEIC

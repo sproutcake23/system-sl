@@ -105,6 +105,25 @@ class _AWInstallWorker(QObject):
         self.finished.emit(result)
 
 
+class _ModelWarmupWorker(QObject):
+    """Loads the embedder off the GUI thread, reporting download progress."""
+
+    progress = Signal(int, int)
+    failed = Signal(str)
+
+    def run(self) -> None:
+        def _progress(done: int, total: int | None) -> None:
+            self.progress.emit(done, total or 0)
+
+        try:
+            from system_sl.core.vector_converter import get_shared_model
+
+            get_shared_model(progress_cb=_progress)
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            return
+
+
 class _GoogleSyncWorker(QObject):
     """Runs the Google Tasks sync off the UI thread, since sign-in can wait on the browser."""
 
@@ -174,6 +193,9 @@ class MainWindow(QMainWindow):
         self._aw_install_thread = None
         self._aw_install_worker = None
         self._aw_install_dialog = None
+        self._model_warmup_thread = None
+        self._model_warmup_worker = None
+        self._model_warmup_dialog = None
         self._allow_exit = False
         self._shutting_down = False
         self.close_to_tray_enabled = self.settings.value(
@@ -1097,6 +1119,58 @@ class MainWindow(QMainWindow):
         self._aw_install_worker = None
         self._aw_install_thread = None
 
+    def _start_model_warmup(self) -> None:
+        if self._model_warmup_thread is not None:
+            return
+        self._model_warmup_worker = _ModelWarmupWorker()
+        self._model_warmup_thread = new_worker_thread(self._model_warmup_worker)
+        self._model_warmup_worker.progress.connect(self._on_model_warmup_progress)
+        self._model_warmup_worker.failed.connect(self._on_model_warmup_failed)
+        self._model_warmup_thread.finished.connect(self._cleanup_model_warmup)
+        self._model_warmup_thread.start()
+
+    def _on_model_warmup_progress(self, done: int, total: int) -> None:
+        # The dialog appears only when a download is actually running:
+        # a warm cache (or local model dir) loads silently in the thread.
+        dialog = self._model_warmup_dialog
+        if dialog is None:
+            dialog = QProgressDialog(
+                "Downloading the embedding model (one-time setup, needs internet)...",
+                None,
+                0,
+                0,
+                self,
+            )
+            dialog.setWindowTitle("First-time setup")
+            dialog.setCancelButton(None)
+            dialog.setMinimumWidth(360)
+            self._model_warmup_dialog = dialog
+            dialog.show()
+        if total > 0:
+            dialog.setMaximum(100)
+            dialog.setValue(min(100, int(done * 100 / total)))
+        dialog.setLabelText(
+            "Downloading the embedding model (one-time setup, needs internet)... "
+            f"{done // (1024 * 1024)} MB"
+        )
+
+    def _on_model_warmup_failed(self, message: str) -> None:
+        QMessageBox.warning(
+            self,
+            "Embedding model download failed",
+            f"{message}\n\nGoal matching needs a one-time ~91 MB model "
+            "download, so first-time setup needs an internet connection. "
+            "Reconnect and restart THE SYSTEM to retry; everything else "
+            "works offline in the meantime.",
+        )
+
+    def _cleanup_model_warmup(self) -> None:
+        if self._model_warmup_dialog is not None:
+            self._model_warmup_dialog.close()
+            self._model_warmup_dialog = None
+        self._model_warmup_worker = None
+        self._model_warmup_thread = None
+
     def sync_google_tasks(self):
         if self._sync_thread is not None:
             self._sync_cancel.set()
@@ -1276,25 +1350,21 @@ def _run_vector_check():
         from system_sl.core.vector_converter import (
             SENTENCE_TRANSFORMER_MODEL,
             _setup_instance,
-            model_source,
         )
 
         description = SENTENCE_TRANSFORMER_MODEL
-        source = model_source()
-        if not Path(source).is_dir():
-            # In a release build the model must be bundled. Falling back to the
-            # HuggingFace id means the app would need the network on first run.
-            problems.append(f"model is not bundled (resolved to {source!r})")
-        else:
-            model = _setup_instance.get_model()
-            vector = model.encode(
-                "build the priority engine", normalize_embeddings=True
-            )
-            if len(vector) != 384:
-                problems.append(f"embedding dimension {len(vector)} != 384")
-            norm = float((vector ** 2).sum() ** 0.5)
-            if abs(norm - 1.0) > 1e-3:
-                problems.append(f"embedding is not normalized (norm={norm:.4f})")
+        # The model is not bundled; the embedder resolves the pinned files
+        # from the HuggingFace cache (downloading once on first use). This
+        # gate proves the bundled onnxruntime/tokenizers actually load.
+        model = _setup_instance.get_model()
+        vector = model.encode(
+            "build the priority engine", normalize_embeddings=True
+        )
+        if len(vector) != 384:
+            problems.append(f"embedding dimension {len(vector)} != 384")
+        norm = float((vector ** 2).sum() ** 0.5)
+        if abs(norm - 1.0) > 1e-3:
+            problems.append(f"embedding is not normalized (norm={norm:.4f})")
 
         try:
             import spacy  # noqa: F401
@@ -1363,25 +1433,6 @@ def _run_gui_check():
     _finish_check("--check-gui", not problems, details)
 
 
-def _warm_embedding_model() -> None:
-    """Pre-load the MiniLM embedder off the GUI thread.
-
-    Task/goal creation embeds synchronously; without this the first such
-    action pays session creation (and, on a cold HuggingFace cache, a
-    ~90 MB download) as a frozen window. Failures are logged only -- the
-    embedder simply loads again on first real use.
-    """
-    try:
-        from system_sl.core.vector_converter import get_shared_model
-
-        get_shared_model()
-    except Exception:
-        logging.getLogger(__name__).warning(
-            "Embedding model warm-up failed; it will load on first use",
-            exc_info=True,
-        )
-
-
 def main():
     from system_sl.utils.logging_setup import configure_logging
 
@@ -1446,9 +1497,7 @@ def main():
     try:
         main_window = MainWindow()
         main_window.show()
-        threading.Thread(
-            target=_warm_embedding_model, name="minilm-warmup", daemon=True
-        ).start()
+        main_window._start_model_warmup()
         main_window._check_for_updates()
         if should_offer_install(supported=aw_support_status().supported):
             QTimer.singleShot(800, main_window._maybe_offer_aw_install)
