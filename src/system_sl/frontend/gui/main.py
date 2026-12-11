@@ -1363,6 +1363,25 @@ def _run_gui_check():
     _finish_check("--check-gui", not problems, details)
 
 
+def _warm_embedding_model() -> None:
+    """Pre-load the MiniLM embedder off the GUI thread.
+
+    Task/goal creation embeds synchronously; without this the first such
+    action pays session creation (and, on a cold HuggingFace cache, a
+    ~90 MB download) as a frozen window. Failures are logged only -- the
+    embedder simply loads again on first real use.
+    """
+    try:
+        from system_sl.core.vector_converter import get_shared_model
+
+        get_shared_model()
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Embedding model warm-up failed; it will load on first use",
+            exc_info=True,
+        )
+
+
 def main():
     from system_sl.utils.logging_setup import configure_logging
 
@@ -1427,6 +1446,9 @@ def main():
     try:
         main_window = MainWindow()
         main_window.show()
+        threading.Thread(
+            target=_warm_embedding_model, name="minilm-warmup", daemon=True
+        ).start()
         main_window._check_for_updates()
         if should_offer_install(supported=aw_support_status().supported):
             QTimer.singleShot(800, main_window._maybe_offer_aw_install)

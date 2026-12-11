@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -54,13 +55,27 @@ def _model_dim(model) -> int:
     return VECTOR_DIM
 
 
+def _repo_model_dir() -> Path | None:
+    """The release-downloaded model under ``vendor/models/`` in a checkout."""
+    candidate = (
+        Path(__file__).resolve().parents[3]
+        / "vendor"
+        / "models"
+        / ONNX_MODEL_DIRNAME
+    )
+    return candidate if candidate.is_dir() else None
+
+
 def model_source() -> str:
     """Return the ONNX model path (or HuggingFace id) to load from.
 
     Precedence:
     1. ``SYSTEM_SL_MINILM_MODEL`` -- an explicit local model directory.
     2. The model shipped inside a frozen build (``sys._MEIPASS/models/...``).
-    3. The HuggingFace model id, downloaded once and cached (dev installs).
+    3. The copy downloaded into a source checkout (``vendor/models/...``),
+       which release builds populate anyway -- loading it avoids a ~90 MB
+       download (and a frozen UI) on the first embed of a dev run.
+    4. The HuggingFace model id, downloaded once and cached (dev installs).
     """
     override = os.environ.get("SYSTEM_SL_MINILM_MODEL")
     if override and Path(override).is_dir():
@@ -76,6 +91,10 @@ def model_source() -> str:
             "HuggingFace id (needs network on first run).",
             bundled,
         )
+
+    repo_dir = _repo_model_dir()
+    if repo_dir is not None:
+        return str(repo_dir)
 
     return HF_MODEL_ID
 
@@ -166,6 +185,7 @@ class Setup:
     """Lazy loader for the process-wide shared embedder."""
 
     _st_model = None
+    _lock = threading.Lock()
 
     def __init__(self) -> None:
         pass
@@ -174,7 +194,21 @@ class Setup:
         return Path(get_tasks_file_path(filename))
 
     def get_model(self):
-        """Return the shared embedder, loading it on first call."""
+        """Return the shared embedder, loading it on first call.
+
+        Thread-safe: a background warm-up at startup and a GUI-thread embed
+        racing each other share one load instead of building two sessions
+        (the loser still waits for the load, but starts from a warm cache
+        in the common case).
+        """
+        if self._st_model is not None:
+            return self._st_model
+        with self._lock:
+            if self._st_model is not None:
+                return self._st_model
+            return self._load_model()
+
+    def _load_model(self):
         if self._st_model is None:
             _quiet_hf_progress()
             try:

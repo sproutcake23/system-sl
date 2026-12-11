@@ -66,6 +66,15 @@ def test_model_source_env_override_wins(tmp_path, monkeypatch):
     assert vc.model_source() == str(tmp_path)
 
 
+def test_model_source_falls_back_to_repo_vendor_dir(tmp_path, monkeypatch):
+    vendor = tmp_path / "vendor" / "models" / vc.ONNX_MODEL_DIRNAME
+    vendor.mkdir(parents=True)
+    monkeypatch.delenv("SYSTEM_SL_MINILM_MODEL", raising=False)
+    monkeypatch.setattr(vc.sys, "_MEIPASS", str(tmp_path / "no-bundle"), raising=False)
+    monkeypatch.setattr(vc, "_repo_model_dir", lambda: vendor)
+    assert vc.model_source() == str(vendor)
+
+
 def test_model_source_prefers_bundled_dir(tmp_path, monkeypatch):
     bundled = tmp_path / "models" / vc.ONNX_MODEL_DIRNAME
     bundled.mkdir(parents=True)
