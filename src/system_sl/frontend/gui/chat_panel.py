@@ -2181,7 +2181,14 @@ class ChatPanel(QWidget):
 
     def _add_attachments(self, paths: list[Path]) -> None:
         """Add file paths to attachments and update chip UI."""
+        from system_sl.utils.private_paths import is_activity_path
+
         for path in paths:
+            if is_activity_path(path):
+                self.attachment_notice.emit(
+                    "ActivityWatch data is private and cannot be attached to a chat."
+                )
+                continue
             if path not in self._attachments:
                 self._attachments.append(path)
         self._update_attach_chips()

@@ -37,6 +37,21 @@ def test_toggle_persists(daemon, monkeypatch):
     assert json.loads(daemon.SETTINGS_FILE.read_text())["enabled"] is True
 
 
+def test_break_threshold_defaults_without_writing_settings(daemon):
+    assert daemon.configured_break_minutes() == daemon.DEFAULT_BREAK_MINUTES
+    assert not daemon.SETTINGS_FILE.exists()
+
+
+def test_break_threshold_persists_and_clamps(daemon):
+    assert daemon.set_break_minutes(15) == 15
+    assert daemon.configured_break_minutes() == 15
+    assert json.loads(daemon.SETTINGS_FILE.read_text())["break_minutes"] == 15
+
+    assert daemon.set_break_minutes(0) == 1
+    assert daemon.set_break_minutes(999) == 120
+    assert daemon.configured_break_minutes() == 120
+
+
 def test_default_port_never_collides_with_upstream(daemon, monkeypatch):
     monkeypatch.setattr(daemon.os, "getuid", lambda: 0, raising=False)
     port = daemon.default_port()
