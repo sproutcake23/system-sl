@@ -42,13 +42,23 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
 
       - name: Install dependencies
         run: uv sync --extra build
 
       # The persona embedding model is shipped inside the binary so ranking
       # works offline. Download it into the path the spec bundles from.
+      - name: Cache MiniLM model
+        id: cache-minilm
+        uses: actions/cache@v7
+        with:
+          path: vendor/models
+          key: minilm-all-MiniLM-L6-v2-v1
+
       - name: Download MiniLM embedding model
+        if: steps.cache-minilm.outputs.cache-hit != 'true'
         run: |
           mkdir -p vendor/models
           uv run python - <<'EOF'
@@ -167,7 +177,7 @@ jobs:
           EOF
 
       - name: Package binary (tar.xz)
-        run: tar -cJf system-sl-linux.tar.xz -C dist system-sl
+        run: tar -I 'xz -T0' -cf system-sl-linux.tar.xz -C dist system-sl
 
       # Makes its own one-folder build, separate from the one-file dist/system-sl.
       - name: Build AppImage
@@ -291,13 +301,23 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
 
       - name: Install dependencies
         run: uv sync --extra build
 
       # The persona embedding model is shipped inside the binary so ranking
       # works offline. Download it into the path the spec bundles from.
+      - name: Cache MiniLM model
+        id: cache-minilm
+        uses: actions/cache@v7
+        with:
+          path: vendor/models
+          key: minilm-all-MiniLM-L6-v2-v1
+
       - name: Download MiniLM embedding model
+        if: steps.cache-minilm.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force vendor/models | Out-Null

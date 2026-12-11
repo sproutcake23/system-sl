@@ -28,6 +28,8 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
 
       # Qt (offscreen), QtMultimedia and the OCR tests need these at runtime.
       - name: Install system libraries for tests
