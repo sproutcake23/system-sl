@@ -363,15 +363,9 @@ QTabWidget#mainTabs > QTabBar::tab:selected {{
     border-top: 2px solid {t['sys_color_primary']};
 }}
 
-QPushButton#newTabButton {{
-    background-color: transparent;
-    border: 1px solid {t['sys_color_border_muted']};
-    padding: 0px;
-}}
-
-QPushButton#newTabButton:hover {{
-    background-color: {t['sys_color_primary_hover']};
-    border: 1px solid {t['sys_color_primary']};
+QLabel#detachedTitle {{
+    color: {t['sys_color_button_text']};
+    font-weight: bold;
 }}
 
 QLabel#settingsHeading {{

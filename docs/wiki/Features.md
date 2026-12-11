@@ -131,7 +131,9 @@ The main window is a browser-style tab workspace. The `+` button (or `Ctrl+T`) o
 
 **Tasks**, **Daily Intel**, **Goals** and **Settings** each open as a single tab. Clicking a sidebar button focuses that tab or opens it if it is not open yet; the sidebar still holds **Google** (once sync is enabled) as a sync action. Press `Ctrl+Shift+S` or click the sidebar toggle to collapse it to a rail of icons; the choice is remembered.
 
-Close a tab with its X or `Ctrl+W`, and move between tabs with `Ctrl+Tab` / `Ctrl+Shift+Tab`. Reopening a feature tab restores its on-screen state, and every Agent tab can still reach its past conversations through its own history dropdown.
+Close a tab with its X or `Ctrl+W`, and move between tabs with `Ctrl+Tab` / `Ctrl+Shift+Tab`. The inline `+` next to the last tab opens a fresh Agent tab. Right-clicking the tab bar offers browser-like options: open a tab in a new window, close this/other tabs, reattach a detached window and reopen a recently closed tab.
+
+Drag a tab out of the tab strip (or choose **Open in New Window**) to turn it into a separate window, so you can work side by side on two conversations or features. Use **Attach to main window** in that window, or the tab bar's menu, to dock it back. Detached windows are restored on startup when tab restoration is enabled. Reopening a feature tab restores its on-screen state, and every Agent tab can still reach its past conversations through its own history dropdown.
 
 By default the app **restores the tabs that were open at shutdown**, including each tab's conversation. Turn off **Restore open tabs at startup** in Settings → General to launch with a single fresh Agent tab instead; conversations are never deleted by this setting.
 
