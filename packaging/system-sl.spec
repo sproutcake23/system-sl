@@ -99,7 +99,7 @@ elif IS_WINDOWS:
 else:
     binaries.append((str(wallust), "."))
 
-# Persona vectors use all-MiniLM-L6-v2 via sentence-transformers. spaCy is no
+# Persona vectors use all-MiniLM-L6-v2 via ONNX Runtime. spaCy is no
 # longer a dependency; exclude it so a build machine that happens to have it
 # cannot add ~100 MB of dead weight to the bundle.
 EXCLUDED_PACKAGES = ["spacy", "spacy_legacy", "thinc", "en_core_web_md"]
@@ -110,8 +110,8 @@ for package in ("certifi", "pillow_heif"):
     binaries += package_binaries
     hiddenimports += package_imports
 
-# The embedding stack needs its compiled libraries (libtorch, tokenizers,
-# safetensors) and package data (tokenizer configs). collect_all also adds the
+# The embedding stack needs its compiled libraries (onnxruntime,
+# tokenizers) and package data (tokenizer configs). collect_all also adds the
 # submodules that the static import scanner cannot follow. Failure is a warning
 # rather than a build error: a source checkout without the optional model still
 # produces a working app, it just fetches the model on first run.
@@ -123,16 +123,9 @@ except Exception as exc:  # pragma: no cover - build-time only
     print(f"[build] WARNING: could not collect array_api_compat: {exc}", file=sys.stderr)
 
 for package in (
-    "sentence_transformers",
-    "transformers",
-    "torch",
+    "onnxruntime",
     "tokenizers",
-    "safetensors",
     "huggingface_hub",
-    # transformers imports kernels lazily, and kernels reads its own
-    # python_depends.json at import time. Without that data file the frozen
-    # --check-vector gate dies with "Cannot load dependency data".
-    "kernels",
 ):
     try:
         package_datas, package_binaries, package_imports = collect_all(package)
@@ -145,14 +138,14 @@ for package in (
 
 # Ship the model itself so a frozen build works offline. release.yml downloads
 # it into vendor/models; vector_converter.model_source() looks for it under
-# sys._MEIPASS/models/all-MiniLM-L6-v2.
-MINILM_MODEL = ROOT / "vendor" / "models" / "all-MiniLM-L6-v2"
-MINILM_BUNDLE_DIR = Path("models") / "all-MiniLM-L6-v2"
+# sys._MEIPASS/models/all-MiniLM-L6-v2-onnx.
+MINILM_MODEL = ROOT / "vendor" / "models" / "all-MiniLM-L6-v2-onnx"
+MINILM_BUNDLE_DIR = Path("models") / "all-MiniLM-L6-v2-onnx"
 if MINILM_MODEL.is_dir():
     datas.append((str(MINILM_MODEL), str(MINILM_BUNDLE_DIR)))
 else:
     print(
-        "[build] WARNING: vendor/models/all-MiniLM-L6-v2 is missing; the frozen "
+        "[build] WARNING: vendor/models/all-MiniLM-L6-v2-onnx is missing; the frozen "
         "build will download the model from HuggingFace on first run",
         file=sys.stderr,
     )

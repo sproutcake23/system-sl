@@ -1267,7 +1267,7 @@ def _run_vector_check():
     """Verify the frozen build can build persona vectors offline.
 
     This is the embedding-model equivalent of ``--check-ocr``: it proves the
-    model and torch made it into the bundle, and that the retired spaCy
+    model and onnxruntime made it into the bundle, and that the retired spaCy
     backend did not.
     """
     problems = []

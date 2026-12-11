@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache@v7
         with:
           path: vendor/models
-          key: minilm-all-MiniLM-L6-v2-v1
+          key: minilm-all-MiniLM-L6-v2-onnx-v2
 
       - name: Download MiniLM embedding model
         if: steps.cache-minilm.outputs.cache-hit != 'true'
@@ -66,13 +66,13 @@ jobs:
 
           snapshot_download(
               repo_id="sentence-transformers/all-MiniLM-L6-v2",
-              local_dir="vendor/models/all-MiniLM-L6-v2",
-              ignore_patterns=["onnx/*", "openvino/*", "*.onnx"],
+              local_dir="vendor/models/all-MiniLM-L6-v2-onnx",
+              allow_patterns=["onnx/model.onnx", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "config.json", "sentence_bert_config.json"],
           )
           EOF
-          test -f vendor/models/all-MiniLM-L6-v2/config.json
-          test -f vendor/models/all-MiniLM-L6-v2/tokenizer.json
-          test -f vendor/models/all-MiniLM-L6-v2/model.safetensors
+          test -f vendor/models/all-MiniLM-L6-v2-onnx/onnx/model.onnx
+          test -f vendor/models/all-MiniLM-L6-v2-onnx/tokenizer.json
+          test -f vendor/models/all-MiniLM-L6-v2-onnx/config.json
 
       - name: Bundle wallust 3.5.2
         run: |
@@ -153,9 +153,9 @@ jobs:
           # Persona vectors must work offline, so the model has to be inside the
           # archive, not downloaded from HuggingFace on first run.
           model_required = [
-              "models/all-MiniLM-L6-v2/config.json",
-              "models/all-MiniLM-L6-v2/tokenizer.json",
-              "models/all-MiniLM-L6-v2/model.safetensors",
+              "models/all-MiniLM-L6-v2-onnx/onnx/model.onnx",
+              "models/all-MiniLM-L6-v2-onnx/tokenizer.json",
+              "models/all-MiniLM-L6-v2-onnx/config.json",
           ]
           missing = [lib for lib in required if lib not in bundled]
           missing += [lib for lib in ocr_required if lib not in bundled]
@@ -314,7 +314,7 @@ jobs:
         uses: actions/cache@v7
         with:
           path: vendor/models
-          key: minilm-all-MiniLM-L6-v2-v1
+          key: minilm-all-MiniLM-L6-v2-onnx-v2
 
       - name: Download MiniLM embedding model
         if: steps.cache-minilm.outputs.cache-hit != 'true'
@@ -326,12 +326,12 @@ jobs:
 
           snapshot_download(
               repo_id="sentence-transformers/all-MiniLM-L6-v2",
-              local_dir="vendor/models/all-MiniLM-L6-v2",
-              ignore_patterns=["onnx/*", "openvino/*", "*.onnx"],
+              local_dir="vendor/models/all-MiniLM-L6-v2-onnx",
+              allow_patterns=["onnx/model.onnx", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "config.json", "sentence_bert_config.json"],
           )
           '@ | uv run python -
-          foreach ($file in "config.json", "tokenizer.json", "model.safetensors") {
-            if (-not (Test-Path "vendor/models/all-MiniLM-L6-v2/$file")) {
+          foreach ($file in "config.json", "tokenizer.json", "onnx/model.onnx") {
+            if (-not (Test-Path "vendor/models/all-MiniLM-L6-v2-onnx/$file")) {
               throw "MiniLM model is missing $file"
             }
           }
