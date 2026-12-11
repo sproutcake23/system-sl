@@ -55,6 +55,7 @@ ICON_MAP = {
     "remove": "fa6s.xmark",
 
     # Task window & goals
+    "check": "fa6s.check",
     "complete": "fa6s.check",
     "remove_task": "fa6s.trash",
     "edit": "fa6s.pen-to-square",

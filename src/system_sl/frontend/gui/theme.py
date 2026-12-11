@@ -349,6 +349,25 @@ QTabBar::tab:disabled {{
     color: {t['sys_color_text_muted']};
 }}
 
+/* --- Main tab workspace: compact browser-like tab bar --- */
+QTabWidget#mainTabs::pane {{
+    border: none;
+}}
+
+QTabWidget#mainTabs > QTabBar::tab {{
+    padding: 6px 12px;
+    border-top: 2px solid transparent;
+}}
+
+QTabWidget#mainTabs > QTabBar::tab:selected {{
+    border-top: 2px solid {t['sys_color_primary']};
+}}
+
+QLabel#detachedTitle {{
+    color: {t['sys_color_button_text']};
+    font-weight: bold;
+}}
+
 QLabel#settingsHeading {{
     color: {t['sys_color_button_text']};
     font-weight: bold;

@@ -444,4 +444,3 @@ def test_delete_turns_tracking_off_and_removes_both_databases(data_home, monkeyp
     assert not (base / "sqlite.db").exists()
     assert not (base / "sqlite.db-wal").exists()
     assert not store.derived_dir().exists()
-
