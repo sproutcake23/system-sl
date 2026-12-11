@@ -47,7 +47,11 @@ The tag triggers the workflow, which builds on Linux and Windows and publishes a
 
 Users with **Auto Update** on receive it at their next launch.
 
-Pull requests that change the build also run the workflow, without publishing anything. Both platforms must pass four checks in the built binary: `--check-ocr` reads a generated scanned PDF using only the bundled tools, `--check-gui` opens the main window, loads a sound, and confirms the Google Tasks API description is present, `--check-theme` runs the bundled wallust on a generated image and verifies Dynamic mode produces a complete palette, and `--check-vector` loads the bundled embedding model with the network disabled and confirms it produces a normalized 384-dim vector.
+Pull requests that change the build also run the workflow, without publishing anything. Both platforms must pass checks in the built binary: `--check-ocr` reads a generated scanned PDF using only the bundled tools, `--check-gui` opens the main window, loads a sound, and confirms the Google Tasks API description is present, `--check-theme` runs the bundled wallust on a generated image and verifies Dynamic mode produces a complete palette, `--check-vector` loads the bundled embedding model with the network disabled and confirms it produces a normalized 384-dim vector, `--check-web-search` confirms DDGS/primp are bundled, and `--check-research` confirms the Deep Research manifest is bundled while the crawler stack is not. The Linux job also extracts the AppImage and fails if any Crawl4AI/litellm/browser payload leaked into it.
+
+## Deep Research worker
+
+Deep Research (see [Features](Features#web-search-and-deep-research)) runs in a standalone worker binary that is **not** part of the app artifacts. It is built by `packaging/research-worker.spec` and published by `.github/workflows/research-worker.yml` from a `research-v*` tag as a pre-release (pre-release is load-bearing: the auto-updater polls `/releases/latest`, the same constraint as the ActivityWatch assets). The app ships only `packaging/research/manifest.json` — pinned worker version, per-platform asset URLs and SHA-256 hashes — and downloads + verifies the worker on first use, then drives any system Chrome/Edge/Chromium or a downloaded headless Chromium. The full publishing sequence (tag, build, copy hashes into the manifest, commit, then release the app) is in `packaging/research/README.md` in the repository. Until the manifest pins real hashes, Deep Research fails closed with a "not published yet" message.
 
 ## Release signing
 

@@ -64,6 +64,10 @@ def windows_ocr_files():
 
 
 datas = [(str(ROOT / "src/system_sl/assets"), "assets")]
+# Deep Research (B2): only the worker manifest ships in the app. The
+# worker binary itself is downloaded on first use (see
+# services/research_installer.py), like the ActivityWatch pair.
+datas.append((str(ROOT / "packaging/research/manifest.json"), "research"))
 binaries = []
 hiddenimports = ["pytesseract", "pdf2image", "pdf2image.pdf2image"]
 # system_sl.utils and system_sl.core load their exports lazily through
@@ -102,7 +106,20 @@ else:
 # Persona vectors use all-MiniLM-L6-v2 via ONNX Runtime. spaCy is no
 # longer a dependency; exclude it so a build machine that happens to have it
 # cannot add ~100 MB of dead weight to the bundle.
-EXCLUDED_PACKAGES = ["spacy", "spacy_legacy", "thinc", "en_core_web_md"]
+# The Deep Research crawler (B2) is a separate downloadable worker
+# binary, never part of this bundle: keep its stack out even though
+# research.worker imports it lazily. Only the manifest ships here.
+EXCLUDED_PACKAGES = [
+    "spacy",
+    "spacy_legacy",
+    "thinc",
+    "en_core_web_md",
+    "crawl4ai",
+    "playwright",
+    "patchright",
+    "litellm",
+    "unclecode-litellm",
+]
 
 # ddgs and its native primp HTTP backend power web search. primp ships an
 # abi3 .so that PyInstaller's import scanner cannot discover on its own.

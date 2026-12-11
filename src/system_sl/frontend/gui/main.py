@@ -1411,6 +1411,50 @@ def _run_web_search_check():
     )
     _finish_check("--check-web-search", ok, details)
 
+
+def _run_research_check():
+    """Verify B2 packaging: manifest present, crawler stack NOT bundled.
+
+    The Deep Research worker is a separate downloadable binary, so in a
+    frozen main build crawl4ai/playwright/litellm must be absent — their
+    presence would mean the payload leaked into the app artifact. In a
+    source checkout their presence is normal (the research extra), so the
+    absence assertion only applies when frozen.
+    """
+    problems = []
+    details = ""
+    try:
+        import importlib.util
+
+        from system_sl.research.browser_detect import detect_system_browser
+        from system_sl.services.research_installer import load_manifest, worker_status
+
+        manifest = load_manifest()
+        if not str(manifest.get("worker_version") or ""):
+            problems.append("research manifest pins no worker version")
+        status = worker_status()
+        browser_label = detect_system_browser().label
+        if getattr(sys, "frozen", False):
+            for module_name in ("crawl4ai", "playwright", "patchright", "litellm"):
+                if importlib.util.find_spec(module_name) is not None:
+                    problems.append(f"{module_name} must not be bundled in the main app (B2)")
+        configured_note = (
+            "worker download configured"
+            if status["configured"]
+            else "worker download not configured yet (placeholder manifest)"
+        )
+        details = (
+            f"worker {manifest.get('worker_version') or '?'}; {configured_note}; "
+            f"installed={status['installed']}; browser: {browser_label}"
+        )
+    except Exception as e:
+        problems.append(f"{type(e).__name__}: {e}")
+
+    ok = not problems
+    details = (("Research check failed: " + "; ".join(problems) + (f" ({details})" if details else "")) if problems else f"Research check passed ({details})")
+    _finish_check("--check-research", ok, details)
+
+
 def _run_gui_check():
     """Exercise what trimming the bundle could break, and exit with the result."""
     from googleapiclient.discovery_cache import get_static_doc
@@ -1487,6 +1531,8 @@ def main():
         _run_vector_check()
     if "--check-web-search" in sys.argv:
         _run_web_search_check()
+    if "--check-research" in sys.argv:
+        _run_research_check()
     if "--bg" in sys.argv:
         from system_sl.frontend.gui.notifier import main as notifier_main
         return notifier_main()

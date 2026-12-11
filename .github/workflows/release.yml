@@ -258,6 +258,23 @@ jobs:
           HOME="$test_home" dist/system-sl --check-web-search
           HOME="$test_home" dist/system-sl-*-x86_64.AppImage --appimage-extract-and-run --check-web-search
 
+      - name: Check research (B2) packaging in the frozen builds
+        run: |
+          test_home="$RUNNER_TEMP/research-home"
+          mkdir -p "$test_home"
+          HOME="$test_home" dist/system-sl --check-research
+          HOME="$test_home" dist/system-sl-*-x86_64.AppImage --appimage-extract-and-run --check-research
+
+      - name: Assert research payload is absent from the AppImage
+        run: |
+          mkdir -p "$RUNNER_TEMP/appimage-extract"
+          cd "$RUNNER_TEMP/appimage-extract"
+          "$GITHUB_WORKSPACE"/dist/system-sl-*-x86_64.AppImage --appimage-extract >/dev/null
+          if find squashfs-root \( -iname '*crawl4ai*' -o -iname '*litellm*' -o -iname '*ms-playwright*' -o -iname '*chromium*' \) | grep -q .; then
+            echo "::error::Research payload (crawl4ai/litellm/browser) leaked into the AppImage; B2 requires it to stay a separate download."
+            exit 1
+          fi
+
       - name: Upload Linux binary
         uses: actions/upload-artifact@v7
         with:
@@ -409,6 +426,17 @@ jobs:
           if (Test-Path $report) { Get-Content $report }
           if ($run.ExitCode -ne 0) {
             Write-Output "::error::Web search check failed with exit code $($run.ExitCode)."
+            exit 1
+          }
+
+      - name: Check research (B2) packaging in the frozen build
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "research-report.txt"
+          $run = Start-Process dist/system-sl.exe -ArgumentList "--check-research", "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($run.ExitCode -ne 0) {
+            Write-Output "::error::Research check failed with exit code $($run.ExitCode)."
             exit 1
           }
 

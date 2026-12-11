@@ -1,0 +1,94 @@
+# Publishes the Deep Research worker (B2) as per-platform release assets.
+#
+# Triggered by a research-v* tag (for example research-v0.1.0). The assets
+# are published as a *pre-release* on purpose: the auto-updater polls
+# /releases/latest for the app, and a stable research release would
+# hijack that. This mirrors activitywatch-release.yml.
+#
+# After a run, copy each asset's SHA-256 (printed in the job summary and
+# the uploaded .sha256 sidecars) into packaging/research/manifest.json,
+# commit that, and only then cut an app release — the app bundles the
+# manifest and fails closed while the hashes are placeholders.
+
+name: Research Worker Release
+
+on:
+  push:
+    tags:
+      - "research-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-worker:
+    name: Build research worker (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux_x86_64
+            os: ubuntu-22.04
+            archive: system-sl-research-worker-linux-x86_64.tar.gz
+          - platform: windows_x86_64
+            os: windows-latest
+            archive: system-sl-research-worker-windows-x86_64.zip
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+
+      - name: Install dependencies (research extra + build)
+        run: uv sync --extra research --extra build
+
+      - name: Build the research worker
+        run: uv run pyinstaller packaging/research-worker.spec --noconfirm --clean
+
+      - name: Smoke-check the worker
+        if: matrix.os == 'ubuntu-22.04'
+        run: dist/system-sl-research-worker/system-sl-research-worker --check
+
+      - name: Smoke-check the worker (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: dist/system-sl-research-worker/system-sl-research-worker.exe --check
+
+      - name: Archive the worker (Linux)
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          tar -czf "${{ matrix.archive }}" -C dist/system-sl-research-worker .
+          sha256sum "${{ matrix.archive }}" | tee "${{ matrix.archive }}.sha256"
+          ls -lh "${{ matrix.archive }}"
+
+      - name: Archive the worker (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/system-sl-research-worker/* -DestinationPath "${{ matrix.archive }}"
+          $hash = (Get-FileHash "${{ matrix.archive }}" -Algorithm SHA256).Hash.ToLower()
+          "$hash  ${{ matrix.archive }}" | Out-File -Encoding ascii "${{ matrix.archive }}.sha256"
+          Get-Item "${{ matrix.archive }}" | Select-Object Name, Length
+
+      - name: Publish assets to the research pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
+              --title "Research worker $TAG" \
+              --notes "Standalone Deep Research worker assets. The app downloads these on first Deep Research use and verifies them against packaging/research/manifest.json."
+          fi
+          gh release upload "$TAG" "$ARCHIVE" "${ARCHIVE}.sha256" \
+            --repo "$GITHUB_REPOSITORY" --clobber

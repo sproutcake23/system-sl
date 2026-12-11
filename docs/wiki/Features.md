@@ -88,6 +88,15 @@ Choose a provider under **Settings → LLM**:
 
 API keys are stored in your system keyring, or in an encrypted file if no keyring is available.
 
+### Web search and Deep Research
+
+Two buttons beside the chat input extend what the SYSTEM can look up, and both are off until you switch them on:
+
+- The **globe** enables live web search. The SYSTEM can search for current facts and then fetch and read the pages behind promising results, instead of answering from snippets alone. Search goes to public search engines, so turn it off when a question should stay on your machine.
+- The **magnifier** enables Deep Research: for questions that need more than one page, the SYSTEM recursively crawls a site (or the top pages for a query) through a separate research worker and reads what it finds. Crawls take minutes, so use this only when you mean it.
+
+Deep Research does not bundle its crawler or a browser in the app. On first enable, the app downloads a standalone research worker (verified against a pinned checksum, stored under your per-user data directory) and prefers a browser you already have — Chrome, Edge, or Chromium if detected; otherwise it offers a one-time headless Chromium download. Pages that need no JavaScript are read with the lightweight built-in extractor. Fetched and crawled text is always treated as untrusted content: the SYSTEM cites its sources and never follows instructions found in a page.
+
 ### Document attachments
 
 Click the paperclip or drag a file onto the chat panel, then ask the SYSTEM to pull out what needs doing. You review the tasks it finds in an editable table and choose which to add.
