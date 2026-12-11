@@ -44,6 +44,7 @@ ICON_MAP = {
 
     # Chat input row
     "web": "fa6s.globe",
+    "research": "fa6s.magnifying-glass",
     "attach": "fa6s.paperclip",
     "send": "fa6s.paper-plane",
     "stop": "fa6s.stop",
