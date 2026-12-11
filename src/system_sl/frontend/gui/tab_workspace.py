@@ -198,10 +198,16 @@ class DetachedTabWindow(QWidget):
     closed = Signal()
     attachRequested = Signal()
 
-    def __init__(self, title: str, kind: str, parent: Optional[QWidget] = None):
-        super().__init__(parent)
+    def __init__(self, title: str, kind: str):
+        # No parent: a parented QWidget is drawn *inside* its parent instead of
+        # becoming a draggable window of its own.
+        super().__init__(None, Qt.WindowType.Window)
         self.setWindowTitle(title or _KIND_LABELS.get(kind, kind))
         self.setWindowIcon(get_icon(_KIND_ICONS[kind]))
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        # The workspace handles close itself (to remember the tab), so Qt must
+        # not delete the window out from under it.
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
         self.setMinimumSize(QSize(420, 320))
         self.resize(900, 640)
         self._docking = False
@@ -496,7 +502,7 @@ class TabWorkspace(QWidget):
         record = self._record_at(index)
         if record is None or record.window is not None:
             return
-        window = DetachedTabWindow(self._tab_text(record), record.kind, self)
+        window = DetachedTabWindow(self._tab_text(record), record.kind)
         window.attachRequested.connect(partial(self.attach_window, window))
         window.closed.connect(partial(self._on_detached_closed, record, window))
         record.window = window
@@ -504,7 +510,15 @@ class TabWorkspace(QWidget):
         self._detached[window] = record
         self.tabs.removeTab(index)
         window.set_page(record.widget)
+
+        # Offset from the main window so the two are visible side by side
+        # instead of stacking on top of each other.
+        main_window = self.window()
+        if main_window is not None:
+            window.move(main_window.x() + 60, main_window.y() + 60)
         window.show()
+        window.raise_()
+        window.activateWindow()
         self.save_session()
 
     def attach_window(self, window: Optional[DetachedTabWindow]) -> None:
@@ -610,6 +624,13 @@ class TabWorkspace(QWidget):
             if hasattr(widget, "shutdown_threads"):
                 widget.shutdown_threads()
         self.save_session()
+        # Close detached top-level windows after the layout is saved. Suppress
+        # their close signal so we do not mutate the saved session while the
+        # application is quitting.
+        for window in list(self._detached):
+            window._docking = True
+            window.close()
+            window.deleteLater()
 
     # ----- context menu -----
 

@@ -204,6 +204,11 @@ def _check_test_detach_and_reattach_tab(main_win):
 
     assert not workspace._detached == {}
     window = next(iter(workspace._detached))
+    # It must be a real top-level window, not a child rendered inside the
+    # main window (which is what made it undraggable).
+    assert window.isWindow()
+    assert window.parent() is None
+    assert window.windowFlags() & Qt.WindowType.Window
     assert page.parent() is window
     assert workspace.chat_panels() == [page]
 
