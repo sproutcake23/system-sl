@@ -70,6 +70,9 @@ class ChatConfig:
         max_tokens: Maximum output tokens (optional, model default if not set)
         system_prompt_addendum: Additional instructions appended to the system prompt
         web_search_enabled: Whether the agent may call the live web search tool
+        deep_research_enabled: Whether the agent may run recursive deep-research crawls
+        research_browser_executable: Optional browser binary override for research
+            (empty means auto-detect a system browser)
     """
     provider: Provider = "google"
     base_url: Optional[str] = None
@@ -79,6 +82,8 @@ class ChatConfig:
     max_tokens: Optional[int] = None
     system_prompt_addendum: str = ""
     web_search_enabled: bool = False
+    deep_research_enabled: bool = False
+    research_browser_executable: str = ""
 
 
 class ChatConfigError(RuntimeError):
@@ -208,6 +213,10 @@ def load_config() -> ChatConfig:
     # Web search is opt-in: queries leave the machine, and a flaky search adds
     # latency to ordinary turns. Missing or malformed values mean "off".
     web_search_enabled = data.get("web_search_enabled", False) is True
+    deep_research_enabled = data.get("deep_research_enabled", False) is True
+    research_browser_executable = data.get("research_browser_executable", "")
+    if not isinstance(research_browser_executable, str):
+        research_browser_executable = ""
 
     return ChatConfig(
         provider=provider,  # type: ignore[arg-type]
@@ -218,6 +227,8 @@ def load_config() -> ChatConfig:
         max_tokens=max_tokens,
         system_prompt_addendum=system_prompt_addendum,
         web_search_enabled=web_search_enabled,
+        deep_research_enabled=deep_research_enabled,
+        research_browser_executable=research_browser_executable.strip(),
     )
 
 
@@ -246,6 +257,8 @@ def save_config(config: ChatConfig) -> None:
             "max_tokens": config.max_tokens,
             "system_prompt_addendum": config.system_prompt_addendum,
             "web_search_enabled": bool(config.web_search_enabled),
+            "deep_research_enabled": bool(config.deep_research_enabled),
+            "research_browser_executable": str(config.research_browser_executable or ""),
         }
         with open(path, "w", encoding="utf-8") as f:
             json.dump(non_secret, f, indent=2)
