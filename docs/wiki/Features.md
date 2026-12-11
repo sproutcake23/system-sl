@@ -125,13 +125,19 @@ Register the background notifier so it launches on login:
 
 Autostart is implemented for all three platforms but is currently tested on Linux.
 
-## Settings and Sidebar
+## Tabs and Sidebar
 
-The sidebar holds **Tasks**, **Daily Intel**, **Google** (once sync is enabled), and **Settings**. Press `Ctrl+Shift+S` or click its toggle to collapse it to a rail of icons; the choice is remembered.
+The main window is a browser-style tab workspace. The `+` button (or `Ctrl+T`) opens a new **Agent** tab with a fresh conversation. Every Agent tab keeps its own chat history, model choice, draft and queued messages, so switching tabs never loses work. Agent tabs can stream replies in parallel; **Stop** only interrupts the reply in the tab you are looking at.
 
-The **Settings** window has two tabs:
+**Tasks**, **Daily Intel**, **Goals** and **Settings** each open as a single tab. Clicking a sidebar button focuses that tab or opens it if it is not open yet; the sidebar still holds **Google** (once sync is enabled) as a sync action. Press `Ctrl+Shift+S` or click the sidebar toggle to collapse it to a rail of icons; the choice is remembered.
 
-- **General**: notifications, autostart, notification sound, theme, Daily Intel, player profile, close to tray, auto update, Google Tasks Sync, and **Install App** when running as an AppImage
+Close a tab with its X or `Ctrl+W`, and move between tabs with `Ctrl+Tab` / `Ctrl+Shift+Tab`. Reopening a feature tab restores its on-screen state, and every Agent tab can still reach its past conversations through its own history dropdown.
+
+By default the app **restores the tabs that were open at shutdown**, including each tab's conversation. Turn off **Restore open tabs at startup** in Settings → General to launch with a single fresh Agent tab instead; conversations are never deleted by this setting.
+
+The **Settings** tab has two pages:
+
+- **General**: notifications, autostart, notification sound, theme, Daily Intel, player profile, restore open tabs, close to tray, auto update, Google Tasks Sync, and **Install App** when running as an AppImage
 - **LLM**: chatbot provider, API key, and model
 
 ## Themes

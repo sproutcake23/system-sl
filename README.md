@@ -33,7 +33,7 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 - **ActivityWatch Tracking** — Optional local window and AFK tracking through a bundled, checksum-verified ActivityWatch server. Works on GNOME, Plasma, sway, Hyprland and X11 desktops, with per-user data isolation. See [ActivityWatch Tracking](https://github.com/sproutcake23/System-SL/wiki/ActivityWatch).
 - **Cross-Platform Autostart** — Register the notifier on Linux, Windows, or macOS.
 - **Themes** — Follow the system’s light/dark appearance, choose Light, pick a darker near-black Dark palette, or generate colors from your wallpaper.
-- **Tabbed Settings and Collapsible Sidebar** — All options live in one Settings window, and `Ctrl+Shift+S` shrinks the sidebar to a rail of icons.
+- **Browser-Style Tabs** — Open a fresh Agent tab with `Ctrl+T`, keep Tasks, Daily Intel, Goals and Settings in their own tabs, and restore them at startup. Each chat tab keeps its own history and can reply in parallel; `Ctrl+W` closes a tab and `Ctrl+Shift+S` shrinks the sidebar to a rail of icons.
 - **System Tray** — Optionally keep the app running in the tray when you close the window.
 - **Auto Update** — Optionally install new releases at launch. A download is installed only when the release's SHA-256 checksums are signed with the project's release key and the download matches them; anything unsigned, mis-signed or mismatched is refused.
 - **Secure Key Storage** — API keys and Google tokens are kept in your system keyring, or an encrypted file if none is available.
