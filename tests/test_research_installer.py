@@ -106,7 +106,6 @@ def test_extract_strips_path_traversal(tmp_path):
     assert not (tmp_path / "evil.txt").exists()
 
 def test_extract_preserves_executable_bits_without_setuid(tmp_path):
-    import os
     import stat as stat_mod
 
     archive = tmp_path / "modes.tar.gz"
