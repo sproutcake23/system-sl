@@ -48,31 +48,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra build
 
-      # The persona embedding model is shipped inside the binary so ranking
-      # works offline. Download it into the path the spec bundles from.
-      - name: Cache MiniLM model
-        id: cache-minilm
-        uses: actions/cache@v6
-        with:
-          path: vendor/models
-          key: minilm-all-MiniLM-L6-v2-onnx-v2
-
-      - name: Download MiniLM embedding model
-        if: steps.cache-minilm.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p vendor/models
-          uv run python - <<'EOF'
-          from huggingface_hub import snapshot_download
-
-          snapshot_download(
-              repo_id="sentence-transformers/all-MiniLM-L6-v2",
-              local_dir="vendor/models/all-MiniLM-L6-v2-onnx",
-              allow_patterns=["onnx/model.onnx", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "config.json", "sentence_bert_config.json"],
-          )
-          EOF
-          test -f vendor/models/all-MiniLM-L6-v2-onnx/onnx/model.onnx
-          test -f vendor/models/all-MiniLM-L6-v2-onnx/tokenizer.json
-          test -f vendor/models/all-MiniLM-L6-v2-onnx/config.json
+      # The embedding model is not bundled: vector_converter pins the HF
+      # revision + hashes and resolves them from the local hub cache.
 
       - name: Bundle wallust 3.5.2
         run: |
@@ -150,16 +127,17 @@ jobs:
           ocr_required = [
               "tesseract", "pdftoppm", "pdfinfo",
           ]
-          # Persona vectors must work offline, so the model has to be inside the
-          # archive, not downloaded from HuggingFace on first run.
-          model_required = [
-              "models/all-MiniLM-L6-v2-onnx/onnx/model.onnx",
-              "models/all-MiniLM-L6-v2-onnx/tokenizer.json",
-              "models/all-MiniLM-L6-v2-onnx/config.json",
+          # The embedding model is deliberately NOT bundled: it is pinned by
+          # revision+hash in vector_converter and fetched once into the
+          # HuggingFace cache at runtime.
+          bundled_model = [
+              path for path in names
+              if "model.onnx" in path or path.endswith("model.safetensors")
           ]
           missing = [lib for lib in required if lib not in bundled]
           missing += [lib for lib in ocr_required if lib not in bundled]
-          missing += [path for path in model_required if path not in names]
+          if bundled_model:
+              missing.append(f"embedding model must not be bundled: {bundled_model[:3]}")
           if "google_oauth_client.json" not in bundled:
               missing.append("google_oauth_client.json")
           # spaCy was retired; a stale build must not ship it again.
@@ -173,7 +151,7 @@ jobs:
               raise SystemExit(f"spaCy leaked into the bundle: {', '.join(legacy[:5])}")
           if missing:
               raise SystemExit(f"Not bundled: {', '.join(missing)}")
-          print("Qt xcb libraries, OCR tools, wallust, the Google OAuth client and the MiniLM model are bundled.")
+          print("Qt xcb libraries, OCR tools, wallust, the Google OAuth client and are bundled (embedding model intentionally not bundled).")
           EOF
 
       - name: Package binary (tar.xz)
@@ -307,33 +285,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra build
 
-      # The persona embedding model is shipped inside the binary so ranking
-      # works offline. Download it into the path the spec bundles from.
-      - name: Cache MiniLM model
-        id: cache-minilm
-        uses: actions/cache@v6
-        with:
-          path: vendor/models
-          key: minilm-all-MiniLM-L6-v2-onnx-v2
-
-      - name: Download MiniLM embedding model
-        if: steps.cache-minilm.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force vendor/models | Out-Null
-          @'
-          from huggingface_hub import snapshot_download
-
-          snapshot_download(
-              repo_id="sentence-transformers/all-MiniLM-L6-v2",
-              local_dir="vendor/models/all-MiniLM-L6-v2-onnx",
-              allow_patterns=["onnx/model.onnx", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "config.json", "sentence_bert_config.json"],
-          )
-          '@ | uv run python -
-          foreach ($file in "config.json", "tokenizer.json", "onnx/model.onnx") {
-            if (-not (Test-Path "vendor/models/all-MiniLM-L6-v2-onnx/$file")) {
-              throw "MiniLM model is missing $file"
-            }
+      # The embedding model is not bundled (see build-linux comment).
           }
 
       - name: Bundle wallust 3.5.2
