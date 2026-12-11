@@ -32,6 +32,7 @@ from pathlib import Path
 
 from system_sl.services import aw_binaries, aw_env
 from system_sl.utils import aw_autostart
+from system_sl.utils.private_paths import harden_permissions
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +40,9 @@ log = logging.getLogger(__name__)
 _DEBUG = os.environ.get("DEBUG_AW", "0") == "1"
 
 DEFAULT_IDLE_TIMEOUT = 180
+# Pauses shorter than this stay inside one focus session. The Activity window
+# exposes it in Settings; the store reads it back through configured_break_minutes.
+DEFAULT_BREAK_MINUTES = 10
 SERVER_START_TIMEOUT = 30.0
 PORT_RANGE_START = 5601
 PORT_RANGE_END = 5699
@@ -104,6 +108,27 @@ def set_aw_user_enabled(enabled: bool) -> None:
     dprint("Set ActivityWatch user enabled to: %s", enabled)
 
 
+def configured_break_minutes() -> int:
+    """How long a gap must be before it counts as a break, in minutes.
+
+    Read-only: the Activity window calls this on every refresh, and the
+    setting file must not be rewritten just because a window opened.
+    """
+    try:
+        value = int(_read_settings().get("break_minutes") or DEFAULT_BREAK_MINUTES)
+    except (TypeError, ValueError):
+        value = DEFAULT_BREAK_MINUTES
+    return max(1, min(120, value))
+
+
+def set_break_minutes(minutes: int) -> int:
+    """Persist the break threshold and return the clamped value."""
+    value = max(1, min(120, int(minutes)))
+    _write_settings({"break_minutes": value})
+    dprint("Set ActivityWatch break threshold to: %s minutes", value)
+    return value
+
+
 def _port_free(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -118,6 +143,19 @@ def default_port() -> int:
     """A stable per-user port, deliberately away from upstream's 5600."""
     uid = os.getuid() if hasattr(os, "getuid") else 0
     return PORT_RANGE_START + (uid % 99)
+
+
+def configured_port() -> int | None:
+    """The port already chosen for this user, without allocating a new one.
+
+    Read-only so the Activity window can find the server without causing the
+    settings file to be rewritten on every refresh.
+    """
+    try:
+        port = int(_read_settings().get("port") or 0)
+    except (TypeError, ValueError):
+        return None
+    return port if 1024 <= port <= 65535 else None
 
 
 def allocate_port(preferred: int | None = None) -> int:
@@ -574,6 +612,10 @@ def run_activitywatch_daemon(port: int | None = None) -> int:
         log.info("Another ActivityWatch daemon already holds the lock; exiting")
         return 0
 
+    # New files (raw database, WAL, derived index) are private to the user.
+    # The umask applies to every child started below.
+    previous_umask = os.umask(0o077)
+
     try:
         status = aw_env.support_status()
         if not status.supported:
@@ -590,6 +632,7 @@ def run_activitywatch_daemon(port: int | None = None) -> int:
         os.environ.update(aw_env.session_environment(session))
 
         config = runtime_config()
+        harden_permissions()
         port = int(port or config["port"])
         database = Path(config["db_path"])
         idle_timeout = int(config["idle_timeout"])
@@ -714,6 +757,7 @@ def run_activitywatch_daemon(port: int | None = None) -> int:
                 child.supervise(now)
         return 0
     finally:
+        os.umask(previous_umask)
         if PID_FILE.exists():
             try:
                 if int(PID_FILE.read_text(encoding="utf-8").strip()) == os.getpid():
