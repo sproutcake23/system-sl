@@ -1222,9 +1222,6 @@ class ChatPanel(QWidget):
         # several seconds, so it never runs on the GUI thread. One shared
         # service serves every open chat tab.
         self._discovery = _ModelDiscoveryService.instance()
-        self._discovery.modelsChanged.connect(self._on_models_discovered)
-        self._discovery.failed.connect(self._on_discovery_failed)
-        self._discovery.runningChanged.connect(self._on_discovery_running)
         self._local_models: list[tuple[str, str]] = list(self._discovery.models)
         self._discovery_running: bool = self._discovery.running
 
@@ -1569,6 +1566,11 @@ class ChatPanel(QWidget):
             self._open_thread(thread_id)
         else:
             self._restore_active_conversation()
+
+        # Connect only once the widgets a scan result would refresh exist.
+        self._discovery.modelsChanged.connect(self._on_models_discovered)
+        self._discovery.failed.connect(self._on_discovery_failed)
+        self._discovery.runningChanged.connect(self._on_discovery_running)
 
         # Initialize model list. The local-server scan runs in the background;
         # the dropdown is usable immediately.
@@ -2102,10 +2104,15 @@ class ChatPanel(QWidget):
     def _open_settings(self) -> None:
         self.settings_requested.emit()
 
-    def reload_llm_settings(self) -> None:
-        """Pick up a newly saved LLM config."""
-        from system_sl.chatbot import reload_agent
-        reload_agent()
+    def reload_llm_settings(self, *, reload_global: bool = True) -> None:
+        """Pick up a newly saved LLM config.
+
+        ``reload_global=False`` skips the process-wide agent reset when other
+        open tabs also need refreshing; one tab does it for all of them.
+        """
+        if reload_global:
+            from system_sl.chatbot import reload_agent
+            reload_agent()
         # The session holds an agent built from the previous config.
         self._session = None
         self._populate_model_list()
