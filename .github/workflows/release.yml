@@ -52,7 +52,7 @@ jobs:
       # works offline. Download it into the path the spec bundles from.
       - name: Cache MiniLM model
         id: cache-minilm
-        uses: actions/cache@v7
+        uses: actions/cache@v6
         with:
           path: vendor/models
           key: minilm-all-MiniLM-L6-v2-onnx-v2
@@ -311,7 +311,7 @@ jobs:
       # works offline. Download it into the path the spec bundles from.
       - name: Cache MiniLM model
         id: cache-minilm
-        uses: actions/cache@v7
+        uses: actions/cache@v6
         with:
           path: vendor/models
           key: minilm-all-MiniLM-L6-v2-onnx-v2
