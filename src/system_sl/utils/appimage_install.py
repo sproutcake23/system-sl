@@ -107,9 +107,14 @@ def appimage_moved(new_path: Path, *, create_entry: bool = False) -> None:
     if autostart.is_enabled():
         autostart.enable()
     if sys.platform.startswith("linux"):
-        from system_sl.utils.aw_autostart import repair_paths
+        # Only a managed install has autostart entries of ours to repair; an
+        # external ActivityWatch is the user's own setup, hands off.
+        from system_sl.services.aw_provider import MODE_MANAGED, resolve_mode
 
-        repair_paths()
+        if resolve_mode() == MODE_MANAGED:
+            from system_sl.utils.aw_autostart import repair_paths
+
+            repair_paths()
 
 
 def install_appimage(appimage: Path) -> Path:

@@ -37,28 +37,23 @@ Open **Sources & Topics** to enable or disable Daily Intel, choose preferred top
 
 ## Priority Engine
 
-Scores every task using a gravity-based model that combines:
+Scores every pending task with the priority engine:
 
-- **Cognitive weight** (W)
-- **Intrinsic importance** (I)
-- **Time remaining / deadline pressure** (D)
-
-Context-aware profiles adapt the scoring to your current situation:
-
-- **PRESSURE** — multiple tasks due soon
-- **GROWTH** — normal pacing
-- **RECOVERY** — low activity
+- **Importance** — how strongly the task serves one of your goals (tasks with no goal get a baseline score)
+- **Urgency** — deadline pressure; undated tasks get a low flat score, with a boost when their goal has stalled
+- **Priority** — importance and urgency weighted by context: **PRESSURE** (several tasks due soon), **RECOVERY** (an overdue backlog or a recent standstill), or **GROWTH** (normal pacing)
+- **Fit** — cognitive weight (light/medium/heavy) checked against your current energy; heavy tasks score lower while low-energy mode is on
 
 Each task is placed into an Eisenhower-style quadrant:
 
-- DO NOW (high pull, high importance)
-- SCHEDULE (low pull, high importance)
-- DEFER (high pull, low importance)
-- CONSIDER DROPPING (low pull, low importance)
+- DO NOW (important and urgent)
+- SCHEDULE (important, not urgent)
+- DEFER (urgent, not important)
+- CONSIDER DROPPING (neither)
 
-## NLP Vectorizer
+## Embeddings (goal matching)
 
-Uses `all-MiniLM-L6-v2` (via `sentence-transformers`) to convert your onboarding answers and task history into a 384-dimensional user profile vector with temporal decay, so the SYSTEM learns your preferences over time.
+Uses `all-MiniLM-L6-v2` (via ONNX Runtime) to embed your goal text and task titles/descriptions into 384-dimensional vectors. When you add a task, the SYSTEM compares it to your goals: strong matches are linked automatically, likely matches are suggested for you to confirm, and the resulting alignment feeds the importance score above.
 
 ## ActivityWatch Tracking
 

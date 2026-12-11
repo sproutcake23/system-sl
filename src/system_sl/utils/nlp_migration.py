@@ -2,7 +2,7 @@
 
 Releases before this change built persona vectors with spaCy and depended on
 ``spacy`` plus the ``en_core_web_md`` model. The current release uses
-``sentence-transformers`` with all-MiniLM-L6-v2 and never imports spaCy.
+ONNX Runtime with all-MiniLM-L6-v2 and never imports spaCy.
 
 Frozen builds and AppImages replace their whole bundle on update, so the old
 packages are gone with the old files. A pip or editable install is different:
@@ -22,10 +22,19 @@ import sys
 
 log = logging.getLogger(__name__)
 
-# Packages that existed only to provide the old spaCy embeddings. spaCy's
-# generic transitive dependencies (thinc, srsly, ...) are deliberately left
-# alone: some are shared with other tools, and removing them is pip's job.
-_LEGACY_PACKAGES = ("spacy", "en_core_web_md", "spacy-legacy", "spacy-loggers")
+# Packages that existed only to provide retired embedding backends (spaCy,
+# then sentence-transformers/transformers). Generic transitive dependencies
+# (thinc, srsly, ...) are deliberately left alone: some are shared with other
+# tools, and removing them is pip's job. Torch is likewise left alone: it is
+# a general-purpose library other tools in the same environment may use.
+_LEGACY_PACKAGES = (
+    "spacy",
+    "en_core_web_md",
+    "spacy-legacy",
+    "spacy-loggers",
+    "sentence-transformers",
+    "transformers",
+)
 
 
 def _installed(distribution: str) -> bool:
@@ -38,7 +47,7 @@ def _installed(distribution: str) -> bool:
 
 
 def legacy_packages_installed() -> list[str]:
-    """Return the retired spaCy packages still present in this environment."""
+    """Return the retired embedding-backend packages still present here."""
     return [name for name in _LEGACY_PACKAGES if _installed(name)]
 
 
@@ -91,6 +100,6 @@ def cleanup_legacy_nlp() -> None:
         )
     else:
         log.info(
-            "Retired NLP packages removed; sentence-transformers is now the "
+            "Retired NLP packages removed; ONNX Runtime is now the "
             "only embedding backend."
         )

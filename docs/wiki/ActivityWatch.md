@@ -4,7 +4,12 @@ THE SYSTEM can run [ActivityWatch](https://activitywatch.net/) in the background
 and record which window is active and whether you are at the keyboard. The data
 stays on your machine in a SQLite database; nothing is uploaded.
 
-Tracking is **on by default** on supported Linux installs. Turn it off with
+On first run THE SYSTEM checks whether an ActivityWatch server is already
+running or installed on this machine. If one is, it uses it in place and
+leaves its setup untouched. If none is found, it offers a one-time download
+of the managed binaries (see below), using your own server instead, or
+skipping tracking entirely. With the managed install present, tracking is
+**on by default** on supported Linux installs. Turn it off with
 **Settings → ActivityWatch Tracking**; the checkbox also removes the login
 autostart entry and stops the running tracker. Turning it back on starts it
 immediately and registers it for the next login.
@@ -46,7 +51,7 @@ mechanism is chosen automatically.
 | COSMIC | cosmic toplevel protocol | `ext-idle-notify-v1` | systemd user unit |
 | XFCE, Cinnamon, MATE, LXQt, LXDE, Budgie | X11 | X11 screensaver | systemd user unit / XDG autostart |
 | Other Linux X11 window managers | X11 when the active window is enumerable | X11 screensaver | systemd user unit / XDG autostart |
-| Windows / macOS | not bundled | — | — |
+| Windows / macOS | external server only (managed installs are Linux-only) | — | — |
 
 On a systemd distribution the primary mechanism is the per-user unit
 `~/.config/systemd/user/sl-activitywatch.service` with
@@ -141,11 +146,18 @@ AFK event      : {"status": "not-afk"}
 Result: PASS
 ```
 
-## Bundled binaries
+## Downloaded binaries
 
-Two static musl binaries are shipped for `x86_64` and `aarch64`, pinned by
-SHA-256 in `packaging/activitywatch/bin/manifest.json`, alongside one vendored
-component and the web UI that is embedded at build time:
+The two static musl binaries are **not bundled** in THE SYSTEM any more.
+They are built from pinned upstream commits by
+`packaging/activitywatch/build-musl.sh` and published as per-architecture
+tarballs on `aw-v*` pre-releases (see
+`.github/workflows/activitywatch-release.yml`). The app ships only
+`packaging/activitywatch/manifest.json` — version pins, download URLs and
+SHA-256 hashes — plus the small GNOME extension and license texts. At
+runtime the pair is downloaded once (when you accept the install offer, or
+enable tracking without it), hash-verified against the manifest, and
+installed under `$XDG_DATA_HOME/system-sl/activitywatch/bin/`.
 
 | Component | Upstream | Version | License |
 |---|---|---|---|
@@ -174,10 +186,12 @@ python packaging/activitywatch/verify-binaries.py
 
 The script clones the pinned upstream commits into `build/activitywatch-src`,
 builds the pinned `aw-webui` submodule, builds with `zig cc` and Rust's
-`rust-lld`, writes `packaging/activitywatch/bin/<arch>/`, and regenerates the
-manifest. CI runs `verify-binaries.py` in a two-architecture matrix, checking
-the manifest, hashes, ELF architecture, static linkage and that the web UI is
-embedded, on every change; see `.github/workflows/ci.yml`.
+`rust-lld`, writes `packaging/activitywatch/bin/<arch>/`, and regenerates a
+manifest there. The `aw-v*` workflow builds both architectures, publishes the
+tarballs with per-arch manifests, and the app's own CI validates the pinned
+manifest shape. After an `aw-v*` release, copy the new hashes into
+`packaging/activitywatch/manifest.json` so the shipped app can verify the
+download.
 
 ## Troubleshooting
 

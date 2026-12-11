@@ -28,6 +28,8 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
 
       # Qt (offscreen), QtMultimedia and the OCR tests need these at runtime.
       - name: Install system libraries for tests
@@ -53,16 +55,12 @@ jobs:
           TMPDIR="$B/tmp" QT_QPA_PLATFORM=offscreen \
             timeout 300 uv run --frozen --extra test pytest -q --basetemp="$B/run"
 
-  # The Linux artifacts bundle one static ActivityWatch pair per architecture.
-  # Verify both even though this workflow runs on x86_64, so an aarch64
-  # checksum or ELF regression cannot reach a release.
-  activitywatch-binaries:
-    name: ActivityWatch ${{ matrix.arch }}
+  # ActivityWatch binaries are built and published separately (aw-v*
+  # pre-releases); the app bundles only the pinned manifest. Validate its
+  # shape here so a malformed manifest cannot reach a release.
+  activitywatch-manifest:
+    name: ActivityWatch manifest
     runs-on: ubuntu-22.04
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x86_64, aarch64]
     steps:
       - uses: actions/checkout@v7
 
@@ -71,5 +69,15 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Verify pinned static binary
-        run: python packaging/activitywatch/verify-binaries.py ${{ matrix.arch }}
+      - name: Validate ActivityWatch manifest
+        run: |
+          python - <<'EOF'
+          import json, pathlib
+          m = json.loads(pathlib.Path("packaging/activitywatch/manifest.json").read_text())
+          assert m["schema"] == 2, m.get("schema")
+          for arch in ("x86_64", "aarch64"):
+              for name in ("aw-server-rust", "aw-awatcher"):
+                  assert len(m["binaries"][arch][name]["sha256"]) == 64
+              assert m["release"]["assets"][arch]["url"].startswith("https://")
+          print("ActivityWatch manifest OK:", m["release"]["tag"])
+          EOF

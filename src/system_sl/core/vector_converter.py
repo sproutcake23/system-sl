@@ -1,4 +1,13 @@
-"""Shared all-MiniLM-L6-v2 embedder loader and ``goal_engine`` adapter."""
+"""Shared all-MiniLM-L6-v2 embedder loader and ``goal_engine`` adapter.
+
+The model runs on ONNX Runtime with the HuggingFace ``tokenizers``
+tokenizer: sentence-transformers' mean pooling reproduced exactly
+(truncate to 256 tokens, attention-mask mean pool, L2 normalize --
+verified cosine >= 0.999999 against the torch backend's embeddings, so
+stored goal vectors and calibrated thresholds carry over unchanged).
+This replaced the torch + sentence-transformers stack, which was the
+heaviest dependency in the app and the slowest part of every build.
+"""
 
 from __future__ import annotations
 
@@ -15,14 +24,29 @@ from system_sl.utils import get_tasks_file_path
 log = logging.getLogger(__name__)
 
 SENTENCE_TRANSFORMER_MODEL = "all-MiniLM-L6-v2"
+HF_MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
 VECTOR_DIM = 384
+MAX_SEQ_LENGTH = 256
 
-# Directory (inside the PyInstaller bundle) where the model files are shipped.
-BUNDLED_MODEL_DIR = Path("models") / SENTENCE_TRANSFORMER_MODEL
+# Directory (inside the PyInstaller bundle) where the ONNX model is shipped.
+ONNX_MODEL_DIRNAME = "all-MiniLM-L6-v2-onnx"
+BUNDLED_MODEL_DIR = Path("models") / ONNX_MODEL_DIRNAME
+
+_HF_ALLOW_PATTERNS = [
+    "onnx/model.onnx",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "config.json",
+    "sentence_bert_config.json",
+]
 
 
 def _model_dim(model) -> int:
-    """Return a SentenceTransformer model's embedding dimension."""
+    """Return an embedder's embedding dimension without assuming its class."""
+    dim = getattr(model, "embedding_dimension", None)
+    if isinstance(dim, int) and dim:
+        return dim
     for attr in ("get_embedding_dimension", "get_sentence_embedding_dimension"):
         getter = getattr(model, attr, None)
         if getter is not None:
@@ -31,12 +55,12 @@ def _model_dim(model) -> int:
 
 
 def model_source() -> str:
-    """Return the model path/name SentenceTransformer should load.
+    """Return the ONNX model path (or HuggingFace id) to load from.
 
     Precedence:
-    1. ``SYSTEM_SL_MINILM_MODEL`` — an explicit local model directory.
+    1. ``SYSTEM_SL_MINILM_MODEL`` -- an explicit local model directory.
     2. The model shipped inside a frozen build (``sys._MEIPASS/models/...``).
-    3. The HuggingFace model id, which downloads once and is cached.
+    3. The HuggingFace model id, downloaded once and cached (dev installs).
     """
     override = os.environ.get("SYSTEM_SL_MINILM_MODEL")
     if override and Path(override).is_dir():
@@ -48,16 +72,16 @@ def model_source() -> str:
         if bundled.is_dir():
             return str(bundled)
         log.warning(
-            "Bundled embedding model missing at %s — falling back to the "
+            "Bundled embedding model missing at %s -- falling back to the "
             "HuggingFace id (needs network on first run).",
             bundled,
         )
 
-    return SENTENCE_TRANSFORMER_MODEL
+    return HF_MODEL_ID
 
 
 def _quiet_hf_progress() -> None:
-    """Suppress HuggingFace / transformers weight-loading progress bars and chatter."""
+    """Suppress HuggingFace download progress bars and chatter."""
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     try:
         import huggingface_hub.utils as hub_utils
@@ -65,12 +89,69 @@ def _quiet_hf_progress() -> None:
         hub_utils.disable_progress_bars()
     except Exception:
         pass
-    try:
-        import transformers.utils.logging as tf_logging
 
-        tf_logging.disable_progress_bar()
-    except Exception:
-        pass
+
+def _download_hf_onnx() -> Path:
+    """Fetch just the ONNX weights + tokenizer files from the hub cache."""
+    from huggingface_hub import snapshot_download
+
+    return Path(
+        snapshot_download(
+            repo_id=HF_MODEL_ID,
+            allow_patterns=_HF_ALLOW_PATTERNS,
+        )
+    )
+
+
+class _OnnxEmbedder:
+    """MiniLM inference via ONNX Runtime; ``encode`` mirrors the ST surface."""
+
+    def __init__(self, model_dir: Path) -> None:
+        from onnxruntime import InferenceSession
+
+        self._tokenizer = _load_tokenizer(model_dir)
+        onnx_path = model_dir / "onnx" / "model.onnx"
+        if not onnx_path.is_file():
+            onnx_path = model_dir / "model.onnx"
+        if not onnx_path.is_file():
+            raise RuntimeError(f"No ONNX model found under {model_dir}")
+        self._session = InferenceSession(
+            str(onnx_path), providers=["CPUExecutionProvider"]
+        )
+        output_shape = self._session.get_outputs()[0].shape
+        self.embedding_dimension = (
+            output_shape[-1] if isinstance(output_shape[-1], int) else VECTOR_DIM
+        )
+
+    def encode(self, text, normalize_embeddings=True, **_kwargs) -> np.ndarray:
+        """Embed one string; extra ST kwargs (e.g. show_progress_bar) ignored."""
+        encoding = self._tokenizer.encode(str(text), add_special_tokens=True)
+        ids = encoding.ids[:MAX_SEQ_LENGTH]
+        mask = encoding.attention_mask[:MAX_SEQ_LENGTH]
+        feeds = {
+            "input_ids": np.array([ids], dtype=np.int64),
+            "attention_mask": np.array([mask], dtype=np.int64),
+            "token_type_ids": np.array(
+                [encoding.type_ids[:MAX_SEQ_LENGTH]], dtype=np.int64
+            ),
+        }
+        hidden = self._session.run(None, feeds)[0][0]
+        mask_f = np.array(mask, dtype=np.float32)[:, None]
+        pooled = (hidden * mask_f).sum(axis=0) / mask_f.sum()
+        if normalize_embeddings:
+            norm = np.linalg.norm(pooled)
+            if norm > 0:
+                pooled = pooled / norm
+        return np.asarray(pooled, dtype=np.float32)
+
+
+def _load_tokenizer(model_dir: Path):
+    from tokenizers import Tokenizer
+
+    tokenizer_path = model_dir / "tokenizer.json"
+    if not tokenizer_path.is_file():
+        raise RuntimeError(f"No tokenizer.json found under {model_dir}")
+    return Tokenizer.from_file(str(tokenizer_path))
 
 
 def _encode_with_model(model, text: str):
@@ -82,7 +163,7 @@ def _encode_with_model(model, text: str):
 
 
 class Setup:
-    """Lazy loader for the process-wide shared SentenceTransformer."""
+    """Lazy loader for the process-wide shared embedder."""
 
     _st_model = None
 
@@ -93,26 +174,28 @@ class Setup:
         return Path(get_tasks_file_path(filename))
 
     def get_model(self):
-        """Return the shared SentenceTransformer, loading it on first call."""
+        """Return the shared embedder, loading it on first call."""
         if self._st_model is None:
             _quiet_hf_progress()
             try:
-                from sentence_transformers import SentenceTransformer
+                import onnxruntime  # noqa: F401
+                import tokenizers  # noqa: F401
             except ImportError as exc:
                 raise RuntimeError(
-                    "sentence-transformers is required for embeddings. "
-                    f"Install it with: pip install sentence-transformers ({exc})"
+                    "onnxruntime and tokenizers are required for embeddings. "
+                    f"Install them with: pip install onnxruntime tokenizers ({exc})"
                 ) from exc
 
             source = model_source()
+            model_dir = Path(source) if Path(source).is_dir() else _download_hf_onnx()
             log.info(
-                "Loading SentenceTransformer from %s (%s)",
-                source,
-                "bundled" if Path(source).is_dir() else "HuggingFace id",
+                "Loading MiniLM ONNX embedder from %s (%s)",
+                model_dir,
+                "bundled" if Path(source).is_dir() else "HuggingFace cache",
             )
-            self._st_model = SentenceTransformer(source)
+            self._st_model = _OnnxEmbedder(model_dir)
             log.info(
-                "SentenceTransformer loaded (dim: %d)", _model_dim(self._st_model)
+                "MiniLM ONNX embedder loaded (dim: %d)", _model_dim(self._st_model)
             )
         return self._st_model
 
@@ -121,7 +204,7 @@ _setup_instance = Setup()
 
 
 def get_shared_model():
-    """Return the process-wide shared SentenceTransformer, loading on first use."""
+    """Return the process-wide shared embedder, loading on first use."""
     return _setup_instance.get_model()
 
 
@@ -151,7 +234,6 @@ def make_embedder(model=None) -> Callable[[str], list[float]]:
 
 def get_vector_dim() -> int:
     """Return the active model's embedding dimension (384 for MiniLM)."""
-    try:
-        return _model_dim(_setup_instance.get_model())
-    except Exception:
-        return VECTOR_DIM
+    if _setup_instance._st_model is not None:
+        return _model_dim(_setup_instance._st_model)
+    return VECTOR_DIM

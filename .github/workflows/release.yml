@@ -25,9 +25,9 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   build-linux:
-    # The activitywatch-binaries checks run inside ci.yml, which the quality
+    # The activitywatch-manifest checks run inside ci.yml, which the quality
     # job above calls as a reusable workflow; gating on quality therefore
-    # gates on them too. (Naming activitywatch-binaries here referenced a
+    # gates on them too. (Naming activitywatch-manifest here referenced a
     # job that does not exist in this workflow and failed planning.)
     needs: quality
     runs-on: ubuntu-22.04
@@ -42,13 +42,23 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
 
       - name: Install dependencies
         run: uv sync --extra build
 
       # The persona embedding model is shipped inside the binary so ranking
       # works offline. Download it into the path the spec bundles from.
+      - name: Cache MiniLM model
+        id: cache-minilm
+        uses: actions/cache@v6
+        with:
+          path: vendor/models
+          key: minilm-all-MiniLM-L6-v2-onnx-v2
+
       - name: Download MiniLM embedding model
+        if: steps.cache-minilm.outputs.cache-hit != 'true'
         run: |
           mkdir -p vendor/models
           uv run python - <<'EOF'
@@ -56,13 +66,13 @@ jobs:
 
           snapshot_download(
               repo_id="sentence-transformers/all-MiniLM-L6-v2",
-              local_dir="vendor/models/all-MiniLM-L6-v2",
-              ignore_patterns=["onnx/*", "openvino/*", "*.onnx"],
+              local_dir="vendor/models/all-MiniLM-L6-v2-onnx",
+              allow_patterns=["onnx/model.onnx", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "config.json", "sentence_bert_config.json"],
           )
           EOF
-          test -f vendor/models/all-MiniLM-L6-v2/config.json
-          test -f vendor/models/all-MiniLM-L6-v2/tokenizer.json
-          test -f vendor/models/all-MiniLM-L6-v2/model.safetensors
+          test -f vendor/models/all-MiniLM-L6-v2-onnx/onnx/model.onnx
+          test -f vendor/models/all-MiniLM-L6-v2-onnx/tokenizer.json
+          test -f vendor/models/all-MiniLM-L6-v2-onnx/config.json
 
       - name: Bundle wallust 3.5.2
         run: |
@@ -143,9 +153,9 @@ jobs:
           # Persona vectors must work offline, so the model has to be inside the
           # archive, not downloaded from HuggingFace on first run.
           model_required = [
-              "models/all-MiniLM-L6-v2/config.json",
-              "models/all-MiniLM-L6-v2/tokenizer.json",
-              "models/all-MiniLM-L6-v2/model.safetensors",
+              "models/all-MiniLM-L6-v2-onnx/onnx/model.onnx",
+              "models/all-MiniLM-L6-v2-onnx/tokenizer.json",
+              "models/all-MiniLM-L6-v2-onnx/config.json",
           ]
           missing = [lib for lib in required if lib not in bundled]
           missing += [lib for lib in ocr_required if lib not in bundled]
@@ -167,14 +177,14 @@ jobs:
           EOF
 
       - name: Package binary (tar.xz)
-        run: tar -cJf system-sl-linux.tar.xz -C dist system-sl
+        run: tar -I 'xz -T0' -cf system-sl-linux.tar.xz -C dist system-sl
 
       # Makes its own one-folder build, separate from the one-file dist/system-sl.
       - name: Build AppImage
         run: |
           uv run python packaging/appimage/build-appimage.py
 
-      - name: Check ActivityWatch assets are bundled
+      - name: Check ActivityWatch manifest is bundled
         run: |
           uv run python - <<'EOF'
           from PyInstaller.archive.readers import CArchiveReader
@@ -183,14 +193,16 @@ jobs:
               name.rsplit("/", 1)[-1]
               for name in CArchiveReader("dist/system-sl").toc
           }
-          required = [
-              "aw-server-rust", "aw-awatcher", "manifest.json",
-              "extension.js", "metadata.json",
-          ]
+          required = ["manifest.json", "extension.js", "metadata.json"]
           missing = [name for name in required if name not in bundled]
           if missing:
               raise SystemExit(f"Not bundled in the binary: {', '.join(missing)}")
-          print("ActivityWatch binaries, manifest and GNOME extension are bundled.")
+          forbidden = {"aw-server-rust", "aw-awatcher"} & bundled
+          if forbidden:
+              raise SystemExit(
+                  f"ActivityWatch binaries must not be bundled: {', '.join(sorted(forbidden))}"
+              )
+          print("ActivityWatch manifest and GNOME extension are bundled; binaries are not.")
           EOF
 
           appimage=$(ls dist/system-sl-*-x86_64.AppImage | head -1)
@@ -200,11 +212,11 @@ jobs:
           mkdir -p "$work"
           ( cd "$work" && "$appimage" --appimage-extract >/dev/null )
           root="$work/squashfs-root"
-          test -x "$root/usr/bin/aw-server-rust"
-          test -x "$root/usr/bin/aw-awatcher"
+          test ! -e "$root/usr/bin/aw-server-rust"
+          test ! -e "$root/usr/bin/aw-awatcher"
           test -f "$root/usr/share/system-sl/activitywatch/manifest.json"
           test -f "$root/usr/share/gnome-shell-extensions/focused-window-dbus@flexagoon.com/metadata.json"
-          echo "AppImage contains the ActivityWatch binaries, manifest and extension."
+          echo "AppImage contains the ActivityWatch manifest and extension, and no binaries."
 
       - name: Smoke-test AppImage launcher
         run: |
@@ -289,13 +301,23 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
 
       - name: Install dependencies
         run: uv sync --extra build
 
       # The persona embedding model is shipped inside the binary so ranking
       # works offline. Download it into the path the spec bundles from.
+      - name: Cache MiniLM model
+        id: cache-minilm
+        uses: actions/cache@v6
+        with:
+          path: vendor/models
+          key: minilm-all-MiniLM-L6-v2-onnx-v2
+
       - name: Download MiniLM embedding model
+        if: steps.cache-minilm.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force vendor/models | Out-Null
@@ -304,12 +326,12 @@ jobs:
 
           snapshot_download(
               repo_id="sentence-transformers/all-MiniLM-L6-v2",
-              local_dir="vendor/models/all-MiniLM-L6-v2",
-              ignore_patterns=["onnx/*", "openvino/*", "*.onnx"],
+              local_dir="vendor/models/all-MiniLM-L6-v2-onnx",
+              allow_patterns=["onnx/model.onnx", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "config.json", "sentence_bert_config.json"],
           )
           '@ | uv run python -
-          foreach ($file in "config.json", "tokenizer.json", "model.safetensors") {
-            if (-not (Test-Path "vendor/models/all-MiniLM-L6-v2/$file")) {
+          foreach ($file in "config.json", "tokenizer.json", "onnx/model.onnx") {
+            if (-not (Test-Path "vendor/models/all-MiniLM-L6-v2-onnx/$file")) {
               throw "MiniLM model is missing $file"
             }
           }

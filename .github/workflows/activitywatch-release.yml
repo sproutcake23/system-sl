@@ -1,0 +1,88 @@
+# Builds the managed ActivityWatch pair and publishes it as assets on a
+# pre-release. Pre-release is load-bearing: the app auto-updater polls
+# /releases/latest, which skips pre-releases, so AW tags (aw-v*) can never
+# be mistaken for app releases.
+#
+# Release flow: tag aw-vX.Y.Z -> this workflow builds both arches and
+# uploads tarballs + generated manifests -> copy the new hashes into
+# packaging/activitywatch/manifest.json (the pin the app verifies against)
+# -> ship the app release that offers this AW version.
+name: ActivityWatch binaries
+
+on:
+  push:
+    tags: ["aw-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: AW ${{ matrix.arch }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust musl targets
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+
+      - name: Install Zig 0.17.0
+        run: |
+          curl -fsSL -o /tmp/zig.tar.xz "https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz"
+          tar -xJf /tmp/zig.tar.xz -C /tmp
+          echo "/tmp/zig-x86_64-linux-0.17.0" >> "$GITHUB_PATH"
+
+      - name: Build static binaries from pinned upstream revs
+        run: bash packaging/activitywatch/build-musl.sh ${{ matrix.arch }}
+
+      - name: Package per-arch archive
+        run: |
+          cd packaging/activitywatch/bin/${{ matrix.arch }}
+          tar -czf "$GITHUB_WORKSPACE/aw-linux-${{ matrix.arch }}.tar.gz" aw-server-rust aw-awatcher
+          cp ../manifest.json "$GITHUB_WORKSPACE/manifest-${{ matrix.arch }}.json"
+          ls -la "$GITHUB_WORKSPACE"/aw-linux-${{ matrix.arch }}.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aw-linux-${{ matrix.arch }}
+          path: |
+            aw-linux-${{ matrix.arch }}.tar.gz
+            manifest-${{ matrix.arch }}.json
+
+  release:
+    name: Publish AW pre-release
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v7
+        with:
+          merge-multiple: true
+
+      - name: Checksums
+        run: sha256sum aw-linux-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+
+      - name: Create or update pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          files=(aw-linux-x86_64.tar.gz aw-linux-aarch64.tar.gz SHA256SUMS manifest-x86_64.json manifest-aarch64.json)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+              --prerelease \
+              --title "ActivityWatch binaries $GITHUB_REF_NAME" \
+              --notes "Managed ActivityWatch pair built by packaging/activitywatch/build-musl.sh (static musl, embedded aw-webui). Pin the hashes from the manifest-*.json assets into packaging/activitywatch/manifest.json in the app repo before shipping an app release that offers this version."
+          fi
