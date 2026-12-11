@@ -320,8 +320,11 @@ class MainWindow(QMainWindow):
         """Build a page for the workspace and wire its app-level signals."""
         if kind == AGENT:
             from system_sl.frontend.gui.chat_panel import ChatPanel
+            from system_sl.chatbot.memory import new_thread_id
 
-            panel = ChatPanel(self, thread_id=thread_id or None)
+            # A new Agent tab starts a genuinely fresh conversation; saved
+            # tabs pass their thread id so they reopen their own history.
+            panel = ChatPanel(self, thread_id=thread_id or new_thread_id())
             panel.settings_requested.connect(
                 lambda: self.open_settings(SettingsPane.LLM_TAB)
             )

@@ -176,6 +176,8 @@ class TabWorkspace(QWidget):
         if select:
             self.tabs.setCurrentIndex(index)
         self._wire_page(record)
+        # _wire_page may have learned the panel's thread/title; reflect it.
+        self.tabs.setTabText(index, self._tab_text(record))
         self.tab_created.emit(record.kind, record.widget)
         self.save_session()
         return index
@@ -184,6 +186,16 @@ class TabWorkspace(QWidget):
         if record.kind != AGENT:
             return
         panel = record.widget
+        # A fresh ChatPanel picks the active conversation in its constructor,
+        # before the workspace can connect to its signals. Sync the record now
+        # so two new tabs never end up owning the same thread id.
+        if not record.thread_id:
+            record.thread_id = str(getattr(panel, "_thread_id", "") or "")
+        if not record.title and record.thread_id:
+            from system_sl.chatbot.memory import get_conversation
+
+            entry = get_conversation(record.thread_id) or {}
+            record.title = (entry.get("title") or "").strip()
         if hasattr(panel, "conversation_titled"):
             panel.conversation_titled.connect(
                 partial(self._on_conversation_titled, record)

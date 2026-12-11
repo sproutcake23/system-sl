@@ -1765,7 +1765,7 @@ class ChatPanel(QWidget):
             default_model = ""
 
         entry = ensure_active_conversation(model_name=default_model)
-        self._open_thread(entry["id"], last_model=entry.get("last_model") or "")
+        self._open_thread(entry["id"], last_model=entry.get("last_model") or None)
 
     def _open_thread(self, thread_id: str, *, last_model: str | None = None) -> None:
         """Show a specific conversation without changing the global active one.
@@ -1778,9 +1778,17 @@ class ChatPanel(QWidget):
 
         entry = get_conversation(thread_id) or {}
         self._thread_id = thread_id
-        self._current_model = (
-            last_model if last_model is not None else (entry.get("last_model") or "")
-        )
+        model = entry.get("last_model") or ""
+        if not model:
+            # A brand-new thread has no index entry yet; use the configured
+            # default so the dropdown and the first turn agree.
+            from system_sl.chatbot import load_config
+
+            try:
+                model = load_config().system_model
+            except Exception:
+                model = ""
+        self._current_model = last_model if last_model is not None else model
         self._refresh_history_combo()
         messages = self._messages_for_thread(thread_id)
         self._render_transcript(messages)
