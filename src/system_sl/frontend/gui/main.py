@@ -49,9 +49,11 @@ from system_sl.core.goals import get_due_reminders, load_goals
 from system_sl.services import BackgroundServiceController, DailyIntelScheduler
 from system_sl.services.aw_daemon import (
     activitywatch_status,
+    configured_break_minutes,
     disable_activitywatch,
     enable_activitywatch,
     is_aw_user_enabled,
+    set_break_minutes,
 )
 from system_sl.services.aw_env import support_status as aw_support_status
 from system_sl.utils.audio_manager import (
@@ -134,6 +136,7 @@ class MainWindow(QMainWindow):
         self.notifier_controller = None
         self.tasks_window = None
         self.intel_window = None
+        self.activity_window = None
         self.intel_scheduler = None
         self.intel_service = get_intel_service()
         self.goals_window = None
@@ -185,6 +188,11 @@ class MainWindow(QMainWindow):
         self.intel_button.setIcon(get_icon("intel"))
         self.intel_button.clicked.connect(self.open_intel_window)
 
+        self.activity_button = QPushButton("Activity")
+        self.activity_button.setIcon(get_icon("activity"))
+        self.activity_button.setToolTip("Local window usage by day")
+        self.activity_button.clicked.connect(self.open_activity_window)
+
         self.goals_button = QPushButton("Goals")
         self.goals_button.setIcon(get_icon("goals"))
         self.goals_button.clicked.connect(self.open_goals_window)
@@ -201,6 +209,7 @@ class MainWindow(QMainWindow):
         for btn in (
             self.task_button,
             self.intel_button,
+            self.activity_button,
             self.goals_button,
             self.google_button,
             self.settings_button,
@@ -212,6 +221,7 @@ class MainWindow(QMainWindow):
 
         left_layout.addWidget(self.task_button)
         left_layout.addWidget(self.intel_button)
+        left_layout.addWidget(self.activity_button)
         left_layout.addWidget(self.goals_button)
         left_layout.addWidget(self.google_button)
 
@@ -325,6 +335,33 @@ class MainWindow(QMainWindow):
         self.activitywatch_check.setToolTip(tooltip)
         self.activitywatch_check.toggled.connect(self._toggle_activitywatch)
 
+        self.break_combo = QComboBox()
+        self.break_combo.setMinimumWidth(170)
+        self.break_combo.setCursor(Qt.PointingHandCursor)
+        current_break = configured_break_minutes()
+        for minutes in sorted({5, 10, 15, 20, 30, current_break}):
+            self.break_combo.addItem(f"Break after {minutes} min", minutes)
+        break_index = self.break_combo.findData(current_break)
+        if break_index >= 0:
+            self.break_combo.setCurrentIndex(break_index)
+        self.break_combo.setToolTip(
+            "How long a pause has to last before it counts as a break.\n"
+            "Shorter gaps stay inside the same focus session, so quick "
+            "checks of another window do not shatter the day."
+        )
+        if not aw_support.supported:
+            self.break_combo.setEnabled(False)
+        self.break_combo.currentIndexChanged.connect(
+            self._on_break_threshold_changed
+        )
+
+        break_row = QWidget()
+        break_layout = QHBoxLayout(break_row)
+        break_layout.setContentsMargins(0, 0, 0, 0)
+        break_layout.setSpacing(8)
+        break_layout.addWidget(QLabel("Break threshold"))
+        break_layout.addWidget(self.break_combo)
+
         # Theme picker: System, Light, Dark or Dynamic.
         self.theme_combo = QComboBox()
         self.theme_combo.setMinimumWidth(170)
@@ -425,7 +462,7 @@ class MainWindow(QMainWindow):
 
         sections = (
             ("Notifications", (self.notifications_check, self.check_box, self.sound_button)),
-            ("ActivityWatch", (self.activitywatch_check,)),
+            ("ActivityWatch", (self.activitywatch_check, break_row)),
             ("Appearance", (self.theme_combo, self.theme_preview, self.theme_status)),
             (
                 "Daily Intel",
@@ -724,6 +761,8 @@ class MainWindow(QMainWindow):
             self._reminders_dialog.close()
         if self.goals_window is not None:
             self.goals_window.hide()
+        if self.activity_window is not None:
+            self.activity_window.hide()
         if self.tasks_window is not None:
             self.tasks_window.shutdown()
             self.tasks_window.hide()
@@ -789,6 +828,30 @@ class MainWindow(QMainWindow):
         self.intel_window.show()
         self.intel_window.raise_()
         self.intel_window.activateWindow()
+
+    def open_activity_window(self):
+        """Open the local Activity page, creating it on first use."""
+        from system_sl.frontend.gui.activity_window import ActivityWindow
+
+        if self.activity_window is None:
+            self.activity_window = ActivityWindow()
+            self.activity_window.settings_requested.connect(
+                lambda: self.open_settings()
+            )
+            self.activity_window.tracking_changed.connect(
+                self._on_activity_tracking_changed
+            )
+        self.activity_window.show()
+        self.activity_window.raise_()
+        self.activity_window.activateWindow()
+
+    def _on_activity_tracking_changed(self, enabled: bool) -> None:
+        """Keep the Settings checkbox in step after a history deletion."""
+        self.activitywatch_check.blockSignals(True)
+        self.activitywatch_check.setChecked(
+            bool(enabled) and aw_support_status().supported
+        )
+        self.activitywatch_check.blockSignals(False)
 
     def _on_intel_briefing_ready(self, briefing):
         if self.intel_window is not None:
@@ -900,6 +963,21 @@ class MainWindow(QMainWindow):
                 )
         else:
             disable_activitywatch()
+
+    def _on_break_threshold_changed(self, *_args) -> None:
+        """Persist the break threshold and rebuild the derived sessions."""
+        minutes = self.break_combo.currentData()
+        if not isinstance(minutes, int) or minutes == configured_break_minutes():
+            return
+        set_break_minutes(minutes)
+        try:
+            from system_sl.services import activity_store
+
+            activity_store.invalidate_index()
+        except Exception:
+            logger.warning("could not rebuild activity sessions", exc_info=True)
+        if self.activity_window is not None:
+            self.activity_window.refresh()
 
     def sync_google_tasks(self):
         if self._sync_thread is not None:
