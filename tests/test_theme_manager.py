@@ -264,3 +264,55 @@ def test_preview_follows_the_palette_and_mode(manager):
     assert preview.caption.text() == "Colours from your wallpaper"
     assert preview.detected_button.isHidden()  # no chosen wallpaper yet
     preview.deleteLater()
+
+
+def test_checked_checkbox_draws_a_tick_not_a_fill(manager):
+    """Checked state is a tick glyph on the surface colour, never a solid fill.
+
+    Regression: the tick used to be an SVG data URI Qt silently failed to
+    render as an indicator image, leaving only the solid primary fill.
+    Pixel-diffing checked vs unchecked offscreen renders catches any
+    return to "filled square" or "tick not drawn".
+    """
+    from PySide6.QtWidgets import QApplication, QCheckBox
+
+    from system_sl.frontend.gui.theme import get_stylesheet
+
+    tokens = manager.tokens
+    stylesheet = get_stylesheet(tokens)
+    checked_rule = stylesheet.split("QCheckBox::indicator:checked {", 1)[1].split("}", 1)[0]
+    assert f"background-color: {tokens['sys_color_primary']}" not in checked_rule
+    assert "image: url(" in checked_rule
+
+    app = QApplication.instance()
+
+    def grab(checked):
+        box = QCheckBox("Task")
+        box.setChecked(checked)
+        box.resize(120, 30)
+        box.show()
+        app.processEvents()
+        image = box.grab().toImage()
+        box.deleteLater()
+        app.processEvents()
+        return image
+
+    unchecked = grab(False)
+    checked = grab(True)
+    diff = sum(
+        1
+        for y in range(unchecked.height())
+        for x in range(unchecked.width())
+        if unchecked.pixelColor(x, y).name() != checked.pixelColor(x, y).name()
+    )
+    assert diff > 40  # the tick strokes themselves, not just a border tint
+
+    primary = tokens["sys_color_primary"].lower()
+    primary_px = sum(
+        1
+        for y in range(checked.height())
+        for x in range(26)
+        if checked.pixelColor(x, y).name() == primary
+    )
+    # Tick strokes + border only; a solid fill would paint ~the whole box.
+    assert primary_px < 250
