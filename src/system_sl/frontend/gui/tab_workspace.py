@@ -254,6 +254,35 @@ class DetachedTabWindow(QWidget):
             self.closed.emit()
 
 
+class _PlaceholderPage(QWidget):
+    """Lightweight stand-in for a restored tab that has not been opened yet.
+
+    Restoring every saved tab used to construct all of its widgets at start-up
+    (a ten-tab layout cost most of a second). A placeholder occupies the tab
+    and is replaced by the real page the first time the tab is activated.
+    """
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.pending_theme_tokens: Optional[dict] = None
+
+    is_placeholder = True
+
+    def refresh_theme(self, tokens: dict | None = None) -> None:
+        # Remember the palette; ``TabWorkspace`` applies it when the real page
+        # is built.
+        self.pending_theme_tokens = tokens
+
+    def shutdown(self) -> None:
+        pass
+
+    def shutdown_threads(self) -> None:
+        pass
+
+    def worker_stopped(self) -> bool:
+        return True
+
+
 @dataclass
 class TabRecord:
     """One tab: its feature kind, page widget and (for chats) thread id."""
@@ -265,6 +294,8 @@ class TabRecord:
     wired: bool = False
     detached: bool = False
     window: Optional[DetachedTabWindow] = None
+    placeholder: bool = False
+    pending_tokens: Optional[dict] = None
 
 
 PageFactory = Callable[[str, str], QWidget]
@@ -283,6 +314,7 @@ class TabWorkspace(QWidget):
         self._pages: dict[str, QWidget] = {}
         self._detached: dict[DetachedTabWindow, TabRecord] = {}
         self._recently_closed: list[dict] = []
+        self._restoring = False
 
         self.tabs = QTabWidget()
         self.tabs.setObjectName("mainTabs")
@@ -367,19 +399,74 @@ class TabWorkspace(QWidget):
             return title[: _TITLE_LIMIT - 1].rstrip() + "…"
         return title
 
-    def _add_page(self, record: TabRecord, *, select: bool = True) -> int:
+    def _add_page(
+        self, record: TabRecord, *, select: bool = True, lazy: bool = False
+    ) -> int:
+        if lazy:
+            placeholder = _PlaceholderPage()
+            record.widget = placeholder
+            record.placeholder = True
+            record.wired = False
+            if record.kind != AGENT:
+                # ``open_or_focus`` looks feature pages up by kind; point it at
+                # the placeholder so focusing the tab materialises it instead
+                # of opening a duplicate.
+                self._pages[record.kind] = placeholder
         index = self.tabs.addTab(
             record.widget, get_icon(_KIND_ICONS[record.kind]), self._tab_text(record)
         )
         self._tab_bar.setTabData(index, record)
         if select:
             self.tabs.setCurrentIndex(index)
-        self._wire_page(record)
+        if not record.placeholder:
+            self._wire_page(record)
         # _wire_page may have learned the panel's thread/title; reflect it.
         self.tabs.setTabText(index, self._tab_text(record))
         self.tab_created.emit(record.kind, record.widget)
         self.save_session()
         return index
+
+    def _materialize(self, index: int) -> Optional[TabRecord]:
+        """Replace a lazy tab's placeholder with its real page, once."""
+        record = self._record_at(index)
+        if record is None or not record.placeholder:
+            return record
+
+        thread_id = record.thread_id if record.kind == AGENT else ""
+        widget = self._factory(record.kind, thread_id)
+        if record.kind != AGENT:
+            self._pages[record.kind] = widget
+
+        old = self.tabs.widget(index)
+        title = self.tabs.tabText(index)
+        icon = self.tabs.tabIcon(index)
+        tooltip = self.tabs.tabToolTip(index)
+        was_current = self.tabs.currentIndex() == index
+        blocked = self.tabs.blockSignals(True)
+        self.tabs.removeTab(index)
+        self.tabs.insertTab(index, widget, icon, title)
+        self.tabs.setTabToolTip(index, tooltip)
+        if was_current:
+            self.tabs.setCurrentIndex(index)
+        self.tabs.blockSignals(blocked)
+
+        record.widget = widget
+        record.placeholder = False
+        record.wired = False
+        self._tab_bar.setTabData(index, record)
+        self._wire_page(record)
+        self.tabs.setTabText(index, self._tab_text(record))
+        if old is not None:
+            old.deleteLater()
+
+        tokens = record.pending_tokens
+        if tokens is None and isinstance(old, _PlaceholderPage):
+            tokens = old.pending_theme_tokens
+        if tokens is not None and hasattr(widget, "refresh_theme"):
+            widget.refresh_theme(tokens)
+        record.pending_tokens = None
+        self.tab_created.emit(record.kind, widget)
+        return record
 
     def _wire_page(self, record: TabRecord) -> None:
         if record.kind != AGENT or record.wired:
@@ -406,9 +493,10 @@ class TabWorkspace(QWidget):
     def new_agent_tab(self, thread_id: str = "", title: str = "") -> QWidget:
         """Open a fresh Agent tab, or focus the tab already on ``thread_id``."""
         if thread_id:
-            for _, record in self._iter_records():
+            for index, record in self._iter_records():
                 if record.kind == AGENT and record.thread_id == thread_id:
-                    self.tabs.setCurrentWidget(record.widget)
+                    self.tabs.setCurrentIndex(index)
+                    record = self._materialize(index) or record
                     return record.widget
             for record in self._detached.values():
                 if record.kind == AGENT and record.thread_id == thread_id:
@@ -433,6 +521,9 @@ class TabWorkspace(QWidget):
             index = self._index_of_widget(widget)
             if index >= 0:
                 self.tabs.setCurrentIndex(index)
+                record = self._materialize(index)
+                if record is not None:
+                    widget = record.widget
             elif _index_of(self._detached.values(), widget) is None:
                 self._add_page(TabRecord(kind, widget), select=True)
         else:
@@ -457,6 +548,11 @@ class TabWorkspace(QWidget):
 
     def _close_record(self, record: TabRecord, *, remember: bool = True) -> None:
         widget = record.widget
+        # A closed tab that was never opened has no state worth reusing; drop
+        # the placeholder so reopening builds the real page.
+        if record.placeholder and record.kind != AGENT:
+            if self._pages.get(record.kind) is widget:
+                self._pages.pop(record.kind, None)
         if record.kind == AGENT:
             # Stop a reply and flush pending outcomes: removing a tab does not
             # deliver a closeEvent to the panel.
@@ -499,7 +595,7 @@ class TabWorkspace(QWidget):
 
     def detach_tab(self, index: int) -> None:
         """Move a tab into its own window so it can be used side by side."""
-        record = self._record_at(index)
+        record = self._materialize(index)
         if record is None or record.window is not None:
             return
         window = DetachedTabWindow(self._tab_text(record), record.kind)
@@ -558,6 +654,10 @@ class TabWorkspace(QWidget):
     # ----- session -----
 
     def save_session(self) -> None:
+        # Restoring inserts many tabs in one pass; skip the intermediate writes
+        # and save once at the end.
+        if self._restoring:
+            return
         records = [record for _, record in self._iter_records()]
         records.extend(self._detached.values())
         session = [
@@ -581,17 +681,32 @@ class TabWorkspace(QWidget):
             return
 
         session = load_tab_session()
-        for entry in session["tabs"]:
-            try:
-                self._restore_entry(entry, detached=bool(entry.get("detached")))
-            except Exception:
-                logger.warning("could not restore tab %r", entry, exc_info=True)
+        # Insert every tab with signals blocked so only the tab that actually
+        # ends up active is built. Use a placeholder for the rest; they are
+        # materialised on first activation.
+        blocked = self.tabs.blockSignals(True)
+        self._restoring = True
+        try:
+            for entry in session["tabs"]:
+                try:
+                    self._restore_entry(
+                        entry, detached=bool(entry.get("detached"))
+                    )
+                except Exception:
+                    logger.warning("could not restore tab %r", entry, exc_info=True)
+        finally:
+            self._restoring = False
+            self.tabs.blockSignals(blocked)
 
         if not self.tabs.count() and not self._detached:
             self.new_agent_tab()
         elif self.tabs.count():
             active = min(session["active"], self.tabs.count() - 1)
+            # This triggers ``_on_current_changed``, which builds the one page
+            # the Player will see first.
             self.tabs.setCurrentIndex(active)
+            self._materialize(self.tabs.currentIndex())
+        self.save_session()
 
     def _restore_entry(self, entry: dict, *, detached: bool = False) -> None:
         from system_sl.chatbot.memory import get_conversation
@@ -602,12 +717,20 @@ class TabWorkspace(QWidget):
             thread_id = str(entry.get("thread_id") or "")
             if thread_id and get_conversation(thread_id) is None:
                 thread_id = ""
-            record = TabRecord(kind, self._factory(kind, thread_id), thread_id, title)
+            if detached:
+                widget = self._factory(kind, thread_id)
+            else:
+                widget = _PlaceholderPage()
+            record = TabRecord(kind, widget, thread_id, title)
         else:
-            widget = self._factory(kind, "")
-            self._pages[kind] = widget
+            if detached:
+                widget = self._factory(kind, "")
+                self._pages[kind] = widget
+            else:
+                widget = _PlaceholderPage()
             record = TabRecord(kind, widget, title=title)
-        index = self._add_page(record, select=False)
+        # Detached tabs are visible in their own windows, so build them now.
+        index = self._add_page(record, select=False, lazy=not detached)
         if detached:
             self.detach_tab(index)
 
@@ -693,8 +816,13 @@ class TabWorkspace(QWidget):
 
     def _on_current_changed(self, index: int) -> None:
         record = self._record_at(index)
-        if record is not None:
-            self.active_tab_changed.emit(record.kind, record.widget)
+        if record is None:
+            return
+        if record.placeholder:
+            record = self._materialize(index)
+            if record is None:
+                return
+        self.active_tab_changed.emit(record.kind, record.widget)
         self.save_session()
 
     def _on_conversation_titled(self, record: TabRecord, title: str) -> None:

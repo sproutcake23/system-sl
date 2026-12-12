@@ -11,7 +11,6 @@ import zipfile
 import hashlib
 from pathlib import Path, PurePosixPath
 
-import requests
 from PySide6.QtCore import QThread, Signal
 
 from system_sl.utils.host_env import host_env
@@ -59,6 +58,8 @@ def running_appimage() -> Path | None:
 
 def get_latest_release_info() -> dict:
     """Fetch the latest release info from GitHub."""
+    import requests
+
     headers = {"Accept": "application/vnd.github.v3+json"}
     resp = requests.get(GITHUB_API_URL, headers=headers, timeout=15)
     resp.raise_for_status()
@@ -263,6 +264,8 @@ def _clear_pending_update() -> None:
 
 def download_asset(url: str, dest_dir: Path) -> Path:
     """Stream-download a release asset to dest_dir. Returns the file path."""
+    import requests
+
     resp = requests.get(url, stream=True, timeout=120)
     resp.raise_for_status()
     filename = url.split("/")[-1]
@@ -554,6 +557,8 @@ class UpdateCheckThread(QThread):
     progress = Signal(int)
 
     def run(self):
+        import requests
+
         try:
             import time as _time
 

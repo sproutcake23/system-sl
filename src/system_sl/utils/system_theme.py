@@ -12,9 +12,14 @@ import os
 import platform
 import re
 import subprocess
+import time
 from typing import Optional
 
 SCHEME_EXPORT = "SYSTEM_SL_COLOR_SCHEME"
+
+# See ``detect_system_color_scheme``: collapses the two probes at start-up.
+_scheme_ttl_value: Optional[str] = None
+_scheme_ttl_at = 0.0
 
 
 def _run(command: list[str], timeout: float = 3.0) -> Optional[str]:
@@ -152,24 +157,33 @@ def detect_system_color_scheme() -> str:
 
     An explicit ``SYSTEM_SL_COLOR_SCHEME`` environment variable overrides every
     probe, which makes the behaviour testable and gives users an escape hatch.
+
+    The result is memoized for a couple of seconds: start-up asks twice (once
+    for the initial palette, once when the theme manager starts) and the
+    fallback probes shell out to ``gsettings``/``kreadconfig``. A short TTL
+    keeps live OS theme changes working.
     """
     override = os.environ.get(SCHEME_EXPORT, "").strip().lower()
     if override in ("light", "dark"):
         return override
 
-    scheme = _qt_scheme()
-    if scheme:
-        return scheme
+    global _scheme_ttl_value, _scheme_ttl_at
+    now = time.monotonic()
+    if _scheme_ttl_value is not None and now - _scheme_ttl_at < 2.0:
+        return _scheme_ttl_value
 
-    system = platform.system().lower()
-    if system == "windows":
-        scheme = _windows_scheme()
-    elif system == "darwin":
-        scheme = _macos_scheme()
-    elif system == "linux":
-        scheme = _linux_scheme()
-    else:
-        scheme = None
+    scheme = _qt_scheme()
+    if not scheme:
+        system = platform.system().lower()
+        if system == "windows":
+            scheme = _windows_scheme()
+        elif system == "darwin":
+            scheme = _macos_scheme()
+        elif system == "linux":
+            scheme = _linux_scheme()
 
     # Unknown or headless sessions keep the app's dark identity.
-    return scheme or "dark"
+    value = scheme or "dark"
+    _scheme_ttl_value = value
+    _scheme_ttl_at = now
+    return value

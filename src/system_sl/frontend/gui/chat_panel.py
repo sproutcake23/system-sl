@@ -236,6 +236,63 @@ def _truncate_preview(text: str, limit: int = 60) -> str:
     return flat[:limit].rsplit(" ", 1)[0].rstrip(" ,.;:-") + "…"
 
 
+class _HistoryLoadWorker(QObject):
+    """Read a conversation's transcript off the GUI thread.
+
+    The first ``load_thread_messages`` imports LangGraph's SQLite saver (about
+    half a second) and queries SQLite. Reading it on the GUI thread used to
+    block the first paint of a restored tab; a placeholder is shown instead and
+    the transcript is filled when this returns.
+    """
+
+    loaded = Signal(int, list)
+    failed = Signal(int, str)
+
+    def __init__(self, thread_id: str, generation: int):
+        super().__init__()
+        self.thread_id = thread_id
+        self.generation = generation
+
+    def run(self) -> None:
+        from system_sl.chatbot.memory import load_thread_messages
+
+        try:
+            self.loaded.emit(self.generation, load_thread_messages(self.thread_id))
+        except Exception as exc:  # pragma: no cover - defensive
+            self.failed.emit(self.generation, f"{type(exc).__name__}: {exc}")
+
+
+class _AgentPrewarmWorker(QObject):
+    """Build the open conversation's agent before the first message.
+
+    A cold build imports the provider SDK and constructs the client (one to two
+    seconds). Doing it here, after the window is visible, means the first turn
+    starts immediately instead of freezing the panel while it is built.
+    """
+
+    done = Signal()
+
+    def __init__(self, model_name: str, session_id: str):
+        super().__init__()
+        self.model_name = model_name
+        self.session_id = session_id
+
+    def run(self) -> None:
+        try:
+            from system_sl.chatbot.system import (
+                agent_is_cached,
+                build_agent_for_model,
+            )
+
+            if agent_is_cached(self.model_name, session_id=self.session_id):
+                return
+            build_agent_for_model(self.model_name, session_id=self.session_id)
+        except Exception:
+            logger.debug("agent pre-warm failed", exc_info=True)
+        finally:
+            self.done.emit()
+
+
 class _ModelDiscoveryWorker(QObject):
     """Background worker that probes local model servers.
 
@@ -1264,6 +1321,21 @@ class ChatPanel(QWidget):
         self._current_model: str = ""
         self._thread: QThread | None = None
         self._worker: _ChatWorker | None = None
+        # Background history read for a restored tab (first show) and the
+        # agent pre-warm started after the window appears.
+        self._history_thread: QThread | None = None
+        self._history_worker: "_HistoryLoadWorker | None" = None
+        self._history_generation = 0
+        self._prewarm_thread: QThread | None = None
+        self._prewarm_worker: "_AgentPrewarmWorker | None" = None
+        # Chunked history redraw: the queue of messages still to draw and the
+        # timer that drains it in small batches so one huge conversation never
+        # blocks a frame.
+        self._redraw_queue: list = []
+        self._redraw_timer = QTimer(self)
+        self._redraw_timer.setSingleShot(True)
+        self._redraw_timer.setInterval(0)
+        self._redraw_timer.timeout.connect(self._drain_redraw_queue)
 
         # Background scan of the local model servers. The scan can take
         # several seconds, so it never runs on the GUI thread. One shared
@@ -1286,6 +1358,10 @@ class ChatPanel(QWidget):
         self._stream_message_id: str | None = None
         # Set when the palette changed mid-reply; redrawn when the turn ends.
         self._theme_redraw_pending = False
+        # Set when the palette changed while the tab was hidden; the full
+        # recolour runs on the next show instead of redrawing an unseen view.
+        self._theme_dirty = False
+        self._pending_theme_tokens: dict | None = None
 
         # Quotes waiting to go into the next message. Each chip above the
         # input can be removed before sending.
@@ -1439,6 +1515,11 @@ class ChatPanel(QWidget):
         self.transcript.setReadOnly(True)
         self.transcript.setOpenExternalLinks(False)  # We handle links ourselves
         self.transcript.setPlaceholderText("[ awaiting Player input — channel: SYSTEM ]")
+        # The transcript is read-only, so undo history and proportional font
+        # metrics are pure overhead: disabling them cuts the layout cost of
+        # every appended block during streaming and history redraws.
+        self.transcript.setUndoRedoEnabled(False)
+        self.transcript.document().setUseDesignMetrics(True)
         # Handle anchor clicks for alert details and external links
         self.transcript.anchorClicked.connect(self._on_anchor_clicked)
         # Enable drag & drop on transcript
@@ -1630,15 +1711,78 @@ class ChatPanel(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().showEvent(event)
+        if self._theme_dirty:
+            tokens = self._pending_theme_tokens
+            self._theme_dirty = False
+            self._pending_theme_tokens = None
+            self.refresh_theme(tokens)
         if not self._model_list_ready:
             self._model_list_ready = True
             self._populate_model_list()
         self._load_pending_history()
 
     def _load_pending_history(self) -> None:
-        """Load the transcript of the initial thread, once it is first shown."""
+        """Start reading the transcript of the initial thread, once shown.
+
+        The read happens on a worker so the first frame is never blocked by
+        the checkpointer import or a large SQLite query. The transcript is
+        filled when the worker returns; sending before then falls back to a
+        synchronous read (see ``_ensure_history_loaded``).
+        """
+        if not self._history_pending or self._history_thread is not None:
+            return
+        self._history_generation += 1
+        worker = _HistoryLoadWorker(self._thread_id, self._history_generation)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.loaded.connect(self._on_history_loaded)
+        worker.failed.connect(self._on_history_failed)
+        worker.loaded.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.loaded.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(self._on_history_thread_finished)
+        self._history_worker = worker
+        self._history_thread = thread
+        thread.start()
+
+    def _on_history_loaded(self, generation: int, messages: list) -> None:
+        if generation != self._history_generation:
+            return  # a newer conversation was opened meanwhile
+        self._history_pending = False
+        self._render_transcript(messages)
+        self._estimate_context(messages)
+
+    def _on_history_failed(self, generation: int, error: str) -> None:
+        if generation != self._history_generation:
+            return
+        self._history_pending = False
+        logger.warning("could not load conversation history: %s", error)
+
+    def _on_history_thread_finished(self) -> None:
+        thread = self._history_thread
+        if thread is not None:
+            thread.deleteLater()
+        self._history_thread = None
+        self._history_worker = None
+
+    def _ensure_history_loaded(self) -> None:
+        """Load the transcript synchronously before a turn needs it."""
         if not self._history_pending:
             return
+        thread = self._history_thread
+        if thread is not None:
+            # A read is in flight. Let it finish, then discard its result and
+            # read here so this turn sees the messages immediately.
+            thread.quit()
+            if thread.wait(5000):
+                thread.deleteLater()
+            else:
+                _retire_thread(thread, None)
+            self._history_thread = None
+            self._history_worker = None
+            self._history_generation += 1
         self._history_pending = False
         messages = self._messages_for_thread(self._thread_id)
         self._render_transcript(messages)
@@ -1660,7 +1804,10 @@ class ChatPanel(QWidget):
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
 
-        config = load_config()
+        # Display-only read: the dropdown never needs the API key, and asking
+        # for it would probe the keyring backend (hundreds of milliseconds)
+        # while the first window is still painting.
+        config = load_config(include_secret=False)
         # A per-conversation choice survives discovery refreshes; only fall
         # back to the configured default when nothing has been picked yet.
         current_model = self._current_model or config.system_model
@@ -1801,7 +1948,7 @@ class ChatPanel(QWidget):
 
         is_default = bool(
             self._current_model
-            and self._current_model == load_config().system_model
+            and self._current_model == load_config(include_secret=False).system_model
         )
         self.default_model_btn.setEnabled(bool(self._current_model) and not is_default)
 
@@ -1838,7 +1985,7 @@ class ChatPanel(QWidget):
             from system_sl.chatbot import load_config
 
             try:
-                default_model = load_config().system_model
+                default_model = load_config(include_secret=False).system_model
             except Exception:
                 default_model = ""
 
@@ -1870,6 +2017,8 @@ class ChatPanel(QWidget):
 
         entry = get_conversation(thread_id) or {}
         self._thread_id = thread_id
+        # Invalidate any transcript read still in flight for the old thread.
+        self._history_generation += 1
         model = entry.get("last_model") or ""
         if not model and load_history:
             # A brand-new thread has no index entry yet; use the configured
@@ -1878,7 +2027,7 @@ class ChatPanel(QWidget):
             from system_sl.chatbot import load_config
 
             try:
-                model = load_config().system_model
+                model = load_config(include_secret=False).system_model
             except Exception:
                 model = ""
         self._current_model = last_model if last_model is not None else model
@@ -1935,7 +2084,7 @@ class ChatPanel(QWidget):
         from system_sl.chatbot.memory import new_thread_id
 
         try:
-            model = self._current_model or load_config().system_model
+            model = self._current_model or load_config(include_secret=False).system_model
         except Exception:
             model = self._current_model
 
@@ -1943,6 +2092,7 @@ class ChatPanel(QWidget):
         # is never used must not leave an empty "New conversation" behind. The
         # entry is created by the first sent message (see _send_now).
         self._thread_id = new_thread_id()
+        self._history_generation += 1
         self._current_model = model
         self._session = None
         self._history_pending = False
@@ -2021,6 +2171,7 @@ class ChatPanel(QWidget):
         self._clear_proposals()
 
         self._thread_id = thread_id
+        self._history_generation += 1
         self._session = None
         self._history_pending = False
         self._reset_stream_state()
@@ -2081,8 +2232,10 @@ class ChatPanel(QWidget):
         self._redraw_transcript()
         self._scroll_to_bottom()
 
-    def _redraw_transcript(self) -> None:
+    def _redraw_transcript(self, *, chunked: bool = True) -> None:
         """Draw every message in the model again, in the current colours."""
+        self._redraw_timer.stop()
+        self._redraw_queue = []
         self._stream_message_id = None
         self._theme_redraw_pending = False
         self.transcript.clear()
@@ -2098,15 +2251,58 @@ class ChatPanel(QWidget):
                 f"… {hidden} earlier message(s) hidden — the conversation is unchanged"
             )
             shown = shown[-limit:]
-        for message in shown:
+
+        # Render the first screenful now and the rest in small batches so a
+        # long history never blocks the event loop for hundreds of ms. Short
+        # conversations are cheap enough to draw in one pass.
+        if not chunked or len(shown) <= 60:
+            self.transcript.setUpdatesEnabled(False)
+            for message in shown:
+                self._render_message(message)
+            self.transcript.setUpdatesEnabled(True)
+            return
+
+        first_batch = shown[:40]
+        self.transcript.setUpdatesEnabled(False)
+        for message in first_batch:
             self._render_message(message)
+        self.transcript.setUpdatesEnabled(True)
+        self._redraw_queue = list(shown[40:])
+        self._redraw_timer.start()
+
+    def _drain_redraw_queue(self) -> None:
+        """Draw the next batch of a long history without blocking a frame."""
+        if not self._redraw_queue:
+            return
+        batch = self._redraw_queue[:25]
+        del self._redraw_queue[:25]
+        self.transcript.setUpdatesEnabled(False)
+        for message in batch:
+            self._render_message(message)
+        self.transcript.setUpdatesEnabled(True)
+        if self._redraw_queue:
+            self._redraw_timer.start()
+        else:
+            self._scroll_to_bottom()
+
+    def _cancel_redraw_queue(self) -> None:
+        """Finish any queued history draw now, so new messages stay in order."""
+        if not self._redraw_queue:
+            return
+        self._redraw_timer.stop()
+        batch = self._redraw_queue
+        self._redraw_queue = []
+        self.transcript.setUpdatesEnabled(False)
+        for message in batch:
+            self._render_message(message)
+        self.transcript.setUpdatesEnabled(True)
 
     def _redraw_for_theme(self) -> None:
         """Redraw the transcript after a palette change, keeping the scroll."""
         bar = self.transcript.verticalScrollBar()
         at_bottom = self._is_at_bottom()
         position = bar.value()
-        self._redraw_transcript()
+        self._redraw_transcript(chunked=False)
         if at_bottom:
             self._scroll_to_bottom()
         else:
@@ -2587,6 +2783,34 @@ class ChatPanel(QWidget):
 
     # ----- Session Management -----
 
+    def prewarm_agent(self) -> None:
+        """Build the open conversation's agent off the GUI thread after start-up.
+
+        The first turn otherwise imports the provider SDK and constructs the
+        client (one to two seconds) before any token arrives. Building it once,
+        after the window is visible, moves that cost to idle time.
+        """
+        if self._shut_down or self.is_busy():
+            return
+        model_name = self._current_model
+        if not model_name:
+            return
+        worker = _AgentPrewarmWorker(model_name, self._thread_id)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.done.connect(thread.quit)
+        worker.done.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._on_prewarm_finished)
+        self._prewarm_worker = worker
+        self._prewarm_thread = thread
+        thread.start()
+
+    def _on_prewarm_finished(self) -> None:
+        self._prewarm_thread = None
+        self._prewarm_worker = None
+
     def _get_session(self) -> "ChatSession | None":
         """Return the session for the open conversation, built for the model.
 
@@ -2654,6 +2878,17 @@ class ChatPanel(QWidget):
         """
         return get_current_theme_tokens()
 
+    def _in_hidden_tab(self) -> bool:
+        """True when this panel lives in a tab that is not the current one."""
+        from PySide6.QtWidgets import QTabWidget
+
+        widget = self.parentWidget()
+        while widget is not None:
+            if isinstance(widget, QTabWidget):
+                return not self.isVisible()
+            widget = widget.parentWidget()
+        return False
+
     def refresh_theme(self, tokens: dict | None = None) -> None:
         """Recolour the panel and the transcript for a new palette.
 
@@ -2665,18 +2900,30 @@ class ChatPanel(QWidget):
         streamed in the old colours.
         """
         tokens = tokens or self._get_live_tokens()
+        # A background tab is not visible; recolouring its transcript would
+        # redraw up to 200 messages that nobody can see. Remember the palette
+        # and repaint on the next show instead.
+        if self._in_hidden_tab() and not self.is_busy():
+            self._pending_theme_tokens = tokens
+            self._theme_dirty = True
+            return
         if self.is_busy():
             self._theme_redraw_pending = True
         else:
             self._redraw_for_theme()
-        from system_sl.frontend.gui.popup_windows import (
-            BatchProposalDialog,
-            GoalBatchProposalDialog,
-        )
+        # Only touch the proposal dialogs when that module has already been
+        # imported: importing it here would pull in the goal engine and NumPy
+        # during a theme switch (a several-hundred-ms freeze).
+        import sys as _sys
 
-        for cls in (BatchProposalDialog, GoalBatchProposalDialog):
-            for dialog in self.findChildren(cls):
-                dialog.refresh_theme(tokens)
+        popup_module = _sys.modules.get("system_sl.frontend.gui.popup_windows")
+        if popup_module is not None:
+            for cls in (
+                popup_module.BatchProposalDialog,
+                popup_module.GoalBatchProposalDialog,
+            ):
+                for dialog in self.findChildren(cls):
+                    dialog.refresh_theme(tokens)
         self._dots_bright = tokens.get("sys_color_primary", "#00d9ff")
         self._dots_dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
         if self.reasoning_view.isVisible():
@@ -3467,7 +3714,20 @@ class ChatPanel(QWidget):
             self._reasoning_shown = False
             self._render_answer()
         elif not self._md_timer.isActive():
+            # Longer answers cost more to re-parse and lay out; throttle them
+            # harder so the pane keeps up without a visible drop in cadence
+            # (the committed-block renderer only rewrites the growing tail).
+            self._md_timer.setInterval(self._stream_render_interval())
             self._md_timer.start()
+
+    def _stream_render_interval(self) -> int:
+        """Milliseconds between live markdown re-renders, by answer size."""
+        size = len(self._answer_text)
+        if size < 4_096:
+            return 120
+        if size < 16_384:
+            return 200
+        return 280
 
     def _mark_stopped(self) -> None:
         if not self._answer_open:
@@ -4439,7 +4699,10 @@ class ChatPanel(QWidget):
         # A restored tab loads its transcript on first show. If the Player
         # sends before that (or the tab was never shown), make sure the older
         # messages are in the model before appending this turn.
-        self._load_pending_history()
+        self._ensure_history_loaded()
+        # A long history may still be drawing in batches; finish it first so
+        # this turn's messages are appended after it, not in the middle.
+        self._cancel_redraw_queue()
 
         from system_sl.chatbot import (
             ChatConfigError,
@@ -4858,6 +5121,19 @@ class ChatPanel(QWidget):
         self._shut_down = True
         self._message_queue.clear()
         self._cancel_edit(clear_input=False)
+
+        # Stop the first-show history read and any agent pre-warm. Both are
+        # short, but neither may outlive the panel while holding references to
+        # it through their slots.
+        history_thread, self._history_thread = self._history_thread, None
+        if history_thread is not None:
+            _retire_thread(history_thread, None)
+            self._history_worker = None
+        prewarm_thread, self._prewarm_thread = self._prewarm_thread, None
+        if prewarm_thread is not None:
+            _retire_thread(prewarm_thread, None)
+            self._prewarm_worker = None
+        self._redraw_timer.stop()
 
         goal_thread = self._goal_write_thread
         if goal_thread is not None:

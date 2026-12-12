@@ -18,7 +18,9 @@ The database lives next to the other user data (see ``utils.paths``):
 
 from __future__ import annotations
 
+import copy
 import logging
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -87,6 +89,9 @@ def _index_transaction():
 _checkpointer = None
 _checkpointer_lock = threading.Lock()
 
+# mtime/size key for the parsed conversation index (see load_conversation_index).
+_index_cache: tuple[tuple[int, int], dict] | None = None
+
 
 def get_checkpointer():
     """Return the process-wide SQLite checkpointer, creating it on first use.
@@ -104,6 +109,15 @@ def get_checkpointer():
 
             path = get_tasks_file_path(CHECKPOINT_FILENAME)
             conn = sqlite3.connect(path, check_same_thread=False)
+            # WAL lets the GUI read history while a background notifier writes,
+            # instead of serialising on the rollback journal. NORMAL is safe
+            # with WAL and avoids an fsync on every checkpoint write.
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA busy_timeout=5000")
+            except sqlite3.Error:  # pragma: no cover - pragmas are advisory
+                logger.debug("could not tune the conversation database", exc_info=True)
             saver = SqliteSaver(conn)
             saver.setup()
             _checkpointer = saver
@@ -360,39 +374,72 @@ def _now() -> str:
 
 
 def load_conversation_index() -> dict:
-    """Return the conversation index, tolerating a missing/corrupt file."""
-    data = load_json_or_default(_index_path(), {})
-    if not isinstance(data, dict):
-        return {"version": _INDEX_VERSION, "active": None, "conversations": []}
+    """Return the conversation index, tolerating a missing/corrupt file.
 
-    conversations = [
-        entry
-        for entry in data.get("conversations") or []
-        if isinstance(entry, dict) and entry.get("id")
-    ]
-    active = data.get("active")
-    if active and not any(entry["id"] == active for entry in conversations):
-        active = None
-    return {
-        "version": _INDEX_VERSION,
-        "active": active,
-        "conversations": conversations,
-    }
+    The file is read several times while one window is being built (history
+    dropdown, tab titles, active conversation). A small mtime/size cache makes
+    the repeat reads free while still noticing a write from another process.
+    Each caller gets a private copy, so mutating the result never mutates the
+    cache.
+    """
+    global _index_cache
+    path = _index_path()
+    try:
+        stat = os.stat(path)
+        key: tuple[int, int] | None = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        key = None
+    cached = _index_cache
+    if key is not None and cached is not None and cached[0] == key:
+        return copy.deepcopy(cached[1])
+
+    data = load_json_or_default(path, {})
+    if not isinstance(data, dict):
+        result = {"version": _INDEX_VERSION, "active": None, "conversations": []}
+    else:
+        conversations = [
+            entry
+            for entry in data.get("conversations") or []
+            if isinstance(entry, dict) and entry.get("id")
+        ]
+        active = data.get("active")
+        if active and not any(entry["id"] == active for entry in conversations):
+            active = None
+        result = {
+            "version": _INDEX_VERSION,
+            "active": active,
+            "conversations": conversations,
+        }
+    if key is not None:
+        _index_cache = (key, result)
+    return copy.deepcopy(result)
 
 
 def save_conversation_index(index: dict) -> None:
     """Persist the conversation index atomically."""
+    global _index_cache
     try:
         atomic_write_json(_index_path(), index)
+        _index_cache = None
     except OSError:
         logger.warning("could not save the conversation index", exc_info=True)
 
 
 def new_thread_id() -> str:
-    """Return a fresh, time-ordered conversation id."""
-    from langsmith import uuid7
+    """Return a fresh, time-ordered conversation id (UUIDv7).
 
-    return str(uuid7())
+    Implemented locally so start-up never imports the ``langsmith`` package
+    just for its ``uuid7`` helper (about 30 ms on the first conversation).
+    """
+    import random
+    import time
+    import uuid
+
+    ms = int(time.time() * 1000) & ((1 << 48) - 1)
+    rand_a = random.getrandbits(12)
+    rand_b = random.getrandbits(62)
+    value = (ms << 80) | (0x7 << 76) | (rand_a << 64) | (0b10 << 62) | rand_b
+    return str(uuid.UUID(int=value))
 
 
 def title_from_message(text: str, limit: int = _TITLE_LIMIT) -> str:

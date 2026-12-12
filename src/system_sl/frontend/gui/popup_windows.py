@@ -3,12 +3,6 @@ import os
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from goal_engine import (
-    GoalState,
-    MatchOutcome,
-    evaluate_goal,
-    is_snoozed,
-)
 from PySide6.QtCore import (
     QDate,
     QObject,
@@ -136,11 +130,23 @@ _CONTEXT_ICONS = {
     "recovery": "success",
 }
 
-_GOAL_STATE_DISPLAY = {
-    GoalState.ON_TRACK: ("ON TRACK", "#22c55e"),
-    GoalState.STALLED: ("STALLED", "#f59e0b"),
-    GoalState.EMPTY: ("EMPTY", "#ef4444"),
-}
+# ``goal_engine`` pulls in NumPy. The Tasks window is opened long before the
+# Goals window, so its import is deferred to the functions that show goal
+# state instead of running on the Tasks-tab start-up path.
+_goal_state_display_cache: dict | None = None
+
+
+def _goal_state_display() -> dict:
+    global _goal_state_display_cache
+    if _goal_state_display_cache is None:
+        from goal_engine import GoalState
+
+        _goal_state_display_cache = {
+            GoalState.ON_TRACK: ("ON TRACK", "#22c55e"),
+            GoalState.STALLED: ("STALLED", "#f59e0b"),
+            GoalState.EMPTY: ("EMPTY", "#ef4444"),
+        }
+    return _goal_state_display_cache
 
 
 def _select_combo_value(combo: QComboBox, value) -> None:
@@ -1257,6 +1263,8 @@ class TasksWindow(QWidget):
         _select_combo_value(self.weight_combo, "medium")
 
         goals_by_id = {g.id: g for g in load_goals()}
+        from goal_engine import MatchOutcome
+
         if match.outcome is MatchOutcome.AUTO and match.goal_id in goals_by_id:
             goal = goals_by_id[match.goal_id]
             self._set_status(
@@ -1383,6 +1391,8 @@ class GoalsManagerWindow(QWidget):
         self.subtitle_label.setStyleSheet(f"font-size: 12px; color: {text_secondary};")
 
     def refresh_goals(self, *, today: date | None = None) -> None:
+        from goal_engine import evaluate_goal, is_snoozed
+
         current_day = today or date.today()
         goals = load_goals()
         settings = load_goal_settings()
@@ -1391,7 +1401,7 @@ class GoalsManagerWindow(QWidget):
         self.goals_table.setRowCount(len(goals))
         for row, goal in enumerate(goals):
             status = evaluate_goal(goal, all_tasks, current_day, settings)
-            state_label, state_color = _GOAL_STATE_DISPLAY.get(
+            state_label, state_color = _goal_state_display().get(
                 status.state, (status.state.value.upper(), "#d6e7ff")
             )
 
@@ -1608,7 +1618,7 @@ class GoalRemindersDialog(QDialog):
             row_layout = QHBoxLayout(row_frame)
             row_layout.setContentsMargins(8, 6, 8, 6)
 
-            state_label, state_color = _GOAL_STATE_DISPLAY.get(
+            state_label, state_color = _goal_state_display().get(
                 status.state, (status.state.value.upper(), "#f59e0b")
             )
             badge = QLabel(state_label)

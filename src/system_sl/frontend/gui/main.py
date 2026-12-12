@@ -25,11 +25,6 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
     QMenu,
 )
-from system_sl.frontend.gui.popup_windows import (
-    GoalRemindersDialog,
-    GoalsManagerWindow,
-    TasksWindow,
-)
 from system_sl.frontend.gui.data_issue_reporter import DataIssueMonitor
 from system_sl.frontend.gui.settings_window import SettingsPane
 from system_sl.frontend.gui.tab_workspace import (
@@ -50,8 +45,6 @@ from system_sl.utils import (
     get_tasks_file_path,
     secure_storage,
 )
-from system_sl.intel import get_intel_service
-from system_sl.core.goals import get_due_reminders, load_goals
 from system_sl.services import BackgroundServiceController, DailyIntelScheduler
 from system_sl.services.aw_daemon import (
     activitywatch_status,
@@ -134,6 +127,28 @@ class _ActivitySupportWorker(QObject):
         self.finished.emit(support, status)
 
 
+class _ActivityEnableWorker(QObject):
+    """Start ActivityWatch off the GUI thread.
+
+    ``enable_activitywatch()`` syncs autostart, checks the GNOME extension and
+    launches the supervisor (a few hundred milliseconds of subprocess and
+    D-Bus work). It used to run before the main window was built, delaying the
+    first paint for something the Player cannot see yet.
+    """
+
+    finished = Signal(str)
+
+    def run(self):
+        from system_sl.services.aw_daemon import enable_activitywatch
+
+        try:
+            status = enable_activitywatch()
+        except Exception:
+            logger.debug("could not start ActivityWatch", exc_info=True)
+            status = "not_needed"
+        self.finished.emit(status)
+
+
 SIDEBAR_BUTTON_SIZE = 34
 SIDEBAR_RAIL_RIGHT_MARGIN = 4
 SIDEBAR_VERTICAL_MARGIN = 9
@@ -167,7 +182,7 @@ class MainWindow(QMainWindow):
         self.notifier_controller = None
         self.activity_window = None
         self.intel_scheduler = None
-        self.intel_service = get_intel_service()
+        self._intel_service = None
         self._reminders_dialog = None
         self.update_thread = None
         self._sync_thread = None
@@ -274,7 +289,8 @@ class MainWindow(QMainWindow):
         )
         self.profile_hint.clicked.connect(self.open_goals_window)
         left_layout.addWidget(self.profile_hint)
-        self._goals_missing = not load_goals()
+        self._goals_missing = False
+        self._goals_checked = False
 
         left_layout.addStretch(1)
         left_layout.addWidget(self.settings_button)
@@ -311,10 +327,9 @@ class MainWindow(QMainWindow):
 
         # Daily Intel prepares at most one briefing per local day. The timer
         # lives in the GUI process, so a long-running session rolls over to a
-        # new day without needing a restart.
-        self.intel_scheduler = DailyIntelScheduler(self.intel_service, self)
-        self.intel_scheduler.briefingReady.connect(self._on_intel_briefing_ready)
-        QTimer.singleShot(10000, self.intel_scheduler.check)
+        # new day without needing a restart. The service (and its feed/summary
+        # imports) is created on the first tick, not while the window builds.
+        QTimer.singleShot(10000, self._check_intel_briefing)
 
         # The reminder used to start unconditionally, so merely opening the
         # app produced a popup even with autostart off. Start it only when the
@@ -332,6 +347,50 @@ class MainWindow(QMainWindow):
     # ----- tab pages -----
 
     @property
+    def intel_service(self):
+        """The Daily Intel service, imported when something first needs it.
+
+        Importing ``system_sl.intel`` pulls the feed, scoring and storage
+        stack; none of it is needed to draw the chat window.
+        """
+        if self._intel_service is None:
+            from system_sl.intel import get_intel_service
+
+            self._intel_service = get_intel_service()
+        return self._intel_service
+
+    def _check_intel_briefing(self) -> None:
+        """Start the daily briefing scheduler on its first tick."""
+        if self._shutting_down:
+            return
+        if self.intel_scheduler is None:
+            self.intel_scheduler = DailyIntelScheduler(self.intel_service, self)
+            self.intel_scheduler.briefingReady.connect(self._on_intel_briefing_ready)
+        self.intel_scheduler.check()
+
+    def _general_settings(self) -> QWidget:
+        """Build the General settings page on first use."""
+        if self._general_settings_page is None:
+            self._general_settings_page = self._build_general_settings_page()
+        return self._general_settings_page
+
+    def prewarm_chat_agent(self) -> None:
+        """Build the active conversation's agent while the window is idle.
+
+        The first turn would otherwise pay the provider-SDK import and client
+        construction on the send path. This runs once, shortly after the first
+        paint, on a worker thread (see ``ChatPanel.prewarm_agent``).
+        """
+        if getattr(self, "_shutting_down", False):
+            return
+        workspace = getattr(self, "tab_workspace", None)
+        if workspace is None:
+            return
+        panel = workspace.active_chat_panel()
+        if panel is not None and hasattr(panel, "prewarm_agent"):
+            panel.prewarm_agent()
+
+    @property
     def chat_panel(self):
         """The Agent page currently on screen (compatibility accessor)."""
         return self.tab_workspace.active_chat_panel()
@@ -346,7 +405,10 @@ class MainWindow(QMainWindow):
 
     @property
     def intel_window(self):
-        return self.tab_workspace.get_page(INTEL)
+        page = self.tab_workspace.get_page(INTEL)
+        # A restored-but-unopened Intel tab is a placeholder; there is nothing
+        # to reload yet, and it reads fresh state when it is built.
+        return None if getattr(page, "is_placeholder", False) else page
 
     def _create_tab_page(self, kind: str, thread_id: str = ""):
         """Build a page for the workspace and wire its app-level signals."""
@@ -365,9 +427,13 @@ class MainWindow(QMainWindow):
             return panel
 
         if kind == TASKS:
+            from system_sl.frontend.gui.popup_windows import TasksWindow
+
             return TasksWindow(parent=self)
 
         if kind == GOALS:
+            from system_sl.frontend.gui.popup_windows import GoalsManagerWindow
+
             goals_page = GoalsManagerWindow(parent=self)
             goals_page.goals_changed.connect(self._on_goals_changed)
             return goals_page
@@ -382,7 +448,7 @@ class MainWindow(QMainWindow):
             return intel_page
 
         if kind == SETTINGS:
-            pane = SettingsPane(self._general_settings_page, self)
+            pane = SettingsPane(self._general_settings(), self)
             pane.llm_saved.connect(self._on_llm_saved)
             pane.set_llm_available(
                 not any(p.is_busy() for p in self.tab_workspace.chat_panels())
@@ -402,7 +468,7 @@ class MainWindow(QMainWindow):
     def _on_chat_busy_changed(self, _busy: bool) -> None:
         busy = any(p.is_busy() for p in self.tab_workspace.chat_panels())
         pane = self.tab_workspace.get_page(SETTINGS)
-        if pane is not None:
+        if pane is not None and hasattr(pane, "set_llm_available"):
             pane.set_llm_available(not busy)
 
     def _new_agent_tab(self) -> None:
@@ -938,19 +1004,32 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _on_goals_changed(self) -> None:
+        from system_sl.core.goals import load_goals
+
         self._goals_missing = not load_goals()
+        self._goals_checked = True
         self._update_profile_hint()
         goals_page = self.tab_workspace.get_page(GOALS)
-        if goals_page is not None:
+        if goals_page is not None and hasattr(goals_page, "refresh_goals"):
             goals_page.refresh_goals()
         tasks_page = self.tab_workspace.get_page(TASKS)
-        if tasks_page is not None:
+        if tasks_page is not None and hasattr(tasks_page, "_refresh_list"):
             tasks_page._refresh_list()
 
     def check_startup_reminders(self, *, today=None):
         """Show due STALLED / EMPTY goal reminders on startup and stamp ``last_reminded_at``."""
         if self._shutting_down:
             return None
+        from system_sl.core.goals import get_due_reminders, load_goals
+        from system_sl.frontend.gui.popup_windows import GoalRemindersDialog
+
+        # The goals hint is filled here, after the window exists, so the
+        # controller does not import the goal engine while it is being built.
+        if not self._goals_checked:
+            self._goals_missing = not load_goals()
+            self._goals_checked = True
+            self._update_profile_hint()
+
         reminders = get_due_reminders(today=today, mark_reminded=True)
         if not reminders:
             return None
@@ -1389,6 +1468,30 @@ def _run_gui_check():
 def main():
     from system_sl.utils.logging_setup import configure_logging
 
+    # Optional start-up timings: ``--profile-startup`` prints the cost of each
+    # stage so a regression is visible without a profiler. ``_mark`` is a
+    # no-op otherwise.
+    _profile_start = None
+    if "--profile-startup" in sys.argv:
+        import os as _os
+        import time as _time
+
+        _profile_start = float(_os.environ.get("SYSTEM_SL_STARTUP_T0") or 0) or None
+        _last = _time.perf_counter()
+
+        def _mark(label: str) -> None:
+            nonlocal _last
+            now = _time.perf_counter()
+            total = f", total {(now - _profile_start) * 1000:.0f} ms" if _profile_start else ""
+            print(f"[startup] {label}: {(now - _last) * 1000:.0f} ms{total}", flush=True)
+            _last = now
+    else:
+        def _mark(label: str) -> None:
+            pass
+
+    if _profile_start is not None:
+        _mark("import gui.main")
+
     if "--check-activitywatch" in sys.argv:
         configure_logging()
         from system_sl.services.aw_check import main as check_main
@@ -1427,30 +1530,30 @@ def main():
     apply_pending_update()
 
     app = QApplication(sys.argv)
+    _mark("QApplication")
 
     initialize_icons()
     get_theme_manager(app).start()
     app.setQuitOnLastWindowClosed(False)
     initialize_application_autostart()
-
-    gnome_ext_status = "not_needed"
-    if is_aw_user_enabled():
-        gnome_ext_status = enable_activitywatch()
+    _mark("icons + theme")
 
     try:
         main_window = MainWindow()
+        _mark("MainWindow()")
         main_window.show()
+        _mark("first show()")
         main_window._check_for_updates()
-        if gnome_ext_status == "needs_relogin":
-            QTimer.singleShot(
-                1500,
-                lambda: QMessageBox.information(
-                    main_window,
-                    "GNOME Wayland Window Tracking",
-                    "ActivityWatch installed the Focused Window D-Bus GNOME extension.\n\n"
-                    "Log out and back in once to activate window title tracking.",
-                ),
+        # ActivityWatch starts after the window is on screen; the extension
+        # notice waits for the worker's answer instead of blocking start-up.
+        if is_aw_user_enabled():
+            worker = _ActivityEnableWorker()
+            worker.finished.connect(
+                lambda status: _show_gnome_extension_notice(main_window, status)
             )
+            thread = new_worker_thread(worker)
+            thread.start()
+        QTimer.singleShot(1200, main_window.prewarm_chat_agent)
 
     except Exception:
         import traceback
@@ -1458,6 +1561,20 @@ def main():
         sys.exit(1)
 
     sys.exit(app.exec())
+
+
+def _show_gnome_extension_notice(window, status: str) -> None:
+    if status != "needs_relogin":
+        return
+    QTimer.singleShot(
+        1500,
+        lambda: QMessageBox.information(
+            window,
+            "GNOME Wayland Window Tracking",
+            "ActivityWatch installed the Focused Window D-Bus GNOME extension.\n\n"
+            "Log out and back in once to activate window title tracking.",
+        ),
+    )
 
 
 if __name__ == "__main__":

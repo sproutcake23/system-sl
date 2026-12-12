@@ -36,9 +36,6 @@ import os
 from pathlib import Path
 from typing import Callable, Optional
 
-import keyring
-from cryptography.fernet import Fernet
-
 from system_sl.utils.paths import get_tasks_file_path
 
 
@@ -57,6 +54,20 @@ _FALLBACK_FILE = Path(get_tasks_file_path(".secrets.enc"))
 # Callback for GUI notification when fallback is activated (set by main.py).
 _fallback_warning_callback: Optional[Callable[[], None]] = None
 _fallback_warned = False
+
+# ``keyring`` and ``cryptography`` are imported on first use. Merely importing
+# this module sits on the GUI start-up path (``config`` uses it), and both
+# packages pull in import machinery the window does not need until a secret is
+# actually read or written.
+_keyring_module = None
+
+
+def _keyring():
+    global _keyring_module
+    if _keyring_module is None:
+        import keyring as _keyring_module
+    return _keyring_module
+
 
 # ``_keyring_available()`` does a real set/get/delete round trip (tens of
 # milliseconds), and ``get_secret()`` calls it on every read. A backend does
@@ -128,7 +139,9 @@ def _fernet_key() -> bytes:
     return base64.urlsafe_b64encode(digest)
 
 
-def _fallback_fernet() -> Fernet:
+def _fallback_fernet() -> "Fernet":
+    from cryptography.fernet import Fernet
+
     return Fernet(_fernet_key())
 
 
@@ -200,7 +213,7 @@ def _keyring_available() -> bool:
 
 def _probe_keyring() -> bool:
     try:
-        kr = keyring.get_keyring()
+        kr = _keyring().get_keyring()
         if kr is None:
             return False
         # Test with a throwaway entry.
@@ -258,7 +271,7 @@ def set_secret(name: str, value: str) -> None:
     _require_keyring_or_fail()
     try:
         if _keyring_available():
-            keyring.set_password(SERVICE_NAME, name, value)
+            _keyring().set_password(SERVICE_NAME, name, value)
             reset_secret_cache(name)
             return
     except Exception:
@@ -279,7 +292,7 @@ def get_secret(name: str) -> Optional[str]:
 def _read_secret(name: str) -> Optional[str]:
     try:
         if _keyring_available():
-            value = keyring.get_password(SERVICE_NAME, name)
+            value = _keyring().get_password(SERVICE_NAME, name)
             if value is not None:
                 return value
     except Exception:
@@ -292,8 +305,8 @@ def delete_secret(name: str) -> None:
     try:
         if _keyring_available():
             try:
-                keyring.delete_password(SERVICE_NAME, name)
-            except keyring.errors.PasswordDeleteError:
+                _keyring().delete_password(SERVICE_NAME, name)
+            except _keyring().errors.PasswordDeleteError:
                 logger.debug("secret %s was not in the keyring", name)
     except Exception:
         logger.debug("keyring delete failed; using the fallback", exc_info=True)
