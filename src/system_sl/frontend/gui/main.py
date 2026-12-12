@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QFileDialog,
+    QInputDialog,
+    QProgressDialog,
     QSizePolicy,
     QSystemTrayIcon,
     QMenu,
@@ -47,14 +49,24 @@ from system_sl.utils import (
 )
 from system_sl.services import BackgroundServiceController, DailyIntelScheduler
 from system_sl.services.aw_daemon import (
-    activitywatch_status,
     configured_break_minutes,
-    disable_activitywatch,
     enable_activitywatch,
-    is_aw_user_enabled,
     set_break_minutes,
 )
 from system_sl.services.aw_env import support_status as aw_support_status
+from system_sl.services import aw_binaries
+from system_sl.services.aw_installer import install_aw
+from system_sl.services.aw_provider import (
+    DEFAULT_EXTERNAL_URL,
+    MODE_EXTERNAL,
+    MODE_MANAGED,
+    detect_aw,
+    get_provider,
+    mark_install_prompt_dismissed,
+    probe_server,
+    set_aw_mode,
+    should_offer_install,
+)
 from system_sl.utils.audio_manager import (
     play_sound,
     set_sound_setting,
@@ -76,6 +88,44 @@ from system_sl.utils.auto_updater import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _AWInstallWorker(QObject):
+    """Downloads and installs the managed ActivityWatch pair off the GUI thread."""
+
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(str)
+
+    def run(self) -> None:
+        def _progress(done: int, total: int | None) -> None:
+            self.progress.emit(done, total or 0)
+
+        try:
+            result = install_aw(progress_cb=_progress)
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            return
+        self.finished.emit(result)
+
+
+class _ModelWarmupWorker(QObject):
+    """Loads the embedder off the GUI thread, reporting download progress."""
+
+    progress = Signal(int, int)
+    failed = Signal(str)
+
+    def run(self) -> None:
+        def _progress(done: int, total: int | None) -> None:
+            self.progress.emit(done, total or 0)
+
+        try:
+            from system_sl.core.vector_converter import get_shared_model
+
+            get_shared_model(progress_cb=_progress)
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            return
 
 
 class _GoogleSyncWorker(QObject):
@@ -108,7 +158,7 @@ class _ActivitySupportWorker(QObject):
     """Probe the ActivityWatch environment off the GUI thread.
 
     ``support_status()`` scans every same-uid process for its environment and
-    ``activitywatch_status()`` adds a liveness check; together they cost a few
+    the provider ``status()`` adds a liveness check; together they cost a few
     hundred milliseconds. That is fine behind a background thread but not on
     the path that builds the main window.
     """
@@ -121,32 +171,10 @@ class _ActivitySupportWorker(QObject):
         try:
             support = aw_support_status()
             if support is not None and support.supported:
-                status = activitywatch_status()
+                status = get_provider().status()
         except Exception:
             logger.debug("could not probe ActivityWatch support", exc_info=True)
         self.finished.emit(support, status)
-
-
-class _ActivityEnableWorker(QObject):
-    """Start ActivityWatch off the GUI thread.
-
-    ``enable_activitywatch()`` syncs autostart, checks the GNOME extension and
-    launches the supervisor (a few hundred milliseconds of subprocess and
-    D-Bus work). It used to run before the main window was built, delaying the
-    first paint for something the Player cannot see yet.
-    """
-
-    finished = Signal(str)
-
-    def run(self):
-        from system_sl.services.aw_daemon import enable_activitywatch
-
-        try:
-            status = enable_activitywatch()
-        except Exception:
-            logger.debug("could not start ActivityWatch", exc_info=True)
-            status = "not_needed"
-        self.finished.emit(status)
 
 
 SIDEBAR_BUTTON_SIZE = 34
@@ -188,6 +216,12 @@ class MainWindow(QMainWindow):
         self._sync_thread = None
         self._sync_worker = None
         self._sync_cancel = threading.Event()
+        self._aw_install_thread = None
+        self._aw_install_worker = None
+        self._aw_install_dialog = None
+        self._model_warmup_thread = None
+        self._model_warmup_worker = None
+        self._model_warmup_dialog = None
         self._allow_exit = False
         self._shutting_down = False
         self.close_to_tray_enabled = self.settings.value(
@@ -503,9 +537,11 @@ class MainWindow(QMainWindow):
         self.sound_button.clicked.connect(self.change_notification_sound)
 
         self.activitywatch_check = QCheckBox("ActivityWatch Tracking")
-        # The support probe is slow (it scans processes), so the checkbox
-        # starts from the cheap preference and is refined by a worker below.
-        self.activitywatch_check.setChecked(is_aw_user_enabled())
+        # The support probe scans processes (a few hundred ms), so the checkbox
+        # starts from the cheap provider preference. The support-probe worker
+        # started below (_apply_activitywatch_support) then applies the same
+        # supported/enabled/tooltip rules the synchronous probe would.
+        self.activitywatch_check.setChecked(get_provider().is_enabled())
         self.activitywatch_check.setToolTip(
             "Track active window and AFK time locally in the background.\n"
             "Continues running even when THE SYSTEM window is closed, and starts "
@@ -720,11 +756,13 @@ class MainWindow(QMainWindow):
             if hasattr(self, "break_combo"):
                 self.break_combo.setEnabled(False)
             tooltip += f"\n\nUnavailable: {support.reason}"
-        elif status and status.get("port"):
-            tooltip += (
-                f"\n\nLocal port: {status['port']}"
-                f"\nAutostart: {status.get('autostart', 'unknown')}"
-            )
+        else:
+            self.activitywatch_check.setChecked(get_provider().is_enabled())
+            if status and status.get("port"):
+                tooltip += (
+                    f"\n\nLocal port: {status['port']}"
+                    f"\nAutostart: {status.get('autostart', 'unknown')}"
+                )
         self.activitywatch_check.setToolTip(tooltip)
 
     def _reset_all_settings(self) -> None:
@@ -775,7 +813,7 @@ class MainWindow(QMainWindow):
                 logger.warning("could not clear %s", secret, exc_info=True)
 
         self.notifications_check.setChecked(load_notifications_enabled())
-        self.activitywatch_check.setChecked(is_aw_user_enabled())
+        self.activitywatch_check.setChecked(get_provider().is_enabled())
         self.auto_update_check.setChecked(load_auto_update_preference())
         self.google_sync_toggle.setChecked(False)
         self.close_to_tray_enabled = False
@@ -1173,7 +1211,30 @@ class MainWindow(QMainWindow):
                     + "\n\nTracking stays disabled on this machine.",
                 )
                 return
-            ext_status = enable_activitywatch()
+            provider = get_provider()
+            if provider.mode == MODE_EXTERNAL:
+                provider.enable()
+                if not provider.is_server_alive():
+                    QMessageBox.information(
+                        self,
+                        "ActivityWatch server not responding",
+                        f"No server answered at {provider.base_url} yet.\n\n"
+                        "Tracking will use it automatically once it is running.",
+                    )
+                return
+            if not aw_binaries.ensure_binaries():
+                detection = detect_aw()
+                if detection.server_running and detection.server_url:
+                    # A server is already running (probably the user's own
+                    # install); use it as external instead of prompting.
+                    set_aw_mode(MODE_EXTERNAL, detection.server_url, enabled=True)
+                    return
+                self.activitywatch_check.blockSignals(True)
+                self.activitywatch_check.setChecked(False)
+                self.activitywatch_check.blockSignals(False)
+                self._maybe_offer_aw_install(force=True)
+                return
+            ext_status = provider.enable()
             if ext_status == "needs_relogin":
                 QMessageBox.information(
                     self,
@@ -1182,7 +1243,200 @@ class MainWindow(QMainWindow):
                     "Please log out and back in once so GNOME Shell activates window title tracking.",
                 )
         else:
-            disable_activitywatch()
+            get_provider().disable()
+
+    def _maybe_offer_aw_install(self, force: bool = False) -> None:
+        """Offer the managed ActivityWatch install when nothing was found.
+
+        Shown once on first run (or forced from the tracking checkbox when
+        enabling finds no binaries). Any explicit answer dismisses it for
+        good; a failed download may be retried from the checkbox.
+        """
+        if self._aw_install_thread is not None:
+            return
+        if not force and not should_offer_install(
+            supported=aw_support_status().supported
+        ):
+            return
+        manifest = aw_binaries.load_manifest()
+        version = manifest.get("aw_version") or "the pinned release"
+        box = QMessageBox(self)
+        box.setWindowTitle("Install ActivityWatch?")
+        box.setIcon(QMessageBox.Question)
+        box.setText(
+            "THE SYSTEM can track which apps and windows you use (and when "
+            "you are away) entirely on this machine, giving your goals and "
+            "briefings real context.\n\n"
+            "ActivityWatch is not installed yet. Install the managed copy "
+            f"(version {version}, one-time download) now?"
+        )
+        install_btn = box.addButton("Install now", QMessageBox.AcceptRole)
+        own_btn = box.addButton("Use my own server...", QMessageBox.ActionRole)
+        later_btn = box.addButton("Not now", QMessageBox.RejectRole)
+        box.setDefaultButton(later_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is install_btn:
+            self._start_aw_install()
+        elif clicked is own_btn:
+            self._prompt_external_aw_server()
+        else:
+            mark_install_prompt_dismissed()
+            set_aw_mode(MODE_MANAGED, enabled=False)
+            self.activitywatch_check.blockSignals(True)
+            self.activitywatch_check.setChecked(False)
+            self.activitywatch_check.blockSignals(False)
+
+    def _prompt_external_aw_server(self) -> None:
+        url, ok = QInputDialog.getText(
+            self,
+            "Your ActivityWatch server",
+            "Server address:",
+            text=DEFAULT_EXTERNAL_URL,
+        )
+        url = url.strip().rstrip("/")
+        if not ok or not url:
+            mark_install_prompt_dismissed()
+            set_aw_mode(MODE_MANAGED, enabled=False)
+            return
+        if not url.startswith(("http://", "https://")):
+            QMessageBox.warning(
+                self,
+                "Invalid address",
+                "Enter an http:// or https:// address.",
+            )
+            mark_install_prompt_dismissed()
+            return
+        set_aw_mode(MODE_EXTERNAL, url, enabled=True)
+        mark_install_prompt_dismissed()
+        self.activitywatch_check.blockSignals(True)
+        self.activitywatch_check.setChecked(True)
+        self.activitywatch_check.blockSignals(False)
+        if not probe_server(url, timeout=2.0):
+            QMessageBox.information(
+                self,
+                "ActivityWatch server not responding",
+                f"No server answered at {url} yet.\n\n"
+                "Tracking will use it automatically once it is running.",
+            )
+
+    def _start_aw_install(self) -> None:
+        if self._aw_install_thread is not None:
+            return
+        dialog = QProgressDialog(
+            "Downloading ActivityWatch...", None, 0, 0, self
+        )
+        dialog.setWindowTitle("Installing ActivityWatch")
+        dialog.setCancelButton(None)
+        dialog.setMinimumWidth(360)
+        self._aw_install_dialog = dialog
+        self._aw_install_worker = _AWInstallWorker()
+        self._aw_install_thread = new_worker_thread(self._aw_install_worker)
+        self._aw_install_worker.progress.connect(self._on_aw_install_progress)
+        self._aw_install_worker.finished.connect(self._on_aw_install_finished)
+        self._aw_install_worker.failed.connect(self._on_aw_install_failed)
+        self._aw_install_thread.finished.connect(self._cleanup_aw_install)
+        dialog.show()
+        self._aw_install_thread.start()
+
+    def _on_aw_install_progress(self, done: int, total: int) -> None:
+        dialog = self._aw_install_dialog
+        if dialog is None:
+            return
+        if total > 0:
+            dialog.setMaximum(100)
+            dialog.setValue(min(100, int(done * 100 / total)))
+        dialog.setLabelText(f"Downloading ActivityWatch... {done // (1024 * 1024)} MB")
+
+    def _on_aw_install_finished(self, result: dict) -> None:
+        mark_install_prompt_dismissed()
+        set_aw_mode(MODE_MANAGED, enabled=True)
+        ext_status = enable_activitywatch()
+        self.activitywatch_check.blockSignals(True)
+        self.activitywatch_check.setChecked(True)
+        self.activitywatch_check.blockSignals(False)
+        if ext_status == "needs_relogin":
+            QMessageBox.information(
+                self,
+                "ActivityWatch — GNOME Wayland Setup",
+                "The Focused Window D-Bus extension has been installed and enabled.\n\n"
+                "Please log out and back in once so GNOME Shell activates window title tracking.",
+            )
+        else:
+            version = result.get("version") or ""
+            suffix = f" ({version})" if version else ""
+            QMessageBox.information(
+                self,
+                "ActivityWatch installed",
+                f"ActivityWatch{suffix} is installed and tracking is on.",
+            )
+
+    def _on_aw_install_failed(self, message: str) -> None:
+        QMessageBox.critical(
+            self,
+            "ActivityWatch install failed",
+            f"{message}\n\nYou can retry anytime with the ActivityWatch "
+            "checkbox in the sidebar. THE SYSTEM runs without it.",
+        )
+
+    def _cleanup_aw_install(self) -> None:
+        if self._aw_install_dialog is not None:
+            self._aw_install_dialog.close()
+            self._aw_install_dialog = None
+        self._aw_install_worker = None
+        self._aw_install_thread = None
+
+    def _start_model_warmup(self) -> None:
+        if self._model_warmup_thread is not None:
+            return
+        self._model_warmup_worker = _ModelWarmupWorker()
+        self._model_warmup_thread = new_worker_thread(self._model_warmup_worker)
+        self._model_warmup_worker.progress.connect(self._on_model_warmup_progress)
+        self._model_warmup_worker.failed.connect(self._on_model_warmup_failed)
+        self._model_warmup_thread.finished.connect(self._cleanup_model_warmup)
+        self._model_warmup_thread.start()
+
+    def _on_model_warmup_progress(self, done: int, total: int) -> None:
+        # The dialog appears only when a download is actually running:
+        # a warm cache (or local model dir) loads silently in the thread.
+        dialog = self._model_warmup_dialog
+        if dialog is None:
+            dialog = QProgressDialog(
+                "Downloading the embedding model (one-time setup, needs internet)...",
+                None,
+                0,
+                0,
+                self,
+            )
+            dialog.setWindowTitle("First-time setup")
+            dialog.setCancelButton(None)
+            dialog.setMinimumWidth(360)
+            self._model_warmup_dialog = dialog
+            dialog.show()
+        if total > 0:
+            dialog.setMaximum(100)
+            dialog.setValue(min(100, int(done * 100 / total)))
+        dialog.setLabelText(
+            "Downloading the embedding model (one-time setup, needs internet)... "
+            f"{done // (1024 * 1024)} MB"
+        )
+
+    def _on_model_warmup_failed(self, message: str) -> None:
+        QMessageBox.warning(
+            self,
+            "Embedding model download failed",
+            f"{message}\n\nGoal matching needs a one-time ~91 MB model "
+            "download, so first-time setup needs an internet connection. "
+            "Reconnect and restart THE SYSTEM to retry; everything else "
+            "works offline in the meantime.",
+        )
+
+    def _cleanup_model_warmup(self) -> None:
+        if self._model_warmup_dialog is not None:
+            self._model_warmup_dialog.close()
+            self._model_warmup_dialog = None
+        self._model_warmup_worker = None
+        self._model_warmup_thread = None
 
     def _on_break_threshold_changed(self, *_args) -> None:
         """Persist the break threshold and rebuild the derived sessions."""
@@ -1369,7 +1623,7 @@ def _run_vector_check():
     """Verify the frozen build can build persona vectors offline.
 
     This is the embedding-model equivalent of ``--check-ocr``: it proves the
-    model and torch made it into the bundle, and that the retired spaCy
+    model and onnxruntime made it into the bundle, and that the retired spaCy
     backend did not.
     """
     problems = []
@@ -1378,25 +1632,21 @@ def _run_vector_check():
         from system_sl.core.vector_converter import (
             SENTENCE_TRANSFORMER_MODEL,
             _setup_instance,
-            model_source,
         )
 
         description = SENTENCE_TRANSFORMER_MODEL
-        source = model_source()
-        if not Path(source).is_dir():
-            # In a release build the model must be bundled. Falling back to the
-            # HuggingFace id means the app would need the network on first run.
-            problems.append(f"model is not bundled (resolved to {source!r})")
-        else:
-            model = _setup_instance.get_model()
-            vector = model.encode(
-                "build the priority engine", normalize_embeddings=True
-            )
-            if len(vector) != 384:
-                problems.append(f"embedding dimension {len(vector)} != 384")
-            norm = float((vector ** 2).sum() ** 0.5)
-            if abs(norm - 1.0) > 1e-3:
-                problems.append(f"embedding is not normalized (norm={norm:.4f})")
+        # The model is not bundled; the embedder resolves the pinned files
+        # from the HuggingFace cache (downloading once on first use). This
+        # gate proves the bundled onnxruntime/tokenizers actually load.
+        model = _setup_instance.get_model()
+        vector = model.encode(
+            "build the priority engine", normalize_embeddings=True
+        )
+        if len(vector) != 384:
+            problems.append(f"embedding dimension {len(vector)} != 384")
+        norm = float((vector ** 2).sum() ** 0.5)
+        if abs(norm - 1.0) > 1e-3:
+            problems.append(f"embedding is not normalized (norm={norm:.4f})")
 
         try:
             import spacy  # noqa: F401
@@ -1417,6 +1667,74 @@ def _run_vector_check():
         else f"Vector check passed ({description})"
     )
     _finish_check("--check-vector", not problems, details)
+def _run_web_search_check():
+    """Verify the frozen build carries ddgs and its native primp backend."""
+    problems = []
+    try:
+        from ddgs import DDGS
+        import primp
+
+        from system_sl.chatbot.web_search import run_web_search
+
+        if not callable(getattr(DDGS, "text", None)):
+            problems.append("ddgs has no text search")
+        if not hasattr(primp, "Client"):
+            problems.append("primp native backend is unavailable")
+        if not callable(run_web_search):
+            problems.append("web search tool helper is missing")
+    except Exception as e:
+        problems.append(f"{type(e).__name__}: {e}")
+
+    ok = not problems
+    details = (
+        "Web search check failed: " + "; ".join(problems)
+        if problems
+        else "Web search check passed"
+    )
+    _finish_check("--check-web-search", ok, details)
+
+
+def _run_research_check():
+    """Verify B2 packaging: manifest present, crawler stack NOT bundled.
+
+    The Deep Research worker is a separate downloadable binary, so in a
+    frozen main build crawl4ai/playwright/litellm must be absent — their
+    presence would mean the payload leaked into the app artifact. In a
+    source checkout their presence is normal (the research extra), so the
+    absence assertion only applies when frozen.
+    """
+    problems = []
+    details = ""
+    try:
+        import importlib.util
+
+        from system_sl.research.browser_detect import detect_system_browser
+        from system_sl.services.research_installer import load_manifest, worker_status
+
+        manifest = load_manifest()
+        if not str(manifest.get("worker_version") or ""):
+            problems.append("research manifest pins no worker version")
+        status = worker_status()
+        browser_label = detect_system_browser().label
+        if getattr(sys, "frozen", False):
+            for module_name in ("crawl4ai", "playwright", "patchright", "litellm"):
+                if importlib.util.find_spec(module_name) is not None:
+                    problems.append(f"{module_name} must not be bundled in the main app (B2)")
+        configured_note = (
+            "worker download configured"
+            if status["configured"]
+            else "worker download not configured yet (placeholder manifest)"
+        )
+        details = (
+            f"worker {manifest.get('worker_version') or '?'}; {configured_note}; "
+            f"installed={status['installed']}; browser: {browser_label}"
+        )
+    except Exception as e:
+        problems.append(f"{type(e).__name__}: {e}")
+
+    ok = not problems
+    details = (("Research check failed: " + "; ".join(problems) + (f" ({details})" if details else "")) if problems else f"Research check passed ({details})")
+    _finish_check("--check-research", ok, details)
 
 
 def _run_gui_check():
@@ -1517,7 +1835,10 @@ def main():
         _run_theme_check()
     if "--check-vector" in sys.argv:
         _run_vector_check()
-
+    if "--check-web-search" in sys.argv:
+        _run_web_search_check()
+    if "--check-research" in sys.argv:
+        _run_research_check()
     if "--bg" in sys.argv:
         from system_sl.frontend.gui.notifier import main as notifier_main
         return notifier_main()
@@ -1538,21 +1859,39 @@ def main():
     initialize_application_autostart()
     _mark("icons + theme")
 
+    gnome_ext_status = "not_needed"
+    try:
+        _aw_provider = get_provider()
+        if (
+            _aw_provider.mode == MODE_MANAGED
+            and _aw_provider.is_enabled()
+            and aw_binaries.ensure_binaries()
+        ):
+            gnome_ext_status = _aw_provider.enable()
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Could not enable ActivityWatch at startup", exc_info=True
+        )
+
     try:
         main_window = MainWindow()
         _mark("MainWindow()")
         main_window.show()
         _mark("first show()")
+        main_window._start_model_warmup()
         main_window._check_for_updates()
-        # ActivityWatch starts after the window is on screen; the extension
-        # notice waits for the worker's answer instead of blocking start-up.
-        if is_aw_user_enabled():
-            worker = _ActivityEnableWorker()
-            worker.finished.connect(
-                lambda status: _show_gnome_extension_notice(main_window, status)
+        if should_offer_install(supported=aw_support_status().supported):
+            QTimer.singleShot(800, main_window._maybe_offer_aw_install)
+        if gnome_ext_status == "needs_relogin":
+            QTimer.singleShot(
+                1500,
+                lambda: QMessageBox.information(
+                    main_window,
+                    "GNOME Wayland Window Tracking",
+                    "ActivityWatch installed the Focused Window D-Bus GNOME extension.\n\n"
+                    "Log out and back in once to activate window title tracking.",
+                ),
             )
-            thread = new_worker_thread(worker)
-            thread.start()
         QTimer.singleShot(1200, main_window.prewarm_chat_agent)
 
     except Exception:
@@ -1561,20 +1900,6 @@ def main():
         sys.exit(1)
 
     sys.exit(app.exec())
-
-
-def _show_gnome_extension_notice(window, status: str) -> None:
-    if status != "needs_relogin":
-        return
-    QTimer.singleShot(
-        1500,
-        lambda: QMessageBox.information(
-            window,
-            "GNOME Wayland Window Tracking",
-            "ActivityWatch installed the Focused Window D-Bus GNOME extension.\n\n"
-            "Log out and back in once to activate window title tracking.",
-        ),
-    )
 
 
 if __name__ == "__main__":

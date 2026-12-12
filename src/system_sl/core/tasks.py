@@ -73,6 +73,40 @@ _SCHEMA_DEFAULTS = {
 }
 
 
+def clean_deadline_value(deadline) -> str | None:
+    """Normalize a deadline to ``YYYY-MM-DD`` or ISO ``YYYY-MM-DDTHH:MM``.
+
+    ``None``/empty means no deadline. Anything else must parse as a date
+    or datetime; garbage raises ``ValueError`` instead of being stored
+    verbatim and silently ignored later by the priority engine.
+    Timezone-aware datetimes are converted to naive local time (the
+    storage format everywhere else is naive local ISO).
+    """
+    if deadline is None:
+        return None
+    if not isinstance(deadline, str):
+        raise ValueError(
+            f"Invalid deadline {deadline!r}: expected YYYY-MM-DD or YYYY-MM-DDTHH:MM"
+        )
+    text = deadline.strip()
+    if not text:
+        return None
+    try:
+        if len(text) == 10:
+            return date.fromisoformat(text).isoformat()
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise ValueError(
+            f"Invalid deadline {deadline!r}: expected YYYY-MM-DD or YYYY-MM-DDTHH:MM"
+        ) from None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    # Preserve the caller's separator: existing stored deadlines use a
+    # space ("2026-12-01 09:30") and round-tripping must not rewrite them.
+    separator = " " if len(text) > 10 and text[10] == " " else "T"
+    return parsed.isoformat(sep=separator, timespec="minutes")
+
+
 def _clean_cognitive_weight(value) -> str:
     """Validate and normalize cognitive_weight to 'light', 'medium', or 'heavy'."""
     parsed = CognitiveWeight.parse(value)
@@ -299,6 +333,7 @@ def add_tasks(
 
     task_title = sanitize_title(task_title)
     weight_value = _clean_cognitive_weight(cognitive_weight)
+    deadline = clean_deadline_value(deadline)
     desc_value = _clean_description(description)
     goal_id_value = _clean_goal_id(goal_id)
     goal_score_value = _clean_goal_match_score(goal_match_score)
@@ -641,6 +676,8 @@ def edit_task(
     if not isinstance(new_title, str) or not new_title.strip():
         raise ValueError("New task title must be a non-empty string")
 
+    if new_deadline:
+        new_deadline = clean_deadline_value(new_deadline)
     new_title = sanitize_title(new_title)
     new_weight = (
         None if cognitive_weight is None else _clean_cognitive_weight(cognitive_weight)

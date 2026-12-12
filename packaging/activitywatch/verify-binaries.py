@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 BIN_DIR = Path(__file__).resolve().parent / "bin"
-MANIFEST = BIN_DIR / "manifest.json"
+MANIFEST = Path(__file__).resolve().parent / "manifest.json"
 NAMES = ("aw-server-rust", "aw-awatcher")
 ELF_MACHINE = {"x86_64": 62, "aarch64": 183}
 PT_INTERP = 3

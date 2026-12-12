@@ -25,9 +25,9 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   build-linux:
-    # The activitywatch-binaries checks run inside ci.yml, which the quality
+    # The activitywatch-manifest checks run inside ci.yml, which the quality
     # job above calls as a reusable workflow; gating on quality therefore
-    # gates on them too. (Naming activitywatch-binaries here referenced a
+    # gates on them too. (Naming activitywatch-manifest here referenced a
     # job that does not exist in this workflow and failed planning.)
     needs: quality
     runs-on: ubuntu-22.04
@@ -42,27 +42,14 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
 
       - name: Install dependencies
         run: uv sync --extra build
 
-      # The persona embedding model is shipped inside the binary so ranking
-      # works offline. Download it into the path the spec bundles from.
-      - name: Download MiniLM embedding model
-        run: |
-          mkdir -p vendor/models
-          uv run python - <<'EOF'
-          from huggingface_hub import snapshot_download
-
-          snapshot_download(
-              repo_id="sentence-transformers/all-MiniLM-L6-v2",
-              local_dir="vendor/models/all-MiniLM-L6-v2",
-              ignore_patterns=["onnx/*", "openvino/*", "*.onnx"],
-          )
-          EOF
-          test -f vendor/models/all-MiniLM-L6-v2/config.json
-          test -f vendor/models/all-MiniLM-L6-v2/tokenizer.json
-          test -f vendor/models/all-MiniLM-L6-v2/model.safetensors
+      # The embedding model is not bundled: vector_converter pins the HF
+      # revision + hashes and resolves them from the local hub cache.
 
       - name: Bundle wallust 3.5.2
         run: |
@@ -140,16 +127,17 @@ jobs:
           ocr_required = [
               "tesseract", "pdftoppm", "pdfinfo",
           ]
-          # Persona vectors must work offline, so the model has to be inside the
-          # archive, not downloaded from HuggingFace on first run.
-          model_required = [
-              "models/all-MiniLM-L6-v2/config.json",
-              "models/all-MiniLM-L6-v2/tokenizer.json",
-              "models/all-MiniLM-L6-v2/model.safetensors",
+          # The embedding model is deliberately NOT bundled: it is pinned by
+          # revision+hash in vector_converter and fetched once into the
+          # HuggingFace cache at runtime.
+          bundled_model = [
+              path for path in names
+              if "model.onnx" in path or path.endswith("model.safetensors")
           ]
           missing = [lib for lib in required if lib not in bundled]
           missing += [lib for lib in ocr_required if lib not in bundled]
-          missing += [path for path in model_required if path not in names]
+          if bundled_model:
+              missing.append(f"embedding model must not be bundled: {bundled_model[:3]}")
           if "google_oauth_client.json" not in bundled:
               missing.append("google_oauth_client.json")
           # spaCy was retired; a stale build must not ship it again.
@@ -163,18 +151,18 @@ jobs:
               raise SystemExit(f"spaCy leaked into the bundle: {', '.join(legacy[:5])}")
           if missing:
               raise SystemExit(f"Not bundled: {', '.join(missing)}")
-          print("Qt xcb libraries, OCR tools, wallust, the Google OAuth client and the MiniLM model are bundled.")
+          print("Qt xcb libraries, OCR tools, wallust, the Google OAuth client and are bundled (embedding model intentionally not bundled).")
           EOF
 
       - name: Package binary (tar.xz)
-        run: tar -cJf system-sl-linux.tar.xz -C dist system-sl
+        run: tar -I 'xz -T0' -cf system-sl-linux.tar.xz -C dist system-sl
 
       # Makes its own one-folder build, separate from the one-file dist/system-sl.
       - name: Build AppImage
         run: |
           uv run python packaging/appimage/build-appimage.py
 
-      - name: Check ActivityWatch assets are bundled
+      - name: Check ActivityWatch manifest is bundled
         run: |
           uv run python - <<'EOF'
           from PyInstaller.archive.readers import CArchiveReader
@@ -183,14 +171,16 @@ jobs:
               name.rsplit("/", 1)[-1]
               for name in CArchiveReader("dist/system-sl").toc
           }
-          required = [
-              "aw-server-rust", "aw-awatcher", "manifest.json",
-              "extension.js", "metadata.json",
-          ]
+          required = ["manifest.json", "extension.js", "metadata.json"]
           missing = [name for name in required if name not in bundled]
           if missing:
               raise SystemExit(f"Not bundled in the binary: {', '.join(missing)}")
-          print("ActivityWatch binaries, manifest and GNOME extension are bundled.")
+          forbidden = {"aw-server-rust", "aw-awatcher"} & bundled
+          if forbidden:
+              raise SystemExit(
+                  f"ActivityWatch binaries must not be bundled: {', '.join(sorted(forbidden))}"
+              )
+          print("ActivityWatch manifest and GNOME extension are bundled; binaries are not.")
           EOF
 
           appimage=$(ls dist/system-sl-*-x86_64.AppImage | head -1)
@@ -200,11 +190,11 @@ jobs:
           mkdir -p "$work"
           ( cd "$work" && "$appimage" --appimage-extract >/dev/null )
           root="$work/squashfs-root"
-          test -x "$root/usr/bin/aw-server-rust"
-          test -x "$root/usr/bin/aw-awatcher"
+          test ! -e "$root/usr/bin/aw-server-rust"
+          test ! -e "$root/usr/bin/aw-awatcher"
           test -f "$root/usr/share/system-sl/activitywatch/manifest.json"
           test -f "$root/usr/share/gnome-shell-extensions/focused-window-dbus@flexagoon.com/metadata.json"
-          echo "AppImage contains the ActivityWatch binaries, manifest and extension."
+          echo "AppImage contains the ActivityWatch manifest and extension, and no binaries."
 
       - name: Smoke-test AppImage launcher
         run: |
@@ -261,6 +251,30 @@ jobs:
           HOME="$test_home" dist/system-sl --check-vector
           HOME="$test_home" dist/system-sl-*-x86_64.AppImage --appimage-extract-and-run --check-vector
 
+      - name: Check web search works in the frozen builds
+        run: |
+          test_home="$RUNNER_TEMP/search-home"
+          mkdir -p "$test_home"
+          HOME="$test_home" dist/system-sl --check-web-search
+          HOME="$test_home" dist/system-sl-*-x86_64.AppImage --appimage-extract-and-run --check-web-search
+
+      - name: Check research (B2) packaging in the frozen builds
+        run: |
+          test_home="$RUNNER_TEMP/research-home"
+          mkdir -p "$test_home"
+          HOME="$test_home" dist/system-sl --check-research
+          HOME="$test_home" dist/system-sl-*-x86_64.AppImage --appimage-extract-and-run --check-research
+
+      - name: Assert research payload is absent from the AppImage
+        run: |
+          mkdir -p "$RUNNER_TEMP/appimage-extract"
+          cd "$RUNNER_TEMP/appimage-extract"
+          "$GITHUB_WORKSPACE"/dist/system-sl-*-x86_64.AppImage --appimage-extract >/dev/null
+          if find squashfs-root \( -iname '*crawl4ai*' -o -iname '*litellm*' -o -iname '*ms-playwright*' -o -iname '*chromium*' \) | grep -q .; then
+            echo "::error::Research payload (crawl4ai/litellm/browser) leaked into the AppImage; B2 requires it to stay a separate download."
+            exit 1
+          fi
+
       - name: Upload Linux binary
         uses: actions/upload-artifact@v7
         with:
@@ -289,30 +303,13 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
 
       - name: Install dependencies
         run: uv sync --extra build
 
-      # The persona embedding model is shipped inside the binary so ranking
-      # works offline. Download it into the path the spec bundles from.
-      - name: Download MiniLM embedding model
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force vendor/models | Out-Null
-          @'
-          from huggingface_hub import snapshot_download
-
-          snapshot_download(
-              repo_id="sentence-transformers/all-MiniLM-L6-v2",
-              local_dir="vendor/models/all-MiniLM-L6-v2",
-              ignore_patterns=["onnx/*", "openvino/*", "*.onnx"],
-          )
-          '@ | uv run python -
-          foreach ($file in "config.json", "tokenizer.json", "model.safetensors") {
-            if (-not (Test-Path "vendor/models/all-MiniLM-L6-v2/$file")) {
-              throw "MiniLM model is missing $file"
-            }
-          }
+      # The embedding model is not bundled (see build-linux comment).
 
       - name: Bundle wallust 3.5.2
         shell: pwsh
@@ -418,6 +415,28 @@ jobs:
           if (Test-Path $report) { Get-Content $report }
           if ($run.ExitCode -ne 0) {
             Write-Output "::error::Vector check failed with exit code $($run.ExitCode)."
+            exit 1
+          }
+
+      - name: Check web search works in the frozen build
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "web-search-report.txt"
+          $run = Start-Process dist/system-sl.exe -ArgumentList "--check-web-search", "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($run.ExitCode -ne 0) {
+            Write-Output "::error::Web search check failed with exit code $($run.ExitCode)."
+            exit 1
+          }
+
+      - name: Check research (B2) packaging in the frozen build
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "research-report.txt"
+          $run = Start-Process dist/system-sl.exe -ArgumentList "--check-research", "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($run.ExitCode -ne 0) {
+            Write-Output "::error::Research check failed with exit code $($run.ExitCode)."
             exit 1
           }
 

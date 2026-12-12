@@ -64,6 +64,10 @@ def windows_ocr_files():
 
 
 datas = [(str(ROOT / "src/system_sl/assets"), "assets")]
+# Deep Research (B2): only the worker manifest ships in the app. The
+# worker binary itself is downloaded on first use (see
+# services/research_installer.py), like the ActivityWatch pair.
+datas.append((str(ROOT / "packaging/research/manifest.json"), "research"))
 binaries = []
 hiddenimports = ["pytesseract", "pdf2image", "pdf2image.pdf2image"]
 # system_sl.utils and system_sl.core load their exports lazily through
@@ -99,19 +103,34 @@ elif IS_WINDOWS:
 else:
     binaries.append((str(wallust), "."))
 
-# Persona vectors use all-MiniLM-L6-v2 via sentence-transformers. spaCy is no
+# Persona vectors use all-MiniLM-L6-v2 via ONNX Runtime. spaCy is no
 # longer a dependency; exclude it so a build machine that happens to have it
 # cannot add ~100 MB of dead weight to the bundle.
-EXCLUDED_PACKAGES = ["spacy", "spacy_legacy", "thinc", "en_core_web_md"]
+# The Deep Research crawler (B2) is a separate downloadable worker
+# binary, never part of this bundle: keep its stack out even though
+# research.worker imports it lazily. Only the manifest ships here.
+EXCLUDED_PACKAGES = [
+    "spacy",
+    "spacy_legacy",
+    "thinc",
+    "en_core_web_md",
+    "crawl4ai",
+    "playwright",
+    "patchright",
+    "litellm",
+    "unclecode-litellm",
+]
 
-for package in ("certifi", "pillow_heif"):
+# ddgs and its native primp HTTP backend power web search. primp ships an
+# abi3 .so that PyInstaller's import scanner cannot discover on its own.
+for package in ("certifi", "pillow_heif", "ddgs", "primp"):
     package_datas, package_binaries, package_imports = collect_all(package)
     datas += package_datas
     binaries += package_binaries
     hiddenimports += package_imports
 
-# The embedding stack needs its compiled libraries (libtorch, tokenizers,
-# safetensors) and package data (tokenizer configs). collect_all also adds the
+# The embedding stack needs its compiled libraries (onnxruntime,
+# tokenizers) and package data (tokenizer configs). collect_all also adds the
 # submodules that the static import scanner cannot follow. Failure is a warning
 # rather than a build error: a source checkout without the optional model still
 # produces a working app, it just fetches the model on first run.
@@ -123,16 +142,9 @@ except Exception as exc:  # pragma: no cover - build-time only
     print(f"[build] WARNING: could not collect array_api_compat: {exc}", file=sys.stderr)
 
 for package in (
-    "sentence_transformers",
-    "transformers",
-    "torch",
+    "onnxruntime",
     "tokenizers",
-    "safetensors",
     "huggingface_hub",
-    # transformers imports kernels lazily, and kernels reads its own
-    # python_depends.json at import time. Without that data file the frozen
-    # --check-vector gate dies with "Cannot load dependency data".
-    "kernels",
 ):
     try:
         package_datas, package_binaries, package_imports = collect_all(package)
@@ -143,19 +155,10 @@ for package in (
     binaries += package_binaries
     hiddenimports += package_imports
 
-# Ship the model itself so a frozen build works offline. release.yml downloads
-# it into vendor/models; vector_converter.model_source() looks for it under
-# sys._MEIPASS/models/all-MiniLM-L6-v2.
-MINILM_MODEL = ROOT / "vendor" / "models" / "all-MiniLM-L6-v2"
-MINILM_BUNDLE_DIR = Path("models") / "all-MiniLM-L6-v2"
-if MINILM_MODEL.is_dir():
-    datas.append((str(MINILM_MODEL), str(MINILM_BUNDLE_DIR)))
-else:
-    print(
-        "[build] WARNING: vendor/models/all-MiniLM-L6-v2 is missing; the frozen "
-        "build will download the model from HuggingFace on first run",
-        file=sys.stderr,
-    )
+# The embedding model is NOT bundled (it was ~90 MB of every artifact).
+# vector_converter pins the HuggingFace revision + per-file SHA-256 hashes
+# and resolves the files from the local hub cache, downloading once on
+# first use. Nothing to add here.
 
 # pillow-heif loads libheif from a sibling directory rather than importing it,
 # so PyInstaller's scanner does not find it. Copy it in explicitly or HEIC
@@ -179,51 +182,29 @@ if not IS_WINDOWS:
     else:
         datas.append((tessdata, "tessdata"))
 
-# The AppImage puts the ActivityWatch binaries in AppDir/usr/bin itself (and
-# does not need a second copy inside the PyInstaller folder). Every other
-# Linux artifact bundles them here, so a tar.xz/deb/rpm install has a working
-# tracker instead of silently relying on whatever is on the host.
-if not IS_WINDOWS and os.environ.get("SYSTEM_SL_APPIMAGE") != "1":
-    import platform
-
-    aw_arch = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(
-        platform.machine().lower()
-    )
+# ActivityWatch binaries are no longer bundled: the app downloads the pinned
+# pair on demand (services/aw_installer.py) and verifies it against this
+# manifest. Only the manifest, the GNOME extension and the licenses ship.
+if not IS_WINDOWS:
     aw_root = ROOT / "packaging" / "activitywatch"
-    if aw_arch is None:
-        print(
-            f"[build] WARNING: no ActivityWatch binary for {platform.machine()}; "
-            "tracking will be disabled",
-            file=sys.stderr,
-        )
-    else:
-        for aw_name in ("aw-server-rust", "aw-awatcher"):
-            aw_binary = aw_root / "bin" / aw_arch / aw_name
-            if not aw_binary.is_file():
-                print(
-                    f"[build] WARNING: missing {aw_binary}; tracking will be disabled",
-                    file=sys.stderr,
-                )
-                continue
-            binaries.append((str(aw_binary), "activitywatch/bin"))
-        manifest = aw_root / "bin" / "manifest.json"
-        if manifest.is_file():
-            datas.append((str(manifest), "activitywatch"))
-        extension = (
-            aw_root
-            / "gnome-shell-extensions"
-            / "focused-window-dbus@flexagoon.com"
-        )
-        if (extension / "metadata.json").is_file():
-            datas.append(
-                (
-                    str(extension),
-                    "activitywatch/gnome-shell-extensions/focused-window-dbus@flexagoon.com",
-                )
+    manifest = aw_root / "manifest.json"
+    if manifest.is_file():
+        datas.append((str(manifest), "activitywatch"))
+    extension = (
+        aw_root
+        / "gnome-shell-extensions"
+        / "focused-window-dbus@flexagoon.com"
+    )
+    if (extension / "metadata.json").is_file():
+        datas.append(
+            (
+                str(extension),
+                "activitywatch/gnome-shell-extensions/focused-window-dbus@flexagoon.com",
             )
-        licenses = aw_root / "licenses"
-        if licenses.is_dir():
-            datas.append((str(licenses), "activitywatch/licenses"))
+        )
+    licenses = aw_root / "licenses"
+    if licenses.is_dir():
+        datas.append((str(licenses), "activitywatch/licenses"))
 
 a = Analysis(
     [str(ROOT / "src/system_sl/frontend/gui/entry.py")],

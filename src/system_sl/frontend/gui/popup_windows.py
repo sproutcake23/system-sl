@@ -12,14 +12,13 @@ from PySide6.QtCore import (
     Qt,
     QSettings,
     QThread,
-    QTimer,
     Signal,
 )
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QCalendarWidget,
+    QCheckBox,
     QComboBox,
     QDateEdit,
     QDialog,
@@ -215,43 +214,31 @@ class _ArrowComboBox(QComboBox):
         painter.end()
 
 
-# QDateEdit has no null date: a far-past sentinel stands for "no deadline".
-# It must also be the widget's minimumDate for setSpecialValueText() to apply.
-_NO_DEADLINE_DATE = QDate(1900, 1, 1)
+def _make_optional_deadline(
+    initial: QDate | None = None, label: str = "Deadline"
+) -> tuple[QCheckBox, QDateEdit]:
+    """Checkbox + date edit for an optional deadline.
 
-
-class _DeadlineCalendar(QCalendarWidget):
-    """Calendar that always opens on today's system date.
-
-    The deadline picker sits at a far-past sentinel until a date is selected,
-    so without this the popup would open on 1900 and require scrolling back
-    to the present.
+    The edit defaults to today's system date (and the calendar opens
+    there), but only counts when the checkbox is ticked — so "no
+    deadline" is an explicit, visible state instead of a far-past
+    sentinel date. ``initial`` ticks the box and pre-fills the edit.
     """
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        # Qt syncs the calendar to the sentinel after show, so defer to let
-        # that finish before jumping the view to today's system date.
-        today = QDate.currentDate()
-        QTimer.singleShot(
-            0, lambda: self.setCurrentPage(today.year(), today.month())
-        )
-
-
-def _configure_optional_deadline(
-    edit: QDateEdit, initial: QDate | None = None, empty_text: str = "No deadline"
-) -> None:
-    """Make a date edit optional: show *empty_text* until a date is picked."""
+    checkbox = QCheckBox(label)
+    edit = QDateEdit()
     edit.setCalendarPopup(True)
-    edit.setCalendarWidget(_DeadlineCalendar(edit))
     edit.setDisplayFormat("yyyy-MM-dd")
-    edit.setMinimumDate(_NO_DEADLINE_DATE)
-    edit.setSpecialValueText(empty_text)
-    edit.setDate(
-        initial
-        if isinstance(initial, QDate) and initial.isValid()
-        else _NO_DEADLINE_DATE
-    )
+    has_initial = isinstance(initial, QDate) and initial.isValid()
+    edit.setDate(initial if has_initial else QDate.currentDate())
+    checkbox.setChecked(has_initial)
+    edit.setEnabled(has_initial)
+    checkbox.toggled.connect(edit.setEnabled)
+    return checkbox, edit
+
+
+def _deadline_edit_value(checkbox: QCheckBox, edit: QDateEdit) -> QDate | None:
+    """The picked date, or None when the deadline box is unticked."""
+    return edit.date() if checkbox.isChecked() else None
 
 
 class _TaskRowDelegate(QStyledItemDelegate):
@@ -702,11 +689,11 @@ class TasksWindow(QWidget):
         self.weight_combo = _make_weight_combo("medium")
         bar_layout.addWidget(self.weight_combo)
 
-        self.deadline_edit = QDateEdit()
-        _configure_optional_deadline(self.deadline_edit)
+        self.deadline_check, self.deadline_edit = _make_optional_deadline()
         self.deadline_edit.setToolTip(
-            "Leave as 'No deadline' for no deadline; pick a date to set one"
+            "Tick Deadline and pick a date (defaults to today); leave unticked for no deadline"
         )
+        bar_layout.addWidget(self.deadline_check)
         bar_layout.addWidget(self.deadline_edit)
 
         root.addWidget(self.bottom_bar)
@@ -1164,13 +1151,16 @@ class TasksWindow(QWidget):
         deadline_time = current_deadline[10:]
         parsed = QDate.fromString(deadline_date, "yyyy-MM-dd")
         has_deadline = parsed.isValid()
-        deadline_edit = QDateEdit()
-        _configure_optional_deadline(
-            deadline_edit,
-            parsed if has_deadline else None,
-            tr("No deadline"),
+        deadline_check, deadline_edit = _make_optional_deadline(
+            parsed if has_deadline else None, label=""
         )
-        form.addRow(tr("Deadline:"), deadline_edit)
+        deadline_widget = QWidget()
+        deadline_row = QHBoxLayout(deadline_widget)
+        deadline_row.setContentsMargins(0, 0, 0, 0)
+        deadline_row.addWidget(deadline_check)
+        deadline_row.addWidget(deadline_edit)
+        deadline_row.addStretch(1)
+        form.addRow(tr("Deadline:"), deadline_widget)
 
         weight_combo = _make_weight_combo(current_weight)
         form.addRow(tr("Cognitive weight:"), weight_combo)
@@ -1195,8 +1185,8 @@ class TasksWindow(QWidget):
             self._set_status(tr("Title is required."))
             return
 
-        picked_date = deadline_edit.date()
-        if picked_date == _NO_DEADLINE_DATE:
+        picked_date = _deadline_edit_value(deadline_check, deadline_edit)
+        if picked_date is None:
             new_deadline = "" if current_deadline else None
         elif picked_date != parsed and picked_date < QDate.currentDate():
             self._set_status(tr("Deadline cannot be in the past."))
@@ -1234,8 +1224,8 @@ class TasksWindow(QWidget):
             return
 
         weight = self.weight_combo.currentData() or "medium"
-        picked_date = self.deadline_edit.date()
-        if picked_date == _NO_DEADLINE_DATE:
+        picked_date = _deadline_edit_value(self.deadline_check, self.deadline_edit)
+        if picked_date is None:
             deadline = None
         elif picked_date < QDate.currentDate():
             self._set_status(tr("Deadline cannot be in the past."))
@@ -1257,9 +1247,13 @@ class TasksWindow(QWidget):
         except OSError as e:
             self._report_write_failure(get_tasks_file_path("tasks.json"), e)
             return
+        except RuntimeError as e:
+            self._set_status(f"Embedding model unavailable: {e}")
+            return
 
         self.title_input.clear()
-        self.deadline_edit.setDate(_NO_DEADLINE_DATE)
+        self.deadline_check.setChecked(False)
+        self.deadline_edit.setDate(QDate.currentDate())
         _select_combo_value(self.weight_combo, "medium")
 
         goals_by_id = {g.id: g for g in load_goals()}
@@ -1455,7 +1449,7 @@ class GoalsManagerWindow(QWidget):
         impact = int(self.impact_combo.currentData() or 3)
         try:
             created = add_goal(text, impact, embedder=self._embedder)
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             self.status_label.setText(f"Could not add goal: {exc}")
             return
         self.goal_input.clear()
@@ -1845,9 +1839,9 @@ class BatchProposalDialog(QDialog):
             deadline_item = self.table.item(row, 3)
             deadline = deadline_item.text().strip() if deadline_item else ""
             if deadline:
-                # Basic format validation
-                if not QRegularExpression(r"^\d{4}-\d{2}-\d{2}$").match(deadline).hasMatch():
-                    invalid_deadlines.append(f"Row {row + 1}: invalid date format '{deadline}' (expected YYYY-MM-DD)")
+                # Basic format validation: date, or datetime with a time.
+                if not QRegularExpression(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$").match(deadline).hasMatch():
+                    invalid_deadlines.append(f"Row {row + 1}: invalid date format '{deadline}' (expected YYYY-MM-DD or YYYY-MM-DDTHH:MM)")
 
         if invalid_deadlines:
             QMessageBox.warning(self, "Invalid Deadlines", "\n".join(invalid_deadlines))

@@ -1,6 +1,7 @@
 """Chat session management for System-SL."""
 
 import logging
+import threading
 from typing import Callable, Iterable, Iterator, List, Optional, Union
 
 from langchain_core.messages import AIMessageChunk, HumanMessage, ToolMessage
@@ -13,6 +14,8 @@ from system_sl.chatbot.system import (
     reset_agent_cache,
     set_turn_context,
     clear_turn_context,
+    set_turn_cancellation,
+    clear_turn_cancellation,
 )
 from system_sl.chatbot.memory import (
     APP_NOTE_PREFIX,
@@ -265,6 +268,8 @@ class ChatSession:
         on_proposal: Optional[Callable[[dict], None]] = None,
         typed_text: Optional[str] = None,
         message_id: Optional[str] = None,
+        cancel_event: threading.Event | None = None,
+        progress_cb: Optional[Callable[[dict], None]] = None,
     ) -> str:
         """Executes a single conversational turn with the agent.
 
@@ -283,6 +288,7 @@ class ChatSession:
 
         self._prepare_turn()
         set_turn_context(_gate_text(augmented, typed_text), on_proposal)
+        set_turn_cancellation(cancel_event, progress_cb)
         try:
             response = self.agent.invoke(
                 {"messages": formatted_messages},
@@ -290,6 +296,7 @@ class ChatSession:
             )
         finally:
             clear_turn_context()
+            clear_turn_cancellation()
 
         if response is not None and "messages" in response:
             last_message = response["messages"][-1]
@@ -326,9 +333,11 @@ class ChatSession:
         self,
         user_msg: Union[str, List[str]],
         on_proposal: Optional[Callable[[dict], None]] = None,
-        on_tool: Optional[Callable[[str, str, bool], None]] = None,
+        on_tool: Optional[Callable[[str, str, str], None]] = None,
         typed_text: Optional[str] = None,
         message_id: Optional[str] = None,
+        cancel_event: threading.Event | None = None,
+        progress_cb: Optional[Callable[[dict], None]] = None,
     ) -> Iterator[tuple[str, object]]:
         """Executes a single turn, yielding text as it is produced.
 
@@ -351,6 +360,7 @@ class ChatSession:
 
         self._prepare_turn()
         set_turn_context(_gate_text(augmented, typed_text), on_proposal)
+        set_turn_cancellation(cancel_event, progress_cb)
         reported: Optional[TokenUsage] = None
         # Size of the latest model call (its prompt plus what it wrote): how
         # full the context window is after this turn. A chunk that reports
@@ -417,6 +427,7 @@ class ChatSession:
                 yield "usage", usage
         finally:
             clear_turn_context()
+            clear_turn_cancellation()
 
     def inject_confirmation_result(
         self,

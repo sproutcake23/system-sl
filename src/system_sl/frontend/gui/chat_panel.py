@@ -3,10 +3,13 @@
 import logging
 import re
 import html
+import sys
+import threading
+from datetime import datetime, time as dt_time
 from pathlib import Path
 from typing import Callable, Optional, TYPE_CHECKING
 
-from PySide6.QtCore import QObject, QThread, Signal, Qt, QTimer
+from PySide6.QtCore import QDateTime, QObject, QThread, Signal, Qt, QTime, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -29,9 +32,11 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QAbstractItemView,
     QProgressBar,
+    QProgressDialog,
     QFrame,
     QFileDialog,
     QSizePolicy,
+    QDateTimeEdit,
     QDoubleSpinBox,
     QSpinBox,
 )
@@ -205,6 +210,40 @@ class _ModelFetchWorker(QObject):
             self.failed.emit(f"{type(e).__name__}: {e}")
 
 
+class _ResearchWorkerInstallWorker(QObject):
+    """Download + verify the standalone Deep Research worker (B2)."""
+
+    finished = Signal(str)
+    failed = Signal(str)
+    progress = Signal(int, int)
+
+    def __init__(self):
+        super().__init__()
+        import threading
+
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self):
+        from system_sl.services.research_installer import (
+            ResearchInstallError,
+            ensure_installed,
+        )
+
+        try:
+            path = ensure_installed(
+                progress_cb=lambda done, total: self.progress.emit(done, total or 0),
+                cancel_event=self._cancel_event,
+            )
+            self.finished.emit(str(path))
+        except ResearchInstallError as e:
+            self.failed.emit(str(e))
+        except Exception as e:
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
 class _ClickableLabel(QLabel):
     """A label that reports left clicks.
 
@@ -231,6 +270,37 @@ class _MessageBlockData(QTextBlockUserData):
     def __init__(self, message_id: str):
         super().__init__()
         self.message_id = message_id
+
+
+def _parse_proposal_deadline(value: object) -> datetime | None:
+    """Parse a proposed task deadline (date or ISO datetime) for the picker.
+
+    Date-only values mean end-of-day, matching priority-engine semantics,
+    so they pre-fill the picker at 23:59.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        if len(text) == 10:
+            from datetime import date as dt_date
+
+            return datetime.combine(dt_date.fromisoformat(text), dt_time(23, 59))
+        parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def _picker_deadline_value(checked: bool, picker_dt: datetime) -> str | None:
+    """Serialize the confirmation-bar picker: date-only stays end-of-day."""
+    if not checked:
+        return None
+    if picker_dt.hour == 23 and picker_dt.minute == 59 and picker_dt.second == 0:
+        return picker_dt.date().isoformat()
+    return picker_dt.isoformat(timespec="minutes")
 
 
 def _truncate_preview(text: str, limit: int = 60) -> str:
@@ -918,6 +988,9 @@ class LLMSettingsPage(QWidget):
             ),
             max_tokens=self.max_tokens_spin.value() or None,
             system_prompt_addendum=self.system_prompt_addendum_edit.toPlainText().strip(),
+            # Web search is toggled from the chat input button, not here. Keep
+            # the current value so saving settings does not silently disable it.
+            web_search_enabled=self._config.web_search_enabled,
         )
 
     def _test_connection(self) -> None:
@@ -1077,6 +1150,13 @@ class _ChatWorker(QObject):
         self.typed_text = typed_text
         # Id the Player's message is stored under, so it can be rewound to.
         self.message_id = message_id
+        # Set by cancel() (Stop button): long-running tools such as Deep
+        # Research poll this and abort their subprocess promptly.
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        """Ask any cancellable work in this turn (e.g. a crawl) to stop."""
+        self._cancel_event.set()
 
     def _resolve_session(self, thread: QThread) -> bool:
         """Build the session on this thread when the caller deferred it."""
@@ -1159,6 +1239,14 @@ class _ChatWorker(QObject):
         def on_tool(tool_name: str, status: str, detail: str) -> None:
             self.tool_activity.emit(tool_name, status, detail)
 
+        def on_research_progress(payload: dict) -> None:
+            url = str(payload.get("url") or "")
+            detail = f"Crawling {url}" if url else "Crawling…"
+            pages = payload.get("pages")
+            if isinstance(pages, int) and pages:
+                detail += f" ({pages} pages so far)"
+            self.tool_activity.emit("deep_research", "progress", detail)
+
         try:
             for kind, delta in self.session.stream_turn(
                 augmented_msg,
@@ -1166,6 +1254,8 @@ class _ChatWorker(QObject):
                 on_tool=on_tool,
                 typed_text=self.typed_text,
                 message_id=self.message_id,
+                cancel_event=self._cancel_event,
+                progress_cb=on_research_progress,
             ):
                 if thread.isInterruptionRequested():
                     self.cancelled.emit()
@@ -1186,6 +1276,8 @@ class _ChatWorker(QObject):
                     on_proposal=self.proposal.emit,
                     typed_text=self.typed_text,
                     message_id=self.message_id,
+                    cancel_event=self._cancel_event,
+                    progress_cb=on_research_progress,
                 )
             except Exception as e:
                 self.failed.emit(f"{type(e).__name__}: {e}")
@@ -1598,10 +1690,31 @@ class ChatPanel(QWidget):
         self.confirm_yes = QPushButton("Yes")
         self.confirm_yes.setFixedWidth(64)
         self.confirm_yes.clicked.connect(self._on_confirm_yes)
+        # Optional deadline picker inside the confirmation bar: set a
+        # date/time when the Player wants one, or untick for none. Only
+        # shown for task proposals (hidden for goal changes).
+        self.confirm_deadline_check = QCheckBox("Deadline")
+        self.confirm_deadline_check.setToolTip(
+            "Set a deadline (and optionally a time) for this task"
+        )
+        self.confirm_deadline_edit = QDateTimeEdit()
+        self.confirm_deadline_edit.setCalendarPopup(True)
+        self.confirm_deadline_edit.setDisplayFormat("yyyy-MM-dd HH:mm")
+        self.confirm_deadline_edit.setToolTip(
+            "Deadline date and time; 23:59 saves as a plain date (due that day)"
+        )
+        self.confirm_deadline_edit.setEnabled(False)
+        self.confirm_deadline_check.toggled.connect(
+            self.confirm_deadline_edit.setEnabled
+        )
+        self.confirm_deadline_check.setVisible(False)
+        self.confirm_deadline_edit.setVisible(False)
         self.confirm_no = QPushButton("No")
         self.confirm_no.setFixedWidth(64)
         self.confirm_no.clicked.connect(self._on_confirm_no)
         bar_layout.addWidget(self.confirm_label, stretch=1)
+        bar_layout.addWidget(self.confirm_deadline_check)
+        bar_layout.addWidget(self.confirm_deadline_edit)
         bar_layout.addWidget(self.confirm_yes)
         bar_layout.addWidget(self.confirm_no)
         root.addWidget(self.confirm_bar)
@@ -1648,7 +1761,7 @@ class ChatPanel(QWidget):
         # --- Input Row ---
         input_row = QHBoxLayout()
         self.input_box = QTextEdit()
-        self.input_box.setPlaceholderText("Speak, Player... (Enter to send, Shift+Enter for new line)")
+        self.input_box.setPlaceholderText("Speak, Player...")
         self.input_box.setMaximumHeight(100)
         self.input_box.setMinimumHeight(44)
         self.input_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -1665,6 +1778,35 @@ class ChatPanel(QWidget):
         self.attach_btn.setAccessibleName("Attach document")
         self.attach_btn.setAccessibleDescription("Attach a file to include in your message")
         self.attach_btn.clicked.connect(self._on_attach_clicked)
+        # Checkable globe button for live web search. Kept next to the input
+        # so the feature is discoverable; its state is persisted in ChatConfig.
+        self.web_btn = QPushButton()
+        self.web_btn.setIcon(get_icon("web"))
+        self.web_btn.setFixedWidth(36)
+        self.web_btn.setFixedHeight(36)
+        self.web_btn.setCheckable(True)
+        self.web_btn.setAccessibleName("Toggle live web search")
+        self.web_btn.setAccessibleDescription(
+            "Allow the AI to look up current information on the web when needed"
+        )
+        self._sync_web_button_from_config()
+        self.web_btn.toggled.connect(self._on_web_search_toggled)
+        # Deep Research toggle (B2): recursive crawl via the standalone
+        # worker binary, downloaded on first enable in frozen builds.
+        self._research_thread: QThread | None = None
+        self._research_worker: _ResearchWorkerInstallWorker | None = None
+        self._research_dialog: QProgressDialog | None = None
+        self.research_btn = QPushButton()
+        self.research_btn.setIcon(get_icon("research"))
+        self.research_btn.setFixedWidth(36)
+        self.research_btn.setFixedHeight(36)
+        self.research_btn.setCheckable(True)
+        self.research_btn.setAccessibleName("Toggle Deep Research")
+        self.research_btn.setAccessibleDescription(
+            "Allow the AI to recursively crawl websites for deeper research"
+        )
+        self._sync_research_button_from_config()
+        self.research_btn.toggled.connect(self._on_deep_research_toggled)
         self.send_button = QPushButton()
         self.send_button.setIcon(get_icon("send"))
         self.send_button.setFixedWidth(36)
@@ -1684,6 +1826,8 @@ class ChatPanel(QWidget):
         self.stop_button.clicked.connect(self._on_stop)
         input_row.addWidget(self.input_box, stretch=1)
         input_row.addWidget(self.attach_btn)
+        input_row.addWidget(self.web_btn)
+        input_row.addWidget(self.research_btn)
         input_row.addWidget(self.send_button)
         input_row.addWidget(self.stop_button)
         input_row.setAlignment(Qt.AlignmentFlag.AlignBottom)
@@ -2437,8 +2581,197 @@ class ChatPanel(QWidget):
             reload_agent()
         # The session holds an agent built from the previous config.
         self._session = None
+        self._sync_web_button_from_config()
+        self._sync_research_button_from_config()
         self._populate_model_list()
         self._start_discovery()
+
+    def _sync_web_button_from_config(self) -> None:
+        """Reflect the saved web-search setting in the input-row button."""
+        from system_sl.chatbot import load_config
+
+        enabled = bool(load_config().web_search_enabled)
+        if self.web_btn.isChecked() != enabled:
+            self.web_btn.setChecked(enabled)
+        self._update_web_button_tooltip()
+
+    def _update_web_button_tooltip(self) -> None:
+        state = "ON" if self.web_btn.isChecked() else "OFF"
+        self.web_btn.setToolTip(
+            f"Live web search: {state}\n"
+            "Click to toggle. Queries go to public search engines."
+        )
+
+    def _on_web_search_toggled(self, checked: bool) -> None:
+        """Persist the toggle and rebuild the agent with/without the tool."""
+        from system_sl.chatbot import load_config, reload_agent, save_config
+
+        config = load_config()
+        if config.web_search_enabled == checked:
+            return  # a programmatic refresh, not a Player click
+        config.web_search_enabled = checked
+        save_config(config)
+        reload_agent()
+        # The session holds an agent built with the previous tool set.
+        self._session = None
+        self._update_web_button_tooltip()
+
+    def _sync_research_button_from_config(self) -> None:
+        """Reflect the saved Deep Research setting in the input-row button."""
+        from system_sl.chatbot import load_config
+
+        enabled = bool(load_config().deep_research_enabled)
+        if self.research_btn.isChecked() != enabled:
+            self.research_btn.setChecked(enabled)
+        self._update_research_button_tooltip()
+
+    def _update_research_button_tooltip(self) -> None:
+        from system_sl.chatbot.deep_research import worker_status
+
+        state = "ON" if self.research_btn.isChecked() else "OFF"
+        status = worker_status()
+        worker_note = "worker installed" if status["installed"] else "worker downloads on first enable"
+        if not getattr(sys, "frozen", False) and not status["installed"]:
+            worker_note = "source-checkout worker"
+        self.research_btn.setToolTip(
+            f"Deep Research: {state}\n"
+            "Click to toggle. Recursively crawls websites (minutes, many pages).\n"
+            f"Browser: {status['browser']}\n{worker_note.capitalize()}"
+        )
+
+    def _on_deep_research_toggled(self, checked: bool) -> None:
+        """Persist the Deep Research toggle, downloading the worker first if needed."""
+        from system_sl.chatbot import load_config, reload_agent, save_config
+
+        config = load_config()
+        if config.deep_research_enabled == checked:
+            return  # a programmatic refresh, not a Player click
+        if checked and not self._ensure_research_worker_prompt():
+            # Download started (completion enables the toggle) or declined.
+            if self._research_worker is None:
+                self.research_btn.setChecked(False)
+            return
+        config.deep_research_enabled = checked
+        save_config(config)
+        reload_agent()
+        # The session holds an agent built with the previous tool set.
+        self._session = None
+        self._update_research_button_tooltip()
+
+    def _ensure_research_worker_prompt(self) -> bool:
+        """True if a worker is runnable now; otherwise prompt/download and False."""
+        from system_sl.chatbot.deep_research import worker_status
+        from system_sl.services.research_installer import worker_status as installer_status
+
+        status = worker_status()
+        if status["runnable"]:
+            return True
+        info = installer_status()
+        if not info["configured"]:
+            QMessageBox.warning(
+                self,
+                "Deep Research unavailable",
+                "The research worker download has not been published for this "
+                "build yet. Deep Research will become available in a later release.",
+            )
+            return False
+        size = info.get("download_size")
+        size_text = f" (~{size / (1024 * 1024):.0f} MB)" if size else ""
+        answer = QMessageBox.question(
+            self,
+            "Download research worker?",
+            "Deep Research uses a separate crawl worker that is downloaded "
+            f"once{size_text} and verified before use. Download it now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        self._start_research_worker_download()
+        return False
+
+    def _start_research_worker_download(self) -> None:
+        self.research_btn.setEnabled(False)
+        self._research_worker = _ResearchWorkerInstallWorker()
+        self._research_thread = QThread(self)
+        self._research_worker.moveToThread(self._research_thread)
+        self._research_thread.started.connect(self._research_worker.run)
+        self._research_worker.finished.connect(self._on_research_worker_ready)
+        self._research_worker.failed.connect(self._on_research_worker_failed)
+        self._research_worker.progress.connect(self._on_research_worker_progress)
+        self._research_worker.finished.connect(self._research_thread.quit)
+        self._research_worker.failed.connect(self._research_thread.quit)
+        thread = self._research_thread
+        thread.finished.connect(lambda: self._cleanup_research_thread(thread))
+
+        dialog = QProgressDialog(
+            "Downloading the Deep Research worker...", "Cancel", 0, 0, self
+        )
+        dialog.setWindowTitle("Deep Research")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._research_worker.cancel)
+        dialog.show()
+        self._research_dialog = dialog
+        self._research_thread.start()
+
+    def _on_research_worker_progress(self, done: int, total: int) -> None:
+        if self.sender() is not self._research_worker or self._research_dialog is None:
+            return
+        if total > 0:
+            self._research_dialog.setMaximum(total)
+            self._research_dialog.setValue(done)
+        else:
+            self._research_dialog.setMaximum(0)
+
+    def _close_research_dialog(self) -> None:
+        if self._research_dialog is not None:
+            self._research_dialog.close()
+            self._research_dialog.deleteLater()
+            self._research_dialog = None
+
+    def _on_research_worker_ready(self, _path: str) -> None:
+        if self.sender() is not self._research_worker:
+            return
+        self._close_research_dialog()
+        from system_sl.chatbot import load_config, reload_agent, save_config
+
+        config = load_config()
+        config.deep_research_enabled = True
+        save_config(config)
+        reload_agent()
+        self._session = None
+        self.research_btn.setChecked(True)
+        self._update_research_button_tooltip()
+        QMessageBox.information(
+            self,
+            "Deep Research ready",
+            "The research worker is installed. Deep Research is on — the "
+            "assistant can now crawl websites recursively when asked.",
+        )
+
+    def _on_research_worker_failed(self, error: str) -> None:
+        if self.sender() is not self._research_worker:
+            return
+        self._close_research_dialog()
+        self.research_btn.setChecked(False)
+        self._update_research_button_tooltip()
+        if "cancel" in error.lower():
+            QMessageBox.information(self, "Deep Research", "Research worker download cancelled.")
+        else:
+            QMessageBox.critical(self, "Research worker download failed", error)
+
+    def _cleanup_research_thread(self, thread: QThread | None = None) -> None:
+        if thread is not None and thread is not self._research_thread:
+            return  # a retired download thread finishing late
+        self._close_research_dialog()
+        if self._research_worker is not None:
+            self._research_worker.deleteLater()
+            self._research_worker = None
+        if self._research_thread is not None:
+            self._research_thread.deleteLater()
+            self._research_thread = None
+        self.research_btn.setEnabled(True)
 
     def eventFilter(self, obj: QObject, event) -> bool:
         """Handle Enter/Shift+Enter in the input box."""
@@ -3678,6 +4011,9 @@ class ChatPanel(QWidget):
             "snooze_goal": "Snoozing goal reminders…",
             "propose_goals_batch": "Proposing goals from document…",
             "read_persona": "Reading your profile…",
+            "web_search": "Searching the web…",
+            "web_fetch": "Reading web page…",
+            "deep_research": "Deep Research crawl…",
         }
 
         if status == "end" and tool_name in {
@@ -3697,6 +4033,10 @@ class ChatPanel(QWidget):
             # Replace the reasoning view content with the tool activity
             self.reasoning_view.clear()
             self.reasoning_view.setPlainText(friendly)
+        elif status == "progress":
+            # Mid-tool progress (e.g. Deep Research crawl updates).
+            self._show_reasoning()
+            self.reasoning_view.setPlainText(detail or friendly)
         elif status == "end":
             # Tool finished: show a brief tick, then hide the view unless
             # something else (reasoning, another tool) has replaced it.
@@ -3849,6 +4189,8 @@ class ChatPanel(QWidget):
         queued = len(self._pending_proposals)
         suffix = f"   (+{queued} more queued)" if queued else ""
         if proposal.get("type") == "goal":
+            self.confirm_deadline_check.setVisible(False)
+            self.confirm_deadline_edit.setVisible(False)
             self.confirm_label.setText(self._goal_proposal_label(proposal) + suffix)
             self.confirm_yes.setEnabled(True)
             self.confirm_no.setEnabled(True)
@@ -3857,7 +4199,25 @@ class ChatPanel(QWidget):
 
         title = str(proposal.get("title") or "(untitled)")
         category = str(proposal.get("category") or "none")
-        self.confirm_label.setText(f'Add "{title}" to {category}?{suffix}')
+        raw_deadline = proposal.get("deadline")
+        deadline_text = (
+            f" (deadline {raw_deadline.strip().replace('T', ' ')})"
+            if isinstance(raw_deadline, str) and raw_deadline.strip()
+            else ""
+        )
+        self.confirm_label.setText(
+            f'Add "{title}" to {category}{deadline_text}?{suffix}'
+        )
+        parsed_deadline = _parse_proposal_deadline(raw_deadline)
+        now = datetime.now()
+        initial = parsed_deadline or datetime.combine(now.date(), dt_time(23, 59))
+        self.confirm_deadline_check.setChecked(parsed_deadline is not None)
+        self.confirm_deadline_edit.setDateTime(
+            QDateTime(initial.date(), QTime(initial.hour, initial.minute))
+        )
+        self.confirm_deadline_edit.setEnabled(parsed_deadline is not None)
+        self.confirm_deadline_check.setVisible(True)
+        self.confirm_deadline_edit.setVisible(True)
         self.confirm_bar.setVisible(True)
 
     @staticmethod
@@ -3906,13 +4266,21 @@ class ChatPanel(QWidget):
             self._confirm_goal_proposal(proposal)
             return
 
-        self._current_proposal = None
-
         if proposal is not None:
             session = proposal.get("_session")
             title = str(proposal.get("title") or "").strip()
             category = str(proposal.get("category") or "none")
-            deadline = proposal.get("deadline")
+            picker_dt = self.confirm_deadline_edit.dateTime().toPython()
+            if self.confirm_deadline_check.isChecked() and picker_dt < datetime.now().replace(second=0, microsecond=0):
+                self._append_alert("Deadline cannot be in the past.")
+                return  # keep the proposal on screen to fix the picker
+            deadline = _picker_deadline_value(
+                self.confirm_deadline_check.isChecked(), picker_dt
+            )
+
+        self._current_proposal = None
+
+        if proposal is not None:
 
             existing = {str(task.get("title", "")) for task in load_tasks()}
             if not title:
@@ -4611,6 +4979,9 @@ class ChatPanel(QWidget):
 
     def _set_busy(self, busy: bool) -> None:
         self.send_button.setEnabled(not busy)
+        # Toggling mid-turn would rebuild the agent under the running worker.
+        self.web_btn.setEnabled(not busy)
+        self.research_btn.setEnabled(not busy and self._research_thread is None)
         # The input stays enabled while the assistant works: the Player can
         # compose the next message and queue it.
         self.input_box.setEnabled(True)
@@ -4908,6 +5279,10 @@ class ChatPanel(QWidget):
         # conversation on a fresh agent. The checkpoint is untouched, and any
         # dangling tool call is repaired before the following turn.
         self._session = None
+        if self._worker is not None:
+            # Stop cancellable tool work (Deep Research subprocess) now;
+            # closing HTTP clients alone does not interrupt a crawl.
+            self._worker.cancel()
         self._thread.requestInterruption()
         self.stop_button.setEnabled(False)
         self.stop_button.setToolTip("Stopping...")
