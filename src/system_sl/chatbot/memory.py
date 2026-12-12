@@ -18,9 +18,7 @@ The database lives next to the other user data (see ``utils.paths``):
 
 from __future__ import annotations
 
-import copy
 import logging
-import os
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -88,9 +86,6 @@ def _index_transaction():
 
 _checkpointer = None
 _checkpointer_lock = threading.Lock()
-
-# mtime/size key for the parsed conversation index (see load_conversation_index).
-_index_cache: tuple[tuple[int, int], dict] | None = None
 
 
 def get_checkpointer():
@@ -374,53 +369,30 @@ def _now() -> str:
 
 
 def load_conversation_index() -> dict:
-    """Return the conversation index, tolerating a missing/corrupt file.
-
-    The file is read several times while one window is being built (history
-    dropdown, tab titles, active conversation). A small mtime/size cache makes
-    the repeat reads free while still noticing a write from another process.
-    Each caller gets a private copy, so mutating the result never mutates the
-    cache.
-    """
-    global _index_cache
-    path = _index_path()
-    try:
-        stat = os.stat(path)
-        key: tuple[int, int] | None = (stat.st_mtime_ns, stat.st_size)
-    except OSError:
-        key = None
-    cached = _index_cache
-    if key is not None and cached is not None and cached[0] == key:
-        return copy.deepcopy(cached[1])
-
-    data = load_json_or_default(path, {})
+    """Return the conversation index, tolerating a missing/corrupt file."""
+    data = load_json_or_default(_index_path(), {})
     if not isinstance(data, dict):
-        result = {"version": _INDEX_VERSION, "active": None, "conversations": []}
-    else:
-        conversations = [
-            entry
-            for entry in data.get("conversations") or []
-            if isinstance(entry, dict) and entry.get("id")
-        ]
-        active = data.get("active")
-        if active and not any(entry["id"] == active for entry in conversations):
-            active = None
-        result = {
-            "version": _INDEX_VERSION,
-            "active": active,
-            "conversations": conversations,
-        }
-    if key is not None:
-        _index_cache = (key, result)
-    return copy.deepcopy(result)
+        return {"version": _INDEX_VERSION, "active": None, "conversations": []}
+
+    conversations = [
+        entry
+        for entry in data.get("conversations") or []
+        if isinstance(entry, dict) and entry.get("id")
+    ]
+    active = data.get("active")
+    if active and not any(entry["id"] == active for entry in conversations):
+        active = None
+    return {
+        "version": _INDEX_VERSION,
+        "active": active,
+        "conversations": conversations,
+    }
 
 
 def save_conversation_index(index: dict) -> None:
     """Persist the conversation index atomically."""
-    global _index_cache
     try:
         atomic_write_json(_index_path(), index)
-        _index_cache = None
     except OSError:
         logger.warning("could not save the conversation index", exc_info=True)
 

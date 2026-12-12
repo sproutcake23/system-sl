@@ -34,9 +34,12 @@ import logging
 logger = logging.getLogger(__name__)
 import os
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from system_sl.utils.paths import get_tasks_file_path
+
+if TYPE_CHECKING:
+    from cryptography.fernet import Fernet
 
 
 # All system-sl secrets share one keyring service name so they are grouped

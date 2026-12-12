@@ -4,8 +4,14 @@ import logging
 
 from PySide6.QtCore import QLockFile, QObject, QThread, QTimer, Signal
 from system_sl.utils import SystemNotification
-from system_sl.core.tasks import get_topn_task
-from system_sl.core.priority_engine_new import run_prioritization
+
+# Resolved on first worker run (see _NotificationWorker.run): importing
+# core.tasks/core.priority_engine_new here drags goal_engine/priority_engine
+# into GUI start-up, although ranking only happens on the notification timer.
+# Module attributes stay patchable for tests.
+get_topn_task = None
+run_prioritization = None
+
 from system_sl.utils.data_health import combine_messages, pop_issues
 from system_sl.utils.paths import get_tasks_file_path
 from system_sl.utils.notification_settings import load_notifications_enabled
@@ -22,6 +28,17 @@ class _NotificationWorker(QObject):
     failed = Signal(str)
 
     def run(self) -> None:
+        global get_topn_task, run_prioritization
+        if run_prioritization is None:
+            from system_sl.core.priority_engine_new import (
+                run_prioritization as _run_prioritization,
+            )
+
+            run_prioritization = _run_prioritization
+        if get_topn_task is None:
+            from system_sl.core.tasks import get_topn_task as _get_topn_task
+
+            get_topn_task = _get_topn_task
         try:
             run_prioritization(display=False)
             titles = get_topn_task()

@@ -35,8 +35,6 @@ from system_sl.core.goals import (
 )
 from system_sl.core.tasks import load_all_goal_tasks
 
-from goal_engine import evaluate_goal, is_snoozed
-
 from system_sl.utils import (
     load_data,
     get_tasks_file_path,
@@ -361,6 +359,8 @@ def _goal_summary(goal) -> dict:
 
 def _goal_view(goal, tasks, settings, today: date) -> dict:
     """Return a goal plus its current health, for ``load_goals``."""
+    from goal_engine import evaluate_goal, is_snoozed
+
     status = evaluate_goal(goal, tasks, today, settings)
     return {
         **_goal_summary(goal),

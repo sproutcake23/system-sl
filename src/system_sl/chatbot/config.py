@@ -7,7 +7,6 @@ plus native Google Gemini support.
 import json
 import os
 import subprocess
-import requests
 from dataclasses import dataclass
 from typing import Optional
 
@@ -327,6 +326,8 @@ def discover_ollama_models(base_url: str = "http://localhost:11434") -> list[Dis
     Returns:
         List of (display_name, model_id) tuples.
     """
+    import requests
+
     models = []
 
     # Try ollama CLI first (more reliable)
@@ -372,6 +373,8 @@ def discover_lm_studio_models(base_url: str = "http://localhost:1234/v1") -> lis
     Returns:
         List of (display_name, model_id) tuples.
     """
+    import requests
+
     try:
         resp = requests.get(f"{base_url}/models", timeout=3)
         if resp.status_code == 200:

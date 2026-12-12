@@ -48,13 +48,18 @@ from PySide6.QtGui import (
 )
 
 # --- Dynamic Theming Utilities ---
-from system_sl.core import add_tasks, load_tasks
-from system_sl.core.goals import (
-    add_goal as core_add_goal,
-    load_goals,
-    remove_goal as core_remove_goal,
-    update_goal as core_update_goal,
-)
+# system_sl.core is resolved lazily by the methods that write tasks/goals, so
+# importing this panel does not pull goal_engine/priority_engine into start-up
+# (via core.tasks/core.goals) before the first window paints. The names stay
+# module attributes (None until first use) so tests can patch them, mirroring
+# services.background_service.
+add_tasks = None
+load_tasks = None
+core_add_goal = None
+core_remove_goal = None
+core_update_goal = None
+load_goals = None
+
 from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.frontend.gui.icons import get_icon
 from system_sl.utils.i18n import tr
@@ -65,7 +70,7 @@ from system_sl.utils.i18n import tr
 
 if TYPE_CHECKING:
     from system_sl.chatbot import ChatConfig, ChatSession, ModelInfo
-    from system_sl.chatbot.llm_factory import ProviderPreset
+    from system_sl.chatbot.presets import ProviderPreset
     from system_sl.chatbot.transcript import ChatMessage
 
 logger = logging.getLogger(__name__)
@@ -1232,6 +1237,20 @@ class _GoalWriteWorker(QObject):
         return {"id": goal.id, "text": goal.text, "impact": goal.impact}
 
     def run(self) -> None:
+        global core_add_goal, core_remove_goal, core_update_goal
+        if core_add_goal is None:
+            from system_sl.core.goals import add_goal as _core_add_goal
+
+            core_add_goal = _core_add_goal
+        if core_remove_goal is None:
+            from system_sl.core.goals import remove_goal as _core_remove_goal
+
+            core_remove_goal = _core_remove_goal
+        if core_update_goal is None:
+            from system_sl.core.goals import update_goal as _core_update_goal
+
+            core_update_goal = _core_update_goal
+
         results: list[dict] = []
         try:
             for operation in self._operations:
@@ -3872,6 +3891,16 @@ class ChatPanel(QWidget):
         return "Apply this goal change?"
 
     def _on_confirm_yes(self) -> None:
+        global add_tasks, load_tasks
+        if add_tasks is None:
+            from system_sl.core import add_tasks as _add_tasks
+
+            add_tasks = _add_tasks
+        if load_tasks is None:
+            from system_sl.core import load_tasks as _load_tasks
+
+            load_tasks = _load_tasks
+
         proposal = self._current_proposal
         if proposal is not None and proposal.get("type") == "goal":
             self._confirm_goal_proposal(proposal)
@@ -4179,6 +4208,12 @@ class ChatPanel(QWidget):
         session=None,
     ) -> None:
         """Add the tasks the Player kept in the batch dialog."""
+        global add_tasks
+        if add_tasks is None:
+            from system_sl.core import add_tasks as _add_tasks
+
+            add_tasks = _add_tasks
+
         added_tasks = []  # Track (title, category) for confirmation feedback
         failed_tasks: list[tuple[str, str]] = []
         added = 0
@@ -4221,6 +4256,11 @@ class ChatPanel(QWidget):
 
     def _show_goal_batch_dialog(self, proposal: dict, session=None) -> None:
         """Show the batch goal proposal dialog (non-modal)."""
+        global load_goals
+        if load_goals is None:
+            from system_sl.core.goals import load_goals as _load_goals
+
+            load_goals = _load_goals
         from system_sl.frontend.gui.popup_windows import GoalBatchProposalDialog
 
         goals = proposal.get("goals", [])
