@@ -23,16 +23,10 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
-from langchain_core.messages import (
-    AIMessage,
-    BaseMessage,
-    HumanMessage,
-    RemoveMessage,
-    ToolMessage,
-)
-from langsmith import uuid7
+if TYPE_CHECKING:
+    from langchain_core.messages import BaseMessage
 
 from system_sl.utils.atomic_json import atomic_write_json, load_json_or_default
 from system_sl.utils.file_lock import file_lock
@@ -192,6 +186,8 @@ def repair_interrupted_turn(agent, config: dict) -> bool:
     if not pending:
         return False
 
+    from langchain_core.messages import AIMessage
+
     if "tools" in pending:
         messages = list(state.values.get("messages") or [])
         rollback = _rollback_messages(messages)
@@ -239,6 +235,8 @@ def rewind_before(agent, config: dict, message_id: str) -> int:
     Returns how many messages were removed. Raises ``LookupError`` when the
     message is not in the conversation (it never reached the checkpoint).
     """
+    from langchain_core.messages import RemoveMessage
+
     state = agent.get_state(config)
     if state.next:
         raise RuntimeError("the conversation has an unfinished turn; repair it first")
@@ -273,6 +271,8 @@ def rewind_before(agent, config: dict, message_id: str) -> int:
 
 def _completed_tools_in_turn(messages: Sequence[BaseMessage]) -> list[str]:
     """Names of the tools that returned a result since the Player's last message."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
     names: list[str] = []
     for message in reversed(messages):
         if isinstance(message, HumanMessage):
@@ -307,6 +307,8 @@ def _rollback_messages(messages: Sequence[BaseMessage]) -> list[BaseMessage] | N
     finish without their result being stored, so with more than one call the
     note does not promise that nothing changed.
     """
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
     last_ai = next(
         (i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage)),
         None,
@@ -388,6 +390,8 @@ def save_conversation_index(index: dict) -> None:
 
 def new_thread_id() -> str:
     """Return a fresh, time-ordered conversation id."""
+    from langsmith import uuid7
+
     return str(uuid7())
 
 

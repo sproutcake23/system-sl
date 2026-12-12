@@ -58,6 +58,15 @@ _FALLBACK_FILE = Path(get_tasks_file_path(".secrets.enc"))
 _fallback_warning_callback: Optional[Callable[[], None]] = None
 _fallback_warned = False
 
+# ``_keyring_available()`` does a real set/get/delete round trip (tens of
+# milliseconds), and ``get_secret()`` calls it on every read. A backend does
+# not appear or disappear during one app run, so the result is cached.
+_keyring_ready: Optional[bool] = None
+
+# ``load_config()`` asks for the same secret from many call sites. Cache the
+# value until something writes or deletes it.
+_secret_cache: dict[str, Optional[str]] = {}
+
 
 def register_fallback_warning_callback(callback: Callable[[], None]) -> None:
     """Register a callback to be invoked when the fallback store is used.
@@ -180,8 +189,16 @@ def _keyring_available() -> bool:
 
     Unlike the naive check, this attempts a dummy write/read cycle to
     verify the backend works (some backends exist but fail at runtime,
-    e.g., headless DBus without a session bus).
+    e.g., headless DBus without a session bus). The result is memoized for
+    the process because the probe is deliberately expensive.
     """
+    global _keyring_ready
+    if _keyring_ready is None:
+        _keyring_ready = _probe_keyring()
+    return _keyring_ready
+
+
+def _probe_keyring() -> bool:
     try:
         kr = keyring.get_keyring()
         if kr is None:
@@ -199,6 +216,18 @@ def _keyring_available() -> bool:
         return got == test_value
     except Exception:
         return False
+
+
+def reset_secret_cache(name: Optional[str] = None) -> None:
+    """Forget memoized secrets (all of them, or one).
+
+    The keyring availability probe is kept: it reflects the session's backend,
+    not a value that can change when a secret is written.
+    """
+    if name is None:
+        _secret_cache.clear()
+    else:
+        _secret_cache.pop(name, None)
 
 
 # ---------------------------------------------------------------------------
@@ -230,14 +259,24 @@ def set_secret(name: str, value: str) -> None:
     try:
         if _keyring_available():
             keyring.set_password(SERVICE_NAME, name, value)
+            reset_secret_cache(name)
             return
     except Exception:
         logger.debug("keyring write failed; using the fallback", exc_info=True)
     _fallback_set(name, value)
+    reset_secret_cache(name)
 
 
 def get_secret(name: str) -> Optional[str]:
     """Retrieve the secret ``name``, or ``None`` if not stored."""
+    if name in _secret_cache:
+        return _secret_cache[name]
+    value = _read_secret(name)
+    _secret_cache[name] = value
+    return value
+
+
+def _read_secret(name: str) -> Optional[str]:
     try:
         if _keyring_available():
             value = keyring.get_password(SERVICE_NAME, name)
@@ -261,6 +300,7 @@ def delete_secret(name: str) -> None:
     # Always clear the encrypted fallback too: get_secret falls back to it
     # when the keyring has nothing, so a copy left there would come back.
     _fallback_delete(name)
+    reset_secret_cache(name)
 
 
 def set_json_secret(name: str, data: dict) -> None:

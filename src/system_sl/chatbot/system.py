@@ -750,6 +750,26 @@ def _session_key(session_id: str | None) -> str:
     return session_id or ""
 
 
+def agent_is_cached(model_name: str, session_id: str = "") -> bool:
+    """Return True when ``build_agent_for_model`` would be a cache hit.
+
+    The chat panel uses this to decide whether building the agent for a turn
+    is cheap (already built) or must happen on the worker thread; a cold build
+    imports the provider SDK and would otherwise freeze the GUI.
+
+    Never blocks: if another thread is mid-build the lock is held for the
+    length of that import, so report "not cached" and let the caller build on
+    its own worker instead of stalling the GUI.
+    """
+    _maybe_reset_on_config_change()
+    if not _agent_cache_lock.acquire(blocking=False):
+        return False
+    try:
+        return (model_name, _session_key(session_id)) in _agent_cache
+    finally:
+        _agent_cache_lock.release()
+
+
 def build_agent_for_model(model_name: str, session_id: str = ""):
     """Return ``(agent, llm)`` for ``model_name`` in conversation ``session_id``.
 
@@ -761,43 +781,46 @@ def build_agent_for_model(model_name: str, session_id: str = ""):
     """
     _maybe_reset_on_config_change()
     key = (model_name, _session_key(session_id))
+    # Build inside the lock, not just the cache lookup: a background pre-build
+    # and a send can race, and two concurrent builds would create two LLMs (and
+    # two sets of HTTP clients) for the same conversation. Building is rare and
+    # short, so serializing it is cheaper than de-duplicating afterwards.
     with _agent_cache_lock:
         cached = _agent_cache.get(key)
-    if cached is not None:
-        return cached
+        if cached is not None:
+            return cached
 
-    config = load_config()
-    # A model picked in the dropdown is a per-conversation override; it must
-    # never be written into the saved default. Building the default this way
-    # too gives it exactly one LLM per session (with session-owned clients).
-    override = replace(config, system_model=model_name)
-    errors = validate_config(override)
-    if errors:
-        raise LLMFactoryError("; ".join(errors))
-    # Keep the legacy one-argument call for the default session; tests and
-    # non-GUI callers patch this factory with a single-argument stub.
-    if session_id:
-        llm = create_llm_from_config(override, session_id=session_id)
-    else:
-        llm = create_llm_from_config(override)
+        config = load_config()
+        # A model picked in the dropdown is a per-conversation override; it must
+        # never be written into the saved default. Building the default this way
+        # too gives it exactly one LLM per session (with session-owned clients).
+        override = replace(config, system_model=model_name)
+        errors = validate_config(override)
+        if errors:
+            raise LLMFactoryError("; ".join(errors))
+        # Keep the legacy one-argument call for the default session; tests and
+        # non-GUI callers patch this factory with a single-argument stub.
+        if session_id:
+            llm = create_llm_from_config(override, session_id=session_id)
+        else:
+            llm = create_llm_from_config(override)
 
-    # Build system prompt with optional addendum
-    system_prompt = SYSTEM_MENTOR_PROMPT
-    addendum = config.system_prompt_addendum.strip()
-    if addendum:
-        system_prompt += "\n\n--- Additional Instructions ---\n" + addendum
+        # Build system prompt with optional addendum
+        system_prompt = SYSTEM_MENTOR_PROMPT
+        addendum = config.system_prompt_addendum.strip()
+        if addendum:
+            system_prompt += "\n\n--- Additional Instructions ---\n" + addendum
 
-    agent = create_agent(
-        model=llm,
-        tools=SYSTEM_TOOLS,
-        system_prompt=system_prompt,
-        middleware=[make_context_middleware()],
-        checkpointer=get_checkpointer(),
-    )
-    result = (agent, llm)
-    with _agent_cache_lock:
+        agent = create_agent(
+            model=llm,
+            tools=SYSTEM_TOOLS,
+            system_prompt=system_prompt,
+            middleware=[make_context_middleware()],
+            checkpointer=get_checkpointer(),
+        )
+        result = (agent, llm)
         _agent_cache[key] = result
-    return result
+        return result
 
 
 def get_system_agent():

@@ -47,11 +47,9 @@ from system_sl import __version__
 from system_sl.utils import (
     CrossPlatformAutostart,
     SystemNotification,
-    GoogleSyncError,
     get_tasks_file_path,
     secure_storage,
 )
-from system_sl.core import GoogleSyncEngine, TasksProvider
 from system_sl.intel import get_intel_service
 from system_sl.core.goals import get_due_reminders, load_goals
 from system_sl.services import BackgroundServiceController, DailyIntelScheduler
@@ -98,7 +96,8 @@ class _GoogleSyncWorker(QObject):
         self.cancel_event = cancel_event
 
     def run(self):
-        from system_sl.utils.google_api import GoogleSyncCancelled
+        from system_sl.core import GoogleSyncEngine, TasksProvider
+        from system_sl.utils.google_api import GoogleSyncCancelled, GoogleSyncError
 
         try:
             engine = GoogleSyncEngine(cancel_event=self.cancel_event)
@@ -110,6 +109,29 @@ class _GoogleSyncWorker(QObject):
             self.failed.emit(str(e))
         except Exception as e:
             self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+class _ActivitySupportWorker(QObject):
+    """Probe the ActivityWatch environment off the GUI thread.
+
+    ``support_status()`` scans every same-uid process for its environment and
+    ``activitywatch_status()`` adds a liveness check; together they cost a few
+    hundred milliseconds. That is fine behind a background thread but not on
+    the path that builds the main window.
+    """
+
+    finished = Signal(object, object)  # (support, status)
+
+    def run(self):
+        support = None
+        status = None
+        try:
+            support = aw_support_status()
+            if support is not None and support.supported:
+                status = activitywatch_status()
+        except Exception:
+            logger.debug("could not probe ActivityWatch support", exc_info=True)
+        self.finished.emit(support, status)
 
 
 SIDEBAR_BUTTON_SIZE = 34
@@ -415,26 +437,14 @@ class MainWindow(QMainWindow):
         self.sound_button.clicked.connect(self.change_notification_sound)
 
         self.activitywatch_check = QCheckBox("ActivityWatch Tracking")
-        aw_support = aw_support_status()
-        self.activitywatch_check.setChecked(
-            is_aw_user_enabled() and aw_support.supported
-        )
-        tooltip = (
+        # The support probe is slow (it scans processes), so the checkbox
+        # starts from the cheap preference and is refined by a worker below.
+        self.activitywatch_check.setChecked(is_aw_user_enabled())
+        self.activitywatch_check.setToolTip(
             "Track active window and AFK time locally in the background.\n"
             "Continues running even when THE SYSTEM window is closed, and starts "
             "at login until you explicitly turn this off."
         )
-        if not aw_support.supported:
-            self.activitywatch_check.setEnabled(False)
-            tooltip += f"\n\nUnavailable: {aw_support.reason}"
-        else:
-            status = activitywatch_status()
-            if status.get("port"):
-                tooltip += (
-                    f"\n\nLocal port: {status['port']}"
-                    f"\nAutostart: {status.get('autostart', 'unknown')}"
-                )
-        self.activitywatch_check.setToolTip(tooltip)
         self.activitywatch_check.toggled.connect(self._toggle_activitywatch)
 
         self.break_combo = QComboBox()
@@ -451,11 +461,11 @@ class MainWindow(QMainWindow):
             "Shorter gaps stay inside the same focus session, so quick "
             "checks of another window do not shatter the day."
         )
-        if not aw_support.supported:
-            self.break_combo.setEnabled(False)
         self.break_combo.currentIndexChanged.connect(
             self._on_break_threshold_changed
         )
+
+        self._start_activity_support_probe()
 
         break_row = QWidget()
         break_layout = QHBoxLayout(break_row)
@@ -615,6 +625,41 @@ class MainWindow(QMainWindow):
         self.install_desktop_btn.setVisible(bool(os.environ.get("APPIMAGE")))
 
         return page
+
+    def _start_activity_support_probe(self) -> None:
+        """Refine the ActivityWatch controls once the slow probe returns."""
+        self._activity_support_thread = None
+        worker = _ActivitySupportWorker()
+        worker.finished.connect(self._apply_activitywatch_support)
+        thread = new_worker_thread(worker)
+        # Keep a reference for the window's lifetime; the worker registry also
+        # holds it until it finishes.
+        self._activity_support_thread = thread
+        thread.start()
+
+    def _apply_activitywatch_support(self, support, status) -> None:
+        """Apply the deferred ActivityWatch probe to the Settings controls."""
+        if support is None or not hasattr(self, "activitywatch_check"):
+            return
+        tooltip = (
+            "Track active window and AFK time locally in the background.\n"
+            "Continues running even when THE SYSTEM window is closed, and starts "
+            "at login until you explicitly turn this off."
+        )
+        if not support.supported:
+            self.activitywatch_check.blockSignals(True)
+            self.activitywatch_check.setChecked(False)
+            self.activitywatch_check.blockSignals(False)
+            self.activitywatch_check.setEnabled(False)
+            if hasattr(self, "break_combo"):
+                self.break_combo.setEnabled(False)
+            tooltip += f"\n\nUnavailable: {support.reason}"
+        elif status and status.get("port"):
+            tooltip += (
+                f"\n\nLocal port: {status['port']}"
+                f"\nAutostart: {status.get('autostart', 'unknown')}"
+            )
+        self.activitywatch_check.setToolTip(tooltip)
 
     def _reset_all_settings(self) -> None:
         """Clear QSettings, JSON settings and stored secrets, after asking."""

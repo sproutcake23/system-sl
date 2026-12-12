@@ -110,13 +110,20 @@ def wait_for_workers(timeout_ms: int | None = None) -> bool:
     return running_count() == 0
 
 
-def shutdown_workers(grace_ms: int = 3000) -> None:
+def shutdown_workers(grace_ms: int = 1500, hard_ms: int = 750) -> None:
     """Exit-path helper: wait for running workers so none is destroyed live.
 
     Called when the application is quitting, after its windows are hidden, so
-    the wait is not a visible freeze. After ``grace_ms`` it logs and keeps
-    waiting: destroying a running QThread would abort the process, which is
-    worse than finishing a ranking pass nobody sees.
+    the wait is not a visible freeze. Most workers finish inside ``grace_ms``;
+    the ones that do not are stuck in blocking I/O (a ranking pass against a
+    slow server, an Activity sync). Waiting for them forever made closing the
+    window hang for as long as those timeouts, which felt like a freeze.
+
+    After ``grace_ms`` interruption is requested and a short ``hard_ms`` wait
+    is given; if the worker is still inside a call that ignores interruption,
+    its thread is terminated. Destroying a running QThread aborts the whole
+    process, so terminating it is the only way to leave without hanging — and
+    this only runs while the app is already exiting.
     """
     if wait_for_workers(grace_ms):
         return
@@ -124,4 +131,17 @@ def shutdown_workers(grace_ms: int = 3000) -> None:
         "Waiting for %d background task(s) to finish before exiting",
         running_count(),
     )
-    wait_for_workers(None)
+    for thread in list(_live):
+        if thread.isRunning():
+            thread.requestInterruption()
+    if wait_for_workers(hard_ms):
+        return
+    log.warning(
+        "Terminating %d unresponsive background task(s)",
+        running_count(),
+    )
+    for thread in list(_live):
+        if thread.isRunning():
+            thread.terminate()
+    for thread in list(_live):
+        thread.wait(200)

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from system_sl.utils import get_tasks_file_path, secure_storage
-from system_sl.chatbot.llm_factory import (
+from system_sl.chatbot.presets import (
     Provider,
     ProviderPreset as ProviderPreset,
     list_presets,
