@@ -1,0 +1,25 @@
+{
+  "schema": 2,
+  "worker_version": "0.1.1",
+  "built_with": "packaging/research-worker.spec via .github/workflows/research-worker.yml",
+  "release": {
+    "tag": "research-v0.1.1",
+    "assets": {
+      "linux_x86_64": {
+        "url": "https://github.com/sproutcake23/System-SL/releases/download/research-v0.1.1/system-sl-research-worker-linux-x86_64.tar.gz",
+        "sha256": "50a6815df48bf72f516285e416c467a0b2ff3cb6d1379638356e27e103116ad6",
+        "size": 201267590
+      },
+      "linux_aarch64": {
+        "url": "https://github.com/sproutcake23/System-SL/releases/download/research-v0.1.1/system-sl-research-worker-linux-aarch64.tar.gz",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size": null
+      },
+      "windows_x86_64": {
+        "url": "https://github.com/sproutcake23/System-SL/releases/download/research-v0.1.1/system-sl-research-worker-windows-x86_64.zip",
+        "sha256": "7c077f0fe383222685d5c1a085c50005fb2f2512ea1a5a5bda4f6720cee5b91b",
+        "size": 197772203
+      }
+    }
+  }
+}

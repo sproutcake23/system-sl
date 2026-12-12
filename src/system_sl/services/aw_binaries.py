@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 BINARY_NAMES = ("aw-server-rust", "aw-awatcher")
 MANIFEST_NAME = "manifest.json"
-MANIFEST_SCHEMA = 1
+MANIFEST_SCHEMA = 2
 
 
 def data_dir() -> Path:
@@ -46,9 +46,12 @@ def database_path() -> Path:
 
 
 def _repo_bin_dir() -> Path | None:
-    # src/system_sl/services/aw_binaries.py -> repository root
-    candidate = Path(__file__).resolve().parents[3] / "packaging" / "activitywatch" / "bin"
-    return candidate if candidate.is_dir() else None
+    # src/system_sl/services/aw_binaries.py -> repository root. The bin/
+    # subdirectory itself only exists right after build-musl.sh runs (the
+    # binaries are no longer committed), but its parent still anchors the
+    # repo manifest candidate in find_manifest().
+    aw_dir = Path(__file__).resolve().parents[3] / "packaging" / "activitywatch"
+    return aw_dir / "bin" if aw_dir.is_dir() else None
 
 
 def _bundle_roots() -> list[Path]:

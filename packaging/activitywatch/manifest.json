@@ -1,0 +1,50 @@
+{
+  "schema": 2,
+  "aw_version": "1.0.0",
+  "built_with": "packaging/activitywatch/build-musl.sh (zig cc + rust-lld)",
+  "source_revisions": {
+    "aw-server-rust": "6ffb95d47ef4a777bc121a9b786ccbb48daa6bd2",
+    "aw-awatcher": "c32ca62c66e6ff4f2949b841ec20d30c778d11ba"
+  },
+  "binaries": {
+    "x86_64": {
+      "aw-server-rust": {
+        "sha256": "f419733b39ad9b7d989a459272c684fe781568e7adf96f949d115bc9bc760d08",
+        "version": "aw-server 0.14.0",
+        "size": 38406768
+      },
+      "aw-awatcher": {
+        "sha256": "acaa7912f46f244f066f497b4c6693b850a1fd315e5af97621d27ed8b14495cf",
+        "version": "Activity Watcher 0.4.0",
+        "size": 14815984
+      }
+    },
+    "aarch64": {
+      "aw-server-rust": {
+        "sha256": "8a40977aef7c4b8794dda98cbc54c5ea7c8e4fb6fca1d68e1921c8eeadadfcf0",
+        "version": "aw-server 0.14.0",
+        "size": 37940760
+      },
+      "aw-awatcher": {
+        "sha256": "5dbe6cf1ac30fcd52bb802edad3a61a81eb0f76805bf62d5c50b8b7f03268ca5",
+        "version": "Activity Watcher 0.4.0",
+        "size": 14859264
+      }
+    }
+  },
+  "release": {
+    "tag": "aw-v1.0.0",
+    "assets": {
+      "x86_64": {
+        "url": "https://github.com/sproutcake23/System-SL/releases/download/aw-v1.0.0/aw-linux-x86_64.tar.gz",
+        "sha256": "53e0fd74f860429c33bfeb61d5a99cd85f5b5b9c8b115c3775dea25835b1fced",
+        "size": 16517478
+      },
+      "aarch64": {
+        "url": "https://github.com/sproutcake23/System-SL/releases/download/aw-v1.0.0/aw-linux-aarch64.tar.gz",
+        "sha256": "2f98eb7c0007507ee4f2059e566c5a77589315b53be16ffa31a1cc8443fa061e",
+        "size": 16365186
+      }
+    }
+  }
+}

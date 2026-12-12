@@ -1183,6 +1183,9 @@ class TasksWindow(QWidget):
         except OSError as e:
             self._report_write_failure(get_tasks_file_path("tasks.json"), e)
             return
+        except RuntimeError as e:
+            self._set_status(f"Embedding model unavailable: {e}")
+            return
 
         self.title_input.clear()
         self.deadline_edit.setDate(_NO_DEADLINE_DATE)
@@ -1377,7 +1380,7 @@ class GoalsManagerWindow(QWidget):
         impact = int(self.impact_combo.currentData() or 3)
         try:
             created = add_goal(text, impact, embedder=self._embedder)
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             self.status_label.setText(f"Could not add goal: {exc}")
             return
         self.goal_input.clear()
