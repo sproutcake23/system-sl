@@ -90,6 +90,16 @@ DEFAULT_CATEGORY = "general"
 
 log = logging.getLogger(__name__)
 
+
+def _dialog_parent(widget: QWidget) -> QWidget:
+    """Parent a modal to the top-level window, even for a page inside a tab.
+
+    A dialog parented to a tab page can be hidden behind another tab or left
+    with no visible owner; the top-level window is always the right owner.
+    """
+    return widget.window() or widget
+
+
 _QUADRANT_ORDER = ("Q1", "Q2", "Q3", "Q4")
 
 # Extra item roles. Qt.UserRole holds the stable task id/key.
@@ -364,6 +374,7 @@ class _QuadrantPanel(QFrame):
         title_lbl.setStyleSheet(
             f"font-weight: bold; font-size: 11px; letter-spacing: 1px; color: {title_color};"
         )
+        self.title_label = title_lbl
         layout.addWidget(title_lbl)
 
         # Task list inside the panel.
@@ -406,6 +417,15 @@ class _QuadrantPanel(QFrame):
         super().setEnabled(enabled)
         self.list.setEnabled(enabled)
 
+    def refresh_theme(self, tokens: dict | None = None) -> None:
+        """Recolour the panel header after a palette change."""
+        tokens = tokens or get_current_theme_tokens()
+        primary = tokens.get("sys_color_primary", "#ffd700")
+        self.title_label.setStyleSheet(
+            f"font-weight: bold; font-size: 11px; letter-spacing: 1px; color: {primary};"
+        )
+        self.list.viewport().update()
+
 
 class _MatrixContainer(QWidget):
     """Lays out quadrant panels adaptively based on which quadrants have tasks.
@@ -421,13 +441,19 @@ class _MatrixContainer(QWidget):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
 
-        self.setStyleSheet(
-            "QWidget { background-color: #0a0a0a; }"
-        )
+        self.refresh_theme()
 
         for q in _QUADRANT_ORDER:
             panel = _QuadrantPanel(q, self)
             self._panels[q] = panel
+
+    def refresh_theme(self, tokens: dict | None = None) -> None:
+        """Follow the app palette instead of a hardcoded black background."""
+        tokens = tokens or get_current_theme_tokens()
+        background = tokens.get("sys_color_background", "#0a0a0a")
+        self.setStyleSheet(f"QWidget {{ background-color: {background}; }}")
+        for panel in self._panels.values():
+            panel.refresh_theme(tokens)
 
     def panels(self) -> dict[str, _QuadrantPanel]:
         return self._panels
@@ -567,11 +593,16 @@ class _MatrixContainer(QWidget):
 class TasksWindow(QWidget):
     """Priority-ranked task window powered by ``goal_engine`` and ``priority_engine``."""
 
-    def __init__(self, *, embedder=None):
-        super().__init__()
+    def __init__(self, *, embedder=None, parent=None):
+        super().__init__(parent)
         self.setWindowTitle("Tasks")
-        self.setMinimumSize(QSize(860, 480))
+        # A standalone window keeps its comfortable size; an embedded tab must
+        # not force the whole main window to be ~860px wide.
+        if parent is None:
+            self.setMinimumSize(QSize(860, 480))
         self._embedder = embedder
+        self._active_quadrants: list[str] = []
+        self._matrix_style = "side_by_side"
 
         self._order = []
         self._text_to_task = {}
@@ -675,7 +706,11 @@ class TasksWindow(QWidget):
             (Qt.Key_R, self._on_remove),
             (Qt.Key_E, self._on_edit),
         ):
-            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut = QShortcut(
+                QKeySequence(key),
+                self,
+                context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
+            )
             shortcut.activated.connect(
                 lambda action=handler: self._run_shortcut(action)
             )
@@ -693,6 +728,20 @@ class TasksWindow(QWidget):
         super().showEvent(event)
         self._sync_low_energy_button()
         self._refresh_list()
+
+    def refresh_theme(self, tokens: dict | None = None) -> None:
+        """Recolour matrix borders/background after a palette change."""
+        tokens = tokens or get_current_theme_tokens()
+        self.matrix.refresh_theme(tokens)
+        self.matrix.relayout(self._active_quadrants, style=self._matrix_style)
+        self.low_energy_button.setStyleSheet(
+            "QPushButton { background: transparent; border: 1px solid "
+            f"{tokens.get('sys_color_border', '#333333')}; "
+            f"color: {tokens.get('sys_color_text_secondary', '#aaaaaa')}; "
+            "padding: 2px 8px; font-size: 11px; }"
+            f"QPushButton:checked {{ border-color: {tokens.get('sys_color_primary', '#ffd700')};"
+            f" color: {tokens.get('sys_color_primary', '#ffd700')}; }}"
+        )
 
     def _sync_context_badge(
         self, context_name: str, w_i: float = 0.6, w_u: float = 0.4
@@ -765,7 +814,7 @@ class TasksWindow(QWidget):
         from system_sl.utils.data_health import has_issues
 
         if has_issues():
-            drain_data_issues(self)
+            drain_data_issues(_dialog_parent(self))
         summary = latest_data_issue_summary()
         if summary:
             self._status_message = summary
@@ -888,6 +937,8 @@ class TasksWindow(QWidget):
         # Read layout style preference.
         settings = QSettings("system-sl", "AppConfig")
         style = settings.value("matrix_layout_style", "side_by_side", type=str)
+        self._active_quadrants = active_quadrants
+        self._matrix_style = style
         self.matrix.relayout(active_quadrants, style=style)
 
         # Compute a fixed rank-column width using the same smaller bold font
@@ -964,7 +1015,13 @@ class TasksWindow(QWidget):
         return item.data(Qt.UserRole)
 
     def _run_shortcut(self, action) -> None:
-        """Run a keyboard action unless typing or a modal dialog owns the key."""
+        """Run a keyboard action unless typing, hidden, or a modal owns the key.
+
+        When embedded in a tab, the C/R/E shortcuts must not act on a hidden
+        Tasks page while the Player is chatting in another tab.
+        """
+        if not self.isVisible():
+            return
         if QApplication.activeModalWidget() is not None:
             return
         if isinstance(QApplication.focusWidget(), (QLineEdit, QComboBox, QDateEdit)):
@@ -1020,7 +1077,7 @@ class TasksWindow(QWidget):
         current_weight = task.get("cognitive_weight", "medium")
         current_goal_id = task.get("goal_id")
 
-        dialog = QDialog(self)
+        dialog = QDialog(_dialog_parent(self))
         dialog.setWindowTitle(tr("Edit Task"))
         dialog.setModal(True)
         form = QFormLayout(dialog)
@@ -1154,10 +1211,11 @@ class GoalsManagerWindow(QWidget):
 
     goals_changed = Signal()
 
-    def __init__(self, *, embedder=None):
-        super().__init__()
+    def __init__(self, *, embedder=None, parent=None):
+        super().__init__(parent)
         self.setWindowTitle("Atomic Goals Manager")
-        self.setMinimumSize(QSize(740, 460))
+        if parent is None:
+            self.setMinimumSize(QSize(740, 460))
         self._embedder = embedder
 
         root = QVBoxLayout(self)
@@ -1342,7 +1400,7 @@ class GoalsManagerWindow(QWidget):
             self.status_label.setText("Goal not found.")
             return
 
-        dialog = QDialog(self)
+        dialog = QDialog(_dialog_parent(self))
         dialog.setWindowTitle("Edit Goal")
         dialog.setModal(True)
         form = QFormLayout(dialog)
@@ -1388,7 +1446,7 @@ class GoalsManagerWindow(QWidget):
             self.status_label.setText("Goal not found.")
             return
 
-        dialog = QDialog(self)
+        dialog = QDialog(_dialog_parent(self))
         dialog.setWindowTitle("Snooze Goal Reminders")
         dialog.setModal(True)
         form = QFormLayout(dialog)
@@ -1431,7 +1489,7 @@ class GoalsManagerWindow(QWidget):
             self.status_label.setText("Goal not found.")
             return
         answer = QMessageBox.question(
-            self,
+            _dialog_parent(self),
             "Delete Goal",
             f"Delete goal '{goal.text}'? Any linked tasks will be unlinked.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,

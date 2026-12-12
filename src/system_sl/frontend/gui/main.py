@@ -33,7 +33,15 @@ from system_sl.frontend.gui.popup_windows import (
     TasksWindow,
 )
 from system_sl.frontend.gui.data_issue_reporter import DataIssueMonitor
-from system_sl.frontend.gui.settings_window import AppSettingsDialog
+from system_sl.frontend.gui.settings_window import SettingsPane
+from system_sl.frontend.gui.tab_workspace import (
+    AGENT,
+    GOALS,
+    INTEL,
+    SETTINGS,
+    TASKS,
+    TabWorkspace,
+)
 from system_sl.frontend.gui.theme import THEME_MODE_LABELS, THEME_MODES
 from system_sl.frontend.gui.theme_manager import get_theme_manager
 from system_sl.frontend.gui.icons import get_icon, initialize_icons
@@ -49,7 +57,11 @@ from system_sl.core import GoogleSyncEngine, TasksProvider
 from system_sl.intel import get_intel_service
 from system_sl.core.goals import get_due_reminders, load_goals
 from system_sl.services import BackgroundServiceController, DailyIntelScheduler
-from system_sl.services.aw_daemon import enable_activitywatch
+from system_sl.services.aw_daemon import (
+    configured_break_minutes,
+    enable_activitywatch,
+    set_break_minutes,
+)
 from system_sl.services.aw_env import support_status as aw_support_status
 from system_sl.services import aw_binaries
 from system_sl.services.aw_installer import install_aw
@@ -76,6 +88,7 @@ from system_sl.utils.notification_settings import (
     save_notifications_enabled,
 )
 from system_sl.utils.i18n import tr
+from system_sl.utils.tab_session import RESTORE_TABS_DEFAULT, RESTORE_TABS_KEY
 from system_sl.utils.auto_updater import (
     UpdateCheckThread,
     apply_pending_update,
@@ -180,11 +193,9 @@ class MainWindow(QMainWindow):
         self.autostart = CrossPlatformAutostart()
         self.notifier_view = None
         self.notifier_controller = None
-        self.tasks_window = None
-        self.intel_window = None
+        self.activity_window = None
         self.intel_scheduler = None
         self.intel_service = get_intel_service()
-        self.goals_window = None
         self._reminders_dialog = None
         self.update_thread = None
         self._sync_thread = None
@@ -239,6 +250,11 @@ class MainWindow(QMainWindow):
         self.intel_button.setIcon(get_icon("intel"))
         self.intel_button.clicked.connect(self.open_intel_window)
 
+        self.activity_button = QPushButton("Activity")
+        self.activity_button.setIcon(get_icon("activity"))
+        self.activity_button.setToolTip("Local window usage by day")
+        self.activity_button.clicked.connect(self.open_activity_window)
+
         self.goals_button = QPushButton("Goals")
         self.goals_button.setIcon(get_icon("goals"))
         self.goals_button.clicked.connect(self.open_goals_window)
@@ -255,6 +271,7 @@ class MainWindow(QMainWindow):
         for btn in (
             self.task_button,
             self.intel_button,
+            self.activity_button,
             self.goals_button,
             self.google_button,
             self.settings_button,
@@ -266,6 +283,7 @@ class MainWindow(QMainWindow):
 
         left_layout.addWidget(self.task_button)
         left_layout.addWidget(self.intel_button)
+        left_layout.addWidget(self.activity_button)
         left_layout.addWidget(self.goals_button)
         left_layout.addWidget(self.google_button)
 
@@ -295,21 +313,33 @@ class MainWindow(QMainWindow):
         left_layout.addStretch(1)
         left_layout.addWidget(self.settings_button)
 
-        # right box — chatbot panel
-        from system_sl.frontend.gui.chat_panel import ChatPanel
-        self.chat_panel = ChatPanel(self)
-        QApplication.instance().aboutToQuit.connect(self.chat_panel.shutdown)
-        self.chat_panel.settings_requested.connect(
-            lambda: self.open_settings(AppSettingsDialog.LLM_TAB)
-        )
-        self.chat_panel.goals_changed.connect(self._on_goals_changed)
-
+        # right box — browser-style tab workspace
+        self._general_settings_page = self._build_general_settings_page()
+        self.tab_workspace = TabWorkspace(self._create_tab_page, self)
+        QApplication.instance().aboutToQuit.connect(self.tab_workspace.shutdown_all)
         layout.addWidget(self._sidebar, stretch=1)
-        layout.addWidget(self.chat_panel, stretch=3)
+        layout.addWidget(self.tab_workspace, stretch=3)
         self._main_layout = layout
 
-        self._general_settings_page = self._build_general_settings_page()
-        self._settings_window = None
+        # Browser-like tab shortcuts. Ctrl+Shift+S (sidebar) is unaffected.
+        QShortcut(QKeySequence("Ctrl+T"), self, activated=self._new_agent_tab)
+        QShortcut(QKeySequence("Ctrl+W"), self, activated=self._close_current_tab)
+        QShortcut(
+            QKeySequence("Ctrl+Tab"),
+            self,
+            activated=lambda: self.tab_workspace.next_tab(1),
+        )
+        QShortcut(
+            QKeySequence("Ctrl+Shift+Tab"),
+            self,
+            activated=lambda: self.tab_workspace.next_tab(-1),
+        )
+
+        self.tab_workspace.restore_session(
+            restore=self.settings.value(
+                RESTORE_TABS_KEY, RESTORE_TABS_DEFAULT, type=bool
+            )
+        )
 
         self._apply_sidebar_state()
 
@@ -332,6 +362,90 @@ class MainWindow(QMainWindow):
 
         QApplication.instance().aboutToQuit.connect(self._shutdown_for_quit)
         QTimer.singleShot(0, self.check_startup_reminders)
+
+    # ----- tab pages -----
+
+    @property
+    def chat_panel(self):
+        """The Agent page currently on screen (compatibility accessor)."""
+        return self.tab_workspace.active_chat_panel()
+
+    @property
+    def tasks_window(self):
+        return self.tab_workspace.get_page(TASKS)
+
+    @property
+    def goals_window(self):
+        return self.tab_workspace.get_page(GOALS)
+
+    @property
+    def intel_window(self):
+        return self.tab_workspace.get_page(INTEL)
+
+    def _create_tab_page(self, kind: str, thread_id: str = ""):
+        """Build a page for the workspace and wire its app-level signals."""
+        if kind == AGENT:
+            from system_sl.frontend.gui.chat_panel import ChatPanel
+            from system_sl.chatbot.memory import new_thread_id
+
+            # A new Agent tab starts a genuinely fresh conversation; saved
+            # tabs pass their thread id so they reopen their own history.
+            panel = ChatPanel(self, thread_id=thread_id or new_thread_id())
+            panel.settings_requested.connect(
+                lambda: self.open_settings(SettingsPane.LLM_TAB)
+            )
+            panel.goals_changed.connect(self._on_goals_changed)
+            panel.busy_changed.connect(self._on_chat_busy_changed)
+            return panel
+
+        if kind == TASKS:
+            return TasksWindow(parent=self)
+
+        if kind == GOALS:
+            goals_page = GoalsManagerWindow(parent=self)
+            goals_page.goals_changed.connect(self._on_goals_changed)
+            return goals_page
+
+        if kind == INTEL:
+            from system_sl.frontend.gui.intel_window import DailyIntelWindow
+
+            intel_page = DailyIntelWindow(self.intel_service, parent=self)
+            intel_page.tasks_requested.connect(self.open_tasks_window)
+            intel_page.settings_requested.connect(lambda: self.open_settings())
+            intel_page.enabled_changed.connect(self._sync_intel_enabled_check)
+            return intel_page
+
+        if kind == SETTINGS:
+            pane = SettingsPane(self._general_settings_page, self)
+            pane.llm_saved.connect(self._on_llm_saved)
+            pane.set_llm_available(
+                not any(p.is_busy() for p in self.tab_workspace.chat_panels())
+            )
+            return pane
+
+        raise ValueError(f"unknown tab kind: {kind!r}")
+
+    def _on_llm_saved(self) -> None:
+        """Settings changed the provider/model; refresh every Agent tab."""
+        panels = self.tab_workspace.chat_panels()
+        for index, panel in enumerate(panels):
+            # One global agent reload is enough; the other panels only need to
+            # drop their local session and repopulate their model dropdowns.
+            panel.reload_llm_settings(reload_global=index == 0)
+
+    def _on_chat_busy_changed(self, _busy: bool) -> None:
+        busy = any(p.is_busy() for p in self.tab_workspace.chat_panels())
+        pane = self.tab_workspace.get_page(SETTINGS)
+        if pane is not None:
+            pane.set_llm_available(not busy)
+
+    def _new_agent_tab(self) -> None:
+        self.tab_workspace.new_agent_tab()
+        self.raise_()
+        self.activateWindow()
+
+    def _close_current_tab(self) -> None:
+        self.tab_workspace.close_tab(self.tab_workspace.current_index())
 
     def _build_general_settings_page(self) -> QWidget:
         """Build the Settings window's General tab."""
@@ -379,6 +493,33 @@ class MainWindow(QMainWindow):
         self.activitywatch_check.setToolTip(tooltip)
         self.activitywatch_check.toggled.connect(self._toggle_activitywatch)
 
+        self.break_combo = QComboBox()
+        self.break_combo.setMinimumWidth(170)
+        self.break_combo.setCursor(Qt.PointingHandCursor)
+        current_break = configured_break_minutes()
+        for minutes in sorted({5, 10, 15, 20, 30, current_break}):
+            self.break_combo.addItem(f"Break after {minutes} min", minutes)
+        break_index = self.break_combo.findData(current_break)
+        if break_index >= 0:
+            self.break_combo.setCurrentIndex(break_index)
+        self.break_combo.setToolTip(
+            "How long a pause has to last before it counts as a break.\n"
+            "Shorter gaps stay inside the same focus session, so quick "
+            "checks of another window do not shatter the day."
+        )
+        if not aw_support.supported:
+            self.break_combo.setEnabled(False)
+        self.break_combo.currentIndexChanged.connect(
+            self._on_break_threshold_changed
+        )
+
+        break_row = QWidget()
+        break_layout = QHBoxLayout(break_row)
+        break_layout.setContentsMargins(0, 0, 0, 0)
+        break_layout.setSpacing(8)
+        break_layout.addWidget(QLabel("Break threshold"))
+        break_layout.addWidget(self.break_combo)
+
         # Theme picker: System, Light, Dark or Dynamic.
         self.theme_combo = QComboBox()
         self.theme_combo.setMinimumWidth(170)
@@ -414,6 +555,16 @@ class MainWindow(QMainWindow):
         self.profile_button = QPushButton("Manage Goals")
         self.profile_button.setIcon(get_icon("goals"))
         self.profile_button.clicked.connect(self._edit_goals_from_settings)
+
+        self.restore_tabs_check = QCheckBox("Restore open tabs at startup")
+        self.restore_tabs_check.setChecked(
+            self.settings.value(RESTORE_TABS_KEY, RESTORE_TABS_DEFAULT, type=bool)
+        )
+        self.restore_tabs_check.setToolTip(
+            "Reopen the tabs and chat conversations that were open when the app "
+            "last closed. Turn off to start each launch with one fresh Agent tab."
+        )
+        self.restore_tabs_check.toggled.connect(self._toggle_restore_tabs)
 
         self.close_to_tray_toggle = QCheckBox("Close to System Tray")
         self.close_to_tray_toggle.setChecked(self.close_to_tray_enabled)
@@ -479,7 +630,7 @@ class MainWindow(QMainWindow):
 
         sections = (
             ("Notifications", (self.notifications_check, self.check_box, self.sound_button)),
-            ("ActivityWatch", (self.activitywatch_check,)),
+            ("ActivityWatch", (self.activitywatch_check, break_row)),
             ("Appearance", (self.theme_combo, self.theme_preview, self.theme_status)),
             (
                 "Daily Intel",
@@ -494,6 +645,7 @@ class MainWindow(QMainWindow):
             (
                 "App",
                 (
+                    self.restore_tabs_check,
                     self.close_to_tray_toggle,
                     self.auto_update_check,
                     self.google_sync_toggle,
@@ -573,6 +725,7 @@ class MainWindow(QMainWindow):
         self.google_sync_toggle.setChecked(False)
         self.close_to_tray_enabled = False
         self.close_to_tray_toggle.setChecked(False)
+        self.restore_tabs_check.setChecked(RESTORE_TABS_DEFAULT)
         QMessageBox.information(
             self,
             tr("Settings reset"),
@@ -582,19 +735,13 @@ class MainWindow(QMainWindow):
             ),
         )
 
-    def open_settings(self, tab: int = AppSettingsDialog.GENERAL_TAB) -> None:
-        if self._settings_window is None:
-            self._settings_window = AppSettingsDialog(self._general_settings_page, self)
-            self._settings_window.llm_saved.connect(self.chat_panel.reload_llm_settings)
-            self.chat_panel.busy_changed.connect(
-                lambda busy: self._settings_window.set_llm_available(not busy)
-            )
-        self._settings_window.set_llm_available(not self.chat_panel.is_busy())
-        self._settings_window.show_tab(tab)
+    def open_settings(self, tab: int = SettingsPane.GENERAL_TAB) -> None:
+        """Focus the Settings tab (and optionally the LLM page within it)."""
+        self.tab_workspace.open_or_focus(SETTINGS, settings_tab=tab)
+        self.raise_()
+        self.activateWindow()
 
     def _edit_goals_from_settings(self) -> None:
-        # Settings is application-modal, so it has to close for Goals Manager to be usable.
-        self._settings_window.accept()
         self.open_goals_window()
 
     def _toggle_sidebar(self) -> None:
@@ -615,7 +762,7 @@ class MainWindow(QMainWindow):
         if collapsed:
             left_margin = (
                 SIDEBAR_RAIL_RIGHT_MARGIN
-                + self.chat_panel.layout().contentsMargins().left()
+                + self.tab_workspace.layout().contentsMargins().left()
             )
             self._sidebar_layout.setContentsMargins(
                 left_margin,
@@ -671,16 +818,15 @@ class MainWindow(QMainWindow):
         return pixmap
 
     def _on_theme_changed(self, tokens: dict) -> None:
-        """Recolour the tray and any open subwindows when the palette changes."""
+        """Recolour the tray and every open tab page when the palette changes."""
         if self.tray_icon is not None:
             self.tray_icon.setIcon(QIcon(self._tray_pixmap(tokens)))
-        chat = getattr(self, "chat_panel", None)
-        if chat is not None:
-            chat.refresh_theme(tokens)
-        if self.intel_window is not None:
-            self.intel_window.refresh_theme(tokens)
-        if self.goals_window is not None:
-            self.goals_window.refresh_theme(tokens)
+        pages = getattr(self, "tab_workspace", None)
+        if pages is None:
+            return
+        for page in pages.all_pages():
+            if hasattr(page, "refresh_theme"):
+                page.refresh_theme(tokens)
 
     def _on_theme_status(self, message: str) -> None:
         self._theme_status_text = message
@@ -707,6 +853,10 @@ class MainWindow(QMainWindow):
         self.tray_icon.setContextMenu(menu)
         self.tray_icon.activated.connect(self._on_tray_activated)
         self.tray_icon.show()
+
+    def _toggle_restore_tabs(self, enabled: bool) -> None:
+        self.settings.setValue(RESTORE_TABS_KEY, enabled)
+        self.settings.sync()
 
     def _toggle_close_to_tray(self, enabled):
         self.close_to_tray_enabled = enabled
@@ -772,47 +922,41 @@ class MainWindow(QMainWindow):
         """Stop background work so nothing outlives the application."""
         self._shutting_down = True
         self._data_issue_monitor.stop()
-        # Hide first: any remaining wait for a ranking pass then happens with
-        # no window on screen instead of as a frozen one.
         if self._reminders_dialog is not None:
             self._reminders_dialog.close()
-        if self.goals_window is not None:
-            self.goals_window.hide()
-        if self.tasks_window is not None:
-            self.tasks_window.shutdown()
-            self.tasks_window.hide()
+        # Every tab is shut down (and the layout saved) by the workspace.
+        self.tab_workspace.shutdown_all()
+        if self.activity_window is not None:
+            self.activity_window.hide()
         self.hide()
         self._stop_notifier()
         self._sync_cancel.set()
         shutdown_workers()
         from system_sl.chatbot.memory import close_checkpointer
 
-        if self.chat_panel.worker_stopped():
+        if all(panel.worker_stopped() for panel in self.tab_workspace.chat_panels()):
             close_checkpointer()
 
     def open_tasks_window(self):
-        if self.tasks_window is None:
-            self.tasks_window = TasksWindow()
-        self.tasks_window.show()
-        self.tasks_window.raise_()
-        self.tasks_window.activateWindow()
+        self.tab_workspace.open_or_focus(TASKS)
+        self.raise_()
+        self.activateWindow()
 
     def open_goals_window(self):
-        """Open the atomic Goals Manager window."""
-        if self.goals_window is None:
-            self.goals_window = GoalsManagerWindow()
-            self.goals_window.goals_changed.connect(self._on_goals_changed)
-        self.goals_window.show()
-        self.goals_window.raise_()
-        self.goals_window.activateWindow()
+        """Focus (or open) the atomic Goals Manager tab."""
+        self.tab_workspace.open_or_focus(GOALS)
+        self.raise_()
+        self.activateWindow()
 
     def _on_goals_changed(self) -> None:
         self._goals_missing = not load_goals()
         self._update_profile_hint()
-        if self.goals_window is not None:
-            self.goals_window.refresh_goals()
-        if self.tasks_window is not None:
-            self.tasks_window._refresh_list()
+        goals_page = self.tab_workspace.get_page(GOALS)
+        if goals_page is not None:
+            goals_page.refresh_goals()
+        tasks_page = self.tab_workspace.get_page(TASKS)
+        if tasks_page is not None:
+            tasks_page._refresh_list()
 
     def check_startup_reminders(self, *, today=None):
         """Show due STALLED / EMPTY goal reminders on startup and stamp ``last_reminded_at``."""
@@ -832,17 +976,34 @@ class MainWindow(QMainWindow):
         return dialog
 
     def open_intel_window(self):
-        """Open the daily briefing, creating it on first use."""
-        from system_sl.frontend.gui.intel_window import DailyIntelWindow
+        """Focus (or open) the Daily Intel tab."""
+        self.tab_workspace.open_or_focus(INTEL)
+        self.raise_()
+        self.activateWindow()
 
-        if self.intel_window is None:
-            self.intel_window = DailyIntelWindow(self.intel_service)
-            self.intel_window.tasks_requested.connect(self.open_tasks_window)
-            self.intel_window.settings_requested.connect(lambda: self.open_settings())
-            self.intel_window.enabled_changed.connect(self._sync_intel_enabled_check)
-        self.intel_window.show()
-        self.intel_window.raise_()
-        self.intel_window.activateWindow()
+    def open_activity_window(self):
+        """Open the local Activity page, creating it on first use."""
+        from system_sl.frontend.gui.activity_window import ActivityWindow
+
+        if self.activity_window is None:
+            self.activity_window = ActivityWindow()
+            self.activity_window.settings_requested.connect(
+                lambda: self.open_settings()
+            )
+            self.activity_window.tracking_changed.connect(
+                self._on_activity_tracking_changed
+            )
+        self.activity_window.show()
+        self.activity_window.raise_()
+        self.activity_window.activateWindow()
+
+    def _on_activity_tracking_changed(self, enabled: bool) -> None:
+        """Keep the Settings checkbox in step after a history deletion."""
+        self.activitywatch_check.blockSignals(True)
+        self.activitywatch_check.setChecked(
+            bool(enabled) and aw_support_status().supported
+        )
+        self.activitywatch_check.blockSignals(False)
 
     def _on_intel_briefing_ready(self, briefing):
         if self.intel_window is not None:
@@ -1170,6 +1331,21 @@ class MainWindow(QMainWindow):
             self._model_warmup_dialog = None
         self._model_warmup_worker = None
         self._model_warmup_thread = None
+
+    def _on_break_threshold_changed(self, *_args) -> None:
+        """Persist the break threshold and rebuild the derived sessions."""
+        minutes = self.break_combo.currentData()
+        if not isinstance(minutes, int) or minutes == configured_break_minutes():
+            return
+        set_break_minutes(minutes)
+        try:
+            from system_sl.services import activity_store
+
+            activity_store.invalidate_index()
+        except Exception:
+            logger.warning("could not rebuild activity sessions", exc_info=True)
+        if self.activity_window is not None:
+            self.activity_window.refresh()
 
     def sync_google_tasks(self):
         if self._sync_thread is not None:

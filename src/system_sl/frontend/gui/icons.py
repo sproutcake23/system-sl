@@ -21,12 +21,15 @@ ICON_MAP = {
     # Main window left sidebar
     "tasks": "fa6s.list-check",
     "intel": "fa6s.newspaper",
+    "activity": "fa6s.chart-simple",
     "google": "fa6b.google",
     "sound": "fa6s.bell",
     "install": "fa6s.download",
     "profile": "fa6s.user",
     "sidebar_collapse": "fa6s.angles-left",
     "sidebar_expand": "fa6s.angles-right",
+    "previous": "fa6s.chevron-left",
+    "next": "fa6s.chevron-right",
 
     # Checkboxes / toggles
     "autostart": "fa6s.clock-rotate-left",
@@ -41,6 +44,7 @@ ICON_MAP = {
     "settings": "fa6s.gear",
     "model": "fa6s.robot",
     "delete_chat": "fa6s.trash",
+    "trash": "fa6s.trash",
 
     # Chat input row
     "web": "fa6s.globe",
@@ -53,6 +57,7 @@ ICON_MAP = {
     "remove": "fa6s.xmark",
 
     # Task window & goals
+    "check": "fa6s.check",
     "complete": "fa6s.check",
     "remove_task": "fa6s.trash",
     "edit": "fa6s.pen-to-square",

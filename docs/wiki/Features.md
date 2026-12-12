@@ -57,7 +57,11 @@ Uses `all-MiniLM-L6-v2` (via ONNX Runtime) to embed your goal text and task titl
 
 ## ActivityWatch Tracking
 
-THE SYSTEM can run a bundled [ActivityWatch](https://activitywatch.net/) server and watcher to record the active window and AFK state. It is on by default on supported Linux desktops, isolates data per user, and starts at login through a systemd user unit (or XDG autostart where systemd is unavailable). The full supported-desktop matrix, login setup and the `--check-activitywatch` support command are documented in [ActivityWatch Tracking](ActivityWatch).
+THE SYSTEM can run a bundled [ActivityWatch](https://activitywatch.net/) server and watcher to record the active window and AFK state. It is on by default on supported Linux desktops, isolates data per user, and starts at login through a systemd user unit (or XDG autostart where systemd is unavailable).
+
+The **Activity** window is a digital-wellbeing dashboard: an app-share donut, a stacked day band, continuous app-level session rows with quiet away time, and expandable title detail for the day you pick. Short pauses stay inside one focus session, title switches no longer fragment the timeline, and gaps or away spans at or above the configurable break threshold (5–30 minutes, default 10) become breaks. Focus time includes short pauses; active time excludes every away minute. Chrome web apps are grouped under Google Chrome, browser suffixes are removed from titles, and reverse-DNS app ids are shown as readable names.
+
+Activity data never reaches an AI model: the chatbot has no activity tool, the per-turn context does not include it, and attaching a file from the data directory is refused. The databases are private to the owner. The full supported-desktop matrix, login setup, data locations, privacy boundary and the `--check-activitywatch` support command are documented in [ActivityWatch Tracking](ActivityWatch).
 
 ## AI Chatbot
 
@@ -134,13 +138,21 @@ Register the background notifier so it launches on login:
 
 Autostart is implemented for all three platforms but is currently tested on Linux.
 
-## Settings and Sidebar
+## Tabs and Sidebar
 
-The sidebar holds **Tasks**, **Daily Intel**, **Google** (once sync is enabled), and **Settings**. Press `Ctrl+Shift+S` or click its toggle to collapse it to a rail of icons; the choice is remembered.
+The main window is a browser-style tab workspace. The `+` button (or `Ctrl+T`) opens a new **Agent** tab with a fresh conversation. Every Agent tab keeps its own chat history, model choice, draft and queued messages, so switching tabs never loses work. Agent tabs can stream replies in parallel; **Stop** only interrupts the reply in the tab you are looking at.
 
-The **Settings** window has two tabs:
+**Tasks**, **Daily Intel**, **Goals** and **Settings** each open as a single tab. Clicking a sidebar button focuses that tab or opens it if it is not open yet; the sidebar still holds **Google** (once sync is enabled) as a sync action. Press `Ctrl+Shift+S` or click the sidebar toggle to collapse it to a rail of icons; the choice is remembered.
 
-- **General**: notifications, autostart, notification sound, theme, Daily Intel, player profile, close to tray, auto update, Google Tasks Sync, and **Install App** when running as an AppImage
+Close a tab with its X or `Ctrl+W`, and move between tabs with `Ctrl+Tab` / `Ctrl+Shift+Tab`. The inline `+` next to the last tab opens a fresh Agent tab. Right-clicking the tab bar offers browser-like options: open a tab in a new window, close this/other tabs, reattach a detached window and reopen a recently closed tab.
+
+Drag a tab out of the tab strip (or choose **Open in New Window**) to turn it into a separate window, so you can work side by side on two conversations or features. Use **Attach to main window** in that window, or the tab bar's menu, to dock it back. Detached windows are restored on startup when tab restoration is enabled. Reopening a feature tab restores its on-screen state, and every Agent tab can still reach its past conversations through its own history dropdown.
+
+By default the app **restores the tabs that were open at shutdown**, including each tab's conversation. Turn off **Restore open tabs at startup** in Settings → General to launch with a single fresh Agent tab instead; conversations are never deleted by this setting.
+
+The **Settings** tab has two pages:
+
+- **General**: notifications, autostart, notification sound, theme, Daily Intel, player profile, restore open tabs, close to tray, auto update, Google Tasks Sync, and **Install App** when running as an AppImage
 - **LLM**: chatbot provider, API key, and model
 
 ## Themes

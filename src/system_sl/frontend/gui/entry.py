@@ -28,6 +28,12 @@ def main() -> int:
         return aw_bg_main()
 
     configure_logging()
+    # Repair installs that created the ActivityWatch database world-readable.
+    # This runs before any window or tracker starts, and is a no-op when the
+    # directory does not exist.
+    from system_sl.utils.private_paths import harden_permissions
+
+    harden_permissions()
     # Old pip/editable installs still have the retired spaCy packages. Remove
     # them before any GUI or model import; frozen builds skip this internally.
     from system_sl.utils.nlp_migration import cleanup_legacy_nlp

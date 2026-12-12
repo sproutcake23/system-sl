@@ -1,0 +1,297 @@
+"""Tests for the browser-style tab workspace and its main-window wiring."""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtGui import QShortcut  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+import system_sl.chatbot.memory as memory_mod  # noqa: E402
+import system_sl.core.goals as goals_mod  # noqa: E402
+import system_sl.core.priority_engine_new as engine  # noqa: E402
+import system_sl.core.tasks as tasks_mod  # noqa: E402
+import system_sl.utils as utils  # noqa: E402
+import system_sl.utils.tab_session as tab_session  # noqa: E402
+from system_sl.frontend.gui.tab_workspace import (  # noqa: E402
+    AGENT,
+    SETTINGS,
+    TASKS,
+)
+from system_sl.utils import worker_threads  # noqa: E402
+
+
+@pytest.fixture
+def main_win(tmp_path, monkeypatch):
+    """A MainWindow with timers/network scans disabled and app data isolated."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    for module in (tab_session, memory_mod, utils):
+        monkeypatch.setattr(
+            module, "get_tasks_file_path", lambda name, root=tmp_path: str(root / name)
+        )
+    monkeypatch.setattr(tasks_mod, "TASKS_FILE_PATH", str(tmp_path / "tasks.json"))
+    monkeypatch.setattr(
+        tasks_mod, "TASK_ORDER_FILE_PATH", str(tmp_path / "task_order.json")
+    )
+    monkeypatch.setattr(
+        tasks_mod, "COMPLETED_TASKS_FILE_PATH", str(tmp_path / "completed.json")
+    )
+    monkeypatch.setattr(tasks_mod, "TASKS_LOCK_PATH", str(tmp_path / "tasks.lock"))
+    monkeypatch.setattr(goals_mod, "GOALS_FILE_PATH", str(tmp_path / "goals.json"))
+    monkeypatch.setattr(
+        goals_mod, "GOAL_SETTINGS_FILE_PATH", str(tmp_path / "goal_settings.json")
+    )
+    monkeypatch.setattr(
+        goals_mod,
+        "PRIORITY_SETTINGS_FILE_PATH",
+        str(tmp_path / "priority_settings.json"),
+    )
+    monkeypatch.setattr(
+        goals_mod, "PRIORITY_STATE_FILE_PATH", str(tmp_path / "priority_state.json")
+    )
+    monkeypatch.setattr(goals_mod, "GOALS_LOCK_PATH", str(tmp_path / "goals.lock"))
+    monkeypatch.setattr(
+        engine, "PRIORITIZE_FILE_PATH", str(tmp_path / "prioritize.json")
+    )
+
+    from system_sl.frontend.gui import chat_panel as chat_panel_mod
+    from system_sl.frontend.gui import main as main_mod
+    from system_sl.services import intel_scheduler
+
+    monkeypatch.setattr(chat_panel_mod.ChatPanel, "_start_discovery", lambda self: None)
+    monkeypatch.setattr(
+        main_mod.MainWindow, "check_startup_reminders", lambda self, **kwargs: None
+    )
+    monkeypatch.setattr(intel_scheduler.DailyIntelScheduler, "check", lambda self: None)
+
+    app = QApplication.instance() or QApplication([])
+    memory_mod.close_checkpointer()
+    window = main_mod.MainWindow()
+    yield window
+    window._shutdown_for_quit()
+    window.deleteLater()
+    app.processEvents()
+    assert worker_threads.wait_for_workers(5000)
+
+
+def _workspace(win):
+    """Start each test from one Agent tab in the main window's workspace."""
+    workspace = win.tab_workspace
+    for window in list(workspace._detached):
+        workspace.attach_window(window)
+    while workspace.count():
+        workspace.close_tab(0)
+    workspace.new_agent_tab()
+    return workspace
+
+
+def _check_test_agent_tabs_are_independent(main_win):
+    """Each Agent tab owns its thread and can be focused by thread id."""
+    workspace = _workspace(main_win)
+    first = workspace.new_agent_tab()
+    second = workspace.new_agent_tab()
+
+    assert workspace.count() == 3
+    assert first._thread_id != second._thread_id
+    assert workspace.chat_panels()[-2:] == [first, second]
+    assert workspace.active_chat_panel() is second
+    assert workspace.new_agent_tab(first._thread_id) is first
+    assert workspace.count() == 3
+
+
+def _check_test_feature_tabs_focus_and_reopen(main_win):
+    """Non-chat features have one reusable tab; closing an Agent stops it."""
+    workspace = _workspace(main_win)
+    tasks_page = workspace.open_or_focus(TASKS)
+    assert workspace.open_or_focus(TASKS) is tasks_page
+    assert workspace.count() == 2
+
+    workspace.close_tab(1)
+    assert workspace.open_or_focus(TASKS) is tasks_page
+    assert workspace.count() == 2
+
+    panel = workspace.tabs.widget(0)
+    workspace.close_tab(0)
+    assert panel._shut_down is True
+
+
+def _check_test_session_round_trip_and_restore(main_win):
+    """Tab layout, chat thread and the detach flag survive a restart."""
+    workspace = _workspace(main_win)
+    agent = workspace.active_chat_panel()
+    memory_mod.ensure_conversation(agent._thread_id, title="Plan the launch")
+    agent.conversation_titled.emit("Plan the launch")
+    workspace.open_or_focus(TASKS)
+    workspace.detach_tab(workspace.count() - 1)
+
+    saved = tab_session.load_tab_session()
+    assert [entry["kind"] for entry in saved["tabs"]] == [AGENT, TASKS]
+    assert saved["tabs"][0]["title"] == "Plan the launch"
+    assert saved["tabs"][1]["detached"] is True
+
+
+def _check_test_tab_titles_follow_conversation_changes(main_win):
+    """New chats and titles update the tab bar and the saved session."""
+    workspace = _workspace(main_win)
+    agent = workspace.active_chat_panel()
+    agent.conversation_titled.emit("Compare budgets")
+    assert workspace.tabs.tabText(0) == "Compare budgets"
+    assert tab_session.load_tab_session()["tabs"][0]["title"] == "Compare budgets"
+
+    new_thread = memory_mod.new_thread_id()
+    agent.thread_changed.emit(new_thread)
+    assert workspace._record_at(0).thread_id == new_thread
+    assert workspace.tabs.tabText(0) == "Agent"
+    assert tab_session.load_tab_session()["tabs"][0]["thread_id"] == new_thread
+
+
+def _check_test_main_window_sidebar_focuses_tabs(main_win):
+    """Sidebar buttons focus an existing feature tab instead of duplicating it."""
+    workspace = _workspace(main_win)
+    main_win.task_button.click()
+    tasks_page = main_win.tasks_window
+    assert tasks_page is not None
+    main_win.task_button.click()
+    assert workspace.get_page(TASKS) is tasks_page
+
+    main_win.settings_button.click()
+    pane = workspace.get_page(SETTINGS)
+    assert pane is not None
+    from system_sl.frontend.gui.settings_window import SettingsPane
+
+    assert pane.current_tab() == SettingsPane.GENERAL_TAB
+    assert main_win.chat_panel is None
+
+    workspace.tabs.setCurrentIndex(0)
+    assert main_win.chat_panel is not None
+
+
+def _check_test_main_window_new_tab_shortcuts_and_shutdown(main_win):
+    """Ctrl+T/Ctrl+W equivalents create and clean up independent chat tabs."""
+    workspace = _workspace(main_win)
+    first = workspace.active_chat_panel()
+    main_win._new_agent_tab()
+    second = workspace.active_chat_panel()
+    assert second is not first
+    assert first._thread_id != second._thread_id
+
+    main_win._close_current_tab()
+    assert workspace.active_chat_panel() is first
+    assert second._shut_down is True
+
+
+def _check_test_inline_add_button_creates_agent_tab(main_win):
+    """The '+' lives in the tab strip and opens a new Agent tab directly."""
+    workspace = _workspace(main_win)
+    before = workspace.count()
+    workspace._tab_bar.addRequested.emit()
+    assert workspace.count() == before + 1
+    assert workspace._record_at(workspace.count() - 1).kind == AGENT
+    assert workspace.tabs.cornerWidget(Qt.Corner.TopRightCorner) is None
+
+
+def _check_test_detach_and_reattach_tab(main_win):
+    """A dragged-out tab becomes a window and can be docked back."""
+    workspace = _workspace(main_win)
+    page = workspace.active_chat_panel()
+    workspace.detach_tab(workspace.current_index())
+
+    assert not workspace._detached == {}
+    window = next(iter(workspace._detached))
+    # It must be a real top-level window, not a child rendered inside the
+    # main window (which is what made it undraggable).
+    assert window.isWindow()
+    assert window.parent() is None
+    assert window.windowFlags() & Qt.WindowType.Window
+    assert page.parent() is window
+    assert workspace.chat_panels() == [page]
+
+    workspace.attach_window(window)
+    assert workspace.tabs.widget(0) is page
+    assert not workspace._detached
+
+
+def _check_test_closed_detached_tab_can_be_reopened(main_win):
+    """Closing a detached window puts it in the tab bar's reopen list."""
+    workspace = _workspace(main_win)
+    agent = workspace.active_chat_panel()
+    memory_mod.ensure_conversation(agent._thread_id, title="Keep this chat")
+    agent.conversation_titled.emit("Keep this chat")
+    workspace.detach_tab(workspace.current_index())
+    window = next(iter(workspace._detached))
+    window.close()
+    QApplication.processEvents()
+
+    assert workspace._recently_closed[-1]["thread_id"] == agent._thread_id
+    workspace._reopen_snapshot(dict(workspace._recently_closed[-1]))
+    assert workspace._record_at(workspace.count() - 1).thread_id == agent._thread_id
+
+
+def _check_test_context_menu_offers_reopen(main_win):
+    """Right-clicking the tab bar exposes browser-like reopen options."""
+    workspace = _workspace(main_win)
+    workspace.close_tab(workspace.current_index())
+    menu = workspace._build_tab_context_menu(QPoint(0, 0))
+    titles = [action.text() for action in menu.actions()]
+    assert any("New Agent Tab" in text for text in titles)
+    assert any("Reopen closed tab" in text for text in titles)
+    assert any("Next Tab" in text for text in titles)
+
+
+def _check_test_ctrl_tab_navigation_still_available(main_win):
+    """Ctrl+Tab / Ctrl+Shift+Tab remain wired in the main window."""
+    keys = {shortcut.key().toString() for shortcut in main_win.findChildren(QShortcut)}
+    assert "Ctrl+Tab" in keys
+    assert "Ctrl+Shift+Tab" in keys
+
+    workspace = _workspace(main_win)
+    workspace.new_agent_tab()
+    before = workspace.current_index()
+    workspace.next_tab(1)
+    assert workspace.current_index() != before
+    workspace.next_tab(-1)
+    assert workspace.current_index() == before
+
+
+def _check_test_theme_change_reaches_every_open_tab(main_win, monkeypatch):
+    seen: list[str] = []
+    for page in main_win.tab_workspace.all_pages():
+        monkeypatch.setattr(
+            page,
+            "refresh_theme",
+            lambda tokens=None, page=page: seen.append(type(page).__name__),
+        )
+    from system_sl.frontend.gui.theme import _default_tokens
+
+    main_win._on_theme_changed(_default_tokens())
+    assert len(seen) == main_win.tab_workspace.count()
+
+
+def test_tab_basics(main_win, monkeypatch):
+    _check_test_agent_tabs_are_independent(main_win)
+    _check_test_feature_tabs_focus_and_reopen(main_win)
+    _check_test_session_round_trip_and_restore(main_win)
+
+
+def test_tab_wiring(main_win, monkeypatch):
+    _check_test_tab_titles_follow_conversation_changes(main_win)
+    _check_test_main_window_sidebar_focuses_tabs(main_win)
+    _check_test_main_window_new_tab_shortcuts_and_shutdown(main_win)
+
+
+def test_tear_off(main_win, monkeypatch):
+    _check_test_inline_add_button_creates_agent_tab(main_win)
+    _check_test_detach_and_reattach_tab(main_win)
+    _check_test_closed_detached_tab_can_be_reopened(main_win)
+
+
+def test_tab_menu_and_shortcuts(main_win, monkeypatch):
+    _check_test_context_menu_offers_reopen(main_win)
+    _check_test_ctrl_tab_navigation_still_available(main_win)
+    _check_test_theme_change_reaches_every_open_tab(main_win, monkeypatch)

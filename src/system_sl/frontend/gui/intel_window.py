@@ -599,8 +599,10 @@ class DailyIntelWindow(QWidget):
     def __init__(self, service: BriefingService | None = None, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Daily Intel")
-        self.setMinimumSize(900, 620)
-        self.resize(980, 760)
+        if parent is None:
+            # An embedded tab must not force the main window to be this large.
+            self.setMinimumSize(900, 620)
+            self.resize(980, 760)
 
         self.service = service or get_intel_service()
         self._briefing: Optional[dict] = None
@@ -1025,7 +1027,9 @@ class DailyIntelWindow(QWidget):
             self._render(self._briefing)
 
     def _open_preferences(self) -> None:
-        dialog = IntelPreferencesDialog(self.service, self)
+        # Parent to the top-level window: when embedded in a tab, a dialog
+        # owned by the page could be hidden behind another tab.
+        dialog = IntelPreferencesDialog(self.service, self.window() or self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._refresh_topic_chips()
             if not self.service.get_config().get("enabled", False):
