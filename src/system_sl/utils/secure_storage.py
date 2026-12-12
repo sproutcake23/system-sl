@@ -33,6 +33,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 import os
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -74,12 +75,18 @@ def _keyring():
 
 # ``_keyring_available()`` does a real set/get/delete round trip (tens of
 # milliseconds), and ``get_secret()`` calls it on every read. A backend does
-# not appear or disappear during one app run, so the result is cached.
+# not appear or disappear during one app run, so the result is cached. The
+# lock matters: start-up touches secrets from several threads at once, and
+# without it each racing thread ran its own probe -- on a locked keyring that
+# meant a burst of unlock prompts the user could not dismiss by cancelling
+# the first one.
 _keyring_ready: Optional[bool] = None
+_keyring_ready_lock = threading.Lock()
 
 # ``load_config()`` asks for the same secret from many call sites. Cache the
 # value until something writes or deletes it.
 _secret_cache: dict[str, Optional[str]] = {}
+_secret_cache_lock = threading.Lock()
 
 
 def register_fallback_warning_callback(callback: Callable[[], None]) -> None:
@@ -208,9 +215,10 @@ def _keyring_available() -> bool:
     e.g., headless DBus without a session bus). The result is memoized for
     the process because the probe is deliberately expensive.
     """
-    global _keyring_ready
     if _keyring_ready is None:
-        _keyring_ready = _probe_keyring()
+        with _keyring_ready_lock:
+            if _keyring_ready is None:
+                globals()["_keyring_ready"] = _probe_keyring()
     return _keyring_ready
 
 
@@ -240,10 +248,11 @@ def reset_secret_cache(name: Optional[str] = None) -> None:
     The keyring availability probe is kept: it reflects the session's backend,
     not a value that can change when a secret is written.
     """
-    if name is None:
-        _secret_cache.clear()
-    else:
-        _secret_cache.pop(name, None)
+    with _secret_cache_lock:
+        if name is None:
+            _secret_cache.clear()
+        else:
+            _secret_cache.pop(name, None)
 
 
 # ---------------------------------------------------------------------------
@@ -287,9 +296,14 @@ def get_secret(name: str) -> Optional[str]:
     """Retrieve the secret ``name``, or ``None`` if not stored."""
     if name in _secret_cache:
         return _secret_cache[name]
-    value = _read_secret(name)
-    _secret_cache[name] = value
-    return value
+    # Fill under the lock (double-checked): concurrent first reads used to
+    # each hit the keyring -- and each prompt for unlock on a locked one.
+    with _secret_cache_lock:
+        if name in _secret_cache:
+            return _secret_cache[name]
+        value = _read_secret(name)
+        _secret_cache[name] = value
+        return value
 
 
 def _read_secret(name: str) -> Optional[str]:
