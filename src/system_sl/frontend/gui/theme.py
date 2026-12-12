@@ -226,9 +226,61 @@ def build_palette(tokens: dict):
     return palette
 
 
+def _render_tick_png(color: str) -> bytes | None:
+    """Paint the tick mark (#00d9ff-style polyline) and return PNG bytes."""
+    try:
+        from PySide6.QtCore import QBuffer, QIODevice, Qt
+        from PySide6.QtGui import QColor, QImage, QPainter, QPen
+
+        image = QImage(24, 18, QImage.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor(color))
+        pen.setWidth(4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.drawPolyline(_tick_points())
+        painter.end()
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "PNG")
+        return bytes(buffer.data())
+    except Exception:
+        return None
+
+
 def _checkmark_uri(color: str) -> str:
+    """Stylesheet image URL for checkbox ticks.
+
+    ``data:`` URIs (SVG or PNG) silently fail to render as indicator
+    images in Qt stylesheets — verified by pixel-diffing renders — so
+    the painted tick is written to a content-addressed cache file and
+    referenced by path. Falls back to an SVG data URI if painting or
+    writing fails.
+    """
+    png = _render_tick_png(color)
+    if png is not None:
+        try:
+            import hashlib
+            import os
+            import tempfile
+            from pathlib import Path
+
+            digest = hashlib.sha256(png).hexdigest()[:16]
+            cache_dir = Path(tempfile.gettempdir()) / "system-sl-checkboxes"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            target = cache_dir / f"check-{digest}.png"
+            if not target.is_file():
+                staging = cache_dir / f".check-{digest}.{os.getpid()}.tmp"
+                staging.write_bytes(png)
+                os.replace(staging, target)
+            return f"url({target.as_posix()})"
+        except Exception:
+            pass
     svg = (
-        '<svg width="12" height="9" viewBox="0 0 12 9" fill="none" '
+        '<svg width="14" height="11" viewBox="0 0 12 9" fill="none" '
         'xmlns="http://www.w3.org/2000/svg">'
         '<path d="M1 4.5L4.5 8L11 1" stroke="' + color + '" stroke-width="2.5" '
         'stroke-linecap="round" stroke-linejoin="round"/></svg>'
@@ -237,12 +289,17 @@ def _checkmark_uri(color: str) -> str:
     return f"url(data:image/svg+xml;base64,{encoded})"
 
 
+def _tick_points():
+    from PySide6.QtCore import QPoint
+
+    return [QPoint(3, 10), QPoint(9, 16), QPoint(21, 4)]
+
 def get_stylesheet(t=None):
     """Generate the QSS string for a token dictionary."""
     if t is None:
         t = _default_tokens()
 
-    checked_mark = _checkmark_uri(t["sys_color_on_primary"])
+    checked_mark = _checkmark_uri(t["sys_color_primary"])
     disabled_mark = _checkmark_uri(t["sys_color_text_muted"])
 
     return f"""
@@ -405,7 +462,7 @@ QCheckBox::indicator:hover {{
 }}
 
 QCheckBox::indicator:checked {{
-    background-color: {t['sys_color_primary']};
+    background-color: {t['sys_color_surface']};
     border: 2px solid {t['sys_color_primary']};
     image: {checked_mark};
 }}
@@ -417,8 +474,8 @@ QCheckBox::indicator:disabled {{
 }}
 
 QCheckBox::indicator:checked:disabled {{
-    background-color: {t['sys_color_primary_dim']};
-    border: 2px solid {t['sys_color_primary_dim']};
+    background-color: {t['sys_color_background']};
+    border: 2px solid {t['sys_color_border_muted']};
     image: {disabled_mark};
 }}
 
