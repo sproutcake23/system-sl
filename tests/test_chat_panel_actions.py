@@ -37,6 +37,12 @@ class _Model(FakeChatModel):
 @pytest.fixture
 def panel(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    # The send path validates the real config before building the (fake)
+    # agent; without a key it would open the modal configure prompt and
+    # hang forever offscreen. A fake env key keeps validation green in
+    # environments with no secret service (CI), where an unlocked local
+    # keyring cannot mask the missing key.
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
     from PySide6.QtWidgets import QApplication
 
     app = QApplication.instance() or QApplication([])
@@ -59,6 +65,11 @@ def panel(tmp_path, monkeypatch):
 
     monkeypatch.setattr(system_mod, "build_agent_for_model", build_agent_for_model)
     monkeypatch.setattr(chat_panel_mod.ChatPanel, "_start_discovery", lambda self: None)
+
+    def _fail_prompt(self, error):
+        raise AssertionError(f"LLM config prompt shown during test: {error}")
+
+    monkeypatch.setattr(chat_panel_mod.ChatPanel, "_prompt_llm_config", _fail_prompt)
     monkeypatch.setattr(
         chat_panel_mod.QMessageBox,
         "question",
