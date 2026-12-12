@@ -35,17 +35,58 @@ _CHANNEL_CANDIDATES = (
     ("chrome", ("google-chrome", "google-chrome-stable", "chrome"),
      (r"Google\Chrome\Application\chrome.exe",)),
 )
-# Open-source / fork Chromium binaries, launched by executable path.
-_EXECUTABLE_NAMES = (
-    "chromium",
-    "chromium-browser",
-    "google-chrome",
-    "google-chrome-stable",
-    "brave",
-    "brave-browser",
-    "microsoft-edge",
-    "microsoft-edge-stable",
-    "msedge",
+# Chromium-family binaries, launched by executable path via Playwright
+# (any Chromium fork speaks CDP; stock Firefox/WebKit deliberately absent).
+# Labels are for display/diagnostics; order is the preference order.
+_EXECUTABLE_CANDIDATES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Chromium", ("chromium", "chromium-browser")),
+    ("ungoogled-chromium", ("ungoogled-chromium", "ungoogled-chromium-browser")),
+    ("Thorium", ("thorium", "thorium-browser")),
+    ("Google Chrome", ("google-chrome", "google-chrome-stable", "google-chrome-beta", "google-chrome-unstable")),
+    ("Brave", ("brave", "brave-browser")),
+    ("Vivaldi", ("vivaldi", "vivaldi-stable")),
+    ("Opera", ("opera", "opera-stable")),
+    ("Microsoft Edge", ("microsoft-edge", "microsoft-edge-stable", "microsoft-edge-beta", "msedge")),
+    ("Yandex Browser", ("yandex-browser", "yandex")),
+    ("Helium", ("helium", "helium-browser")),
+    ("Slimjet", ("slimjet",)),
+    ("Maxthon", ("maxthon",)),
+    ("Naver Whale", ("naver-whale", "whale")),
+    ("Torch", ("torch",)),
+)
+# Flatpak/snap/desktop-packaging install locations PATH lookups miss.
+_KNOWN_LINUX_PATHS: tuple[tuple[str, str], ...] = (
+    ("Google Chrome", "/opt/google/chrome/chrome"),
+    ("Brave", "/opt/brave-bin/brave"),
+    ("Vivaldi", "/opt/vivaldi/vivaldi"),
+    ("Opera", "/opt/opera/opera"),
+    ("Chromium", "/snap/bin/chromium"),
+    ("Brave", "/snap/bin/brave"),
+    ("Opera", "/snap/bin/opera"),
+    ("Vivaldi", "/snap/bin/vivaldi"),
+    ("Google Chrome (Flatpak)", "/var/lib/flatpak/exports/bin/com.google.Chrome"),
+    ("Chromium (Flatpak)", "/var/lib/flatpak/exports/bin/org.chromium.Chromium"),
+    ("Brave (Flatpak)", "/var/lib/flatpak/exports/bin/com.brave.Browser"),
+    ("Vivaldi (Flatpak)", "/var/lib/flatpak/exports/bin/com.vivaldi.Vivaldi"),
+    ("ungoogled-chromium (Flatpak)", "/var/lib/flatpak/exports/bin/com.github.Eloston.UngoogledChromium"),
+)
+_KNOWN_MAC_PATHS: tuple[tuple[str, str], ...] = (
+    ("Google Chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    ("Chromium", "/Applications/Chromium.app/Contents/MacOS/Chromium"),
+    ("Brave", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+    ("Microsoft Edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+    ("Vivaldi", "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi"),
+    ("Opera", "/Applications/Opera.app/Contents/MacOS/Opera"),
+    ("Arc", "/Applications/Arc.app/Contents/MacOS/Arc"),
+)
+# Windows paths relative to Program Files / LocalAppData roots.
+_KNOWN_WINDOWS_PATHS: tuple[tuple[str, str], ...] = (
+    ("Chromium", r"Chromium\Application\chrome.exe"),
+    ("Brave", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+    ("Vivaldi", r"Vivaldi\Application\vivaldi.exe"),
+    ("Opera", r"Opera\launcher.exe"),
+    ("Yandex Browser", r"Yandex\Application\browser.exe"),
+    ("Arc", r"Programs\Arc\Arc.exe"),
 )
 
 
@@ -137,27 +178,46 @@ def _find_channel() -> BrowserChoice | None:
     return None
 
 
+def _known_executable_paths() -> list[tuple[str, Path]]:
+    """Installed-browser locations PATH lookup misses (packaging-specific)."""
+    found: list[tuple[str, Path]] = []
+    user_flatpak = Path.home() / ".local" / "share" / "flatpak" / "exports" / "bin"
+    if sys.platform.startswith("linux"):
+        entries = list(_KNOWN_LINUX_PATHS)
+        for label, path in entries:
+            if "flatpak" in path:
+                # Also check the per-user Flatpak install mirror.
+                found.append((label, Path(path)))
+                found.append((label, user_flatpak / Path(path).name))
+            else:
+                found.append((label, Path(path)))
+    elif sys.platform == "darwin":
+        found.extend((label, Path(path)) for label, path in _KNOWN_MAC_PATHS)
+    elif sys.platform.startswith("win"):
+        for label, rel in _KNOWN_WINDOWS_PATHS:
+            resolved = _windows_app_path(rel)
+            if resolved is not None:
+                found.append((label, resolved))
+    return found
+
+
 def _find_executable() -> BrowserChoice | None:
-    for name in _EXECUTABLE_NAMES:
-        found = shutil.which(name)
-        if found:
-            return BrowserChoice(
-                kind="executable",
-                executable_path=found,
-                label=f"System Chromium ({found})",
-            )
-    if sys.platform.startswith("win"):
-        for rel in (
-            r"Chromium\Application\chrome.exe",
-            r"BraveSoftware\Brave-Browser\Application\brave.exe",
-        ):
-            found_path = _windows_app_path(rel)
-            if found_path is not None:
+    for label, names in _EXECUTABLE_CANDIDATES:
+        for name in names:
+            found = shutil.which(name)
+            if found:
                 return BrowserChoice(
                     kind="executable",
-                    executable_path=str(found_path),
-                    label=f"System Chromium ({found_path})",
+                    executable_path=found,
+                    label=f"System {label} ({found})",
                 )
+    for label, path in _known_executable_paths():
+        if path.is_file():
+            return BrowserChoice(
+                kind="executable",
+                executable_path=str(path),
+                label=f"System {label} ({path})",
+            )
     return None
 
 

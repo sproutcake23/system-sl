@@ -134,3 +134,40 @@ def test_research_config_defaults_off():
     config = ChatConfig()
     assert config.deep_research_enabled is False
     assert config.research_browser_executable == ""
+
+@pytest.mark.parametrize(
+    "binary,label",
+    [
+        ("brave-browser", "Brave"),
+        ("vivaldi", "Vivaldi"),
+        ("opera", "Opera"),
+        ("ungoogled-chromium", "ungoogled-chromium"),
+        ("thorium-browser", "Thorium"),
+    ],
+)
+def test_detect_chromium_forks_by_path_name(monkeypatch, binary, label):
+    monkeypatch.setattr(browser_detect.shutil, "which", _which({binary: f"/usr/bin/{binary}"}))
+    choice = browser_detect.detect_system_browser()
+    assert choice.kind == "executable"
+    assert choice.executable_path == f"/usr/bin/{binary}"
+    assert label in choice.label
+
+
+def test_detect_falls_back_to_known_install_path(tmp_path, monkeypatch):
+    fake_binary = tmp_path / "vivaldi"
+    fake_binary.write_bytes(b"")
+    monkeypatch.setattr(browser_detect.shutil, "which", _which({}))
+    monkeypatch.setattr(
+        browser_detect, "_known_executable_paths", lambda: [("Vivaldi", fake_binary)]
+    )
+    choice = browser_detect.detect_system_browser()
+    assert choice.kind == "executable"
+    assert choice.executable_path == str(fake_binary)
+    assert "Vivaldi" in choice.label
+
+
+def test_known_windows_paths_cover_chromium_forks():
+    windows_labels = {label for label, _rel in browser_detect._KNOWN_WINDOWS_PATHS}
+    assert {"Brave", "Vivaldi", "Opera", "Yandex Browser", "Arc"} <= windows_labels
+    mac_labels = {label for label, _path in browser_detect._KNOWN_MAC_PATHS}
+    assert {"Google Chrome", "Brave", "Vivaldi", "Opera", "Arc"} <= mac_labels
