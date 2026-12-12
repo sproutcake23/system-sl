@@ -5,6 +5,7 @@ using a configurable LLM backend (Google Gemini or OpenAI-compatible).
 """
 
 import logging
+import threading
 from dataclasses import replace
 from datetime import date
 from typing import Any, Callable, Optional
@@ -165,6 +166,37 @@ def clear_turn_context() -> None:
 def _get_turn_context() -> tuple[str, Callable[[dict], None] | None]:
     """Get the current turn's context, returning empty defaults if unset."""
     return _turn_context.get() or ("", None)
+
+
+# Cancellation/progress for long-running tools (Deep Research). The chat
+# worker owns a threading.Event per turn; tools read it from here instead
+# of threading parameters through LangGraph's tool-call machinery.
+_turn_cancel_event: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+    "_turn_cancel_event", default=None
+)
+_turn_progress_cb: contextvars.ContextVar[Callable[[dict], None] | None] = contextvars.ContextVar(
+    "_turn_progress_cb", default=None
+)
+
+
+def set_turn_cancellation(
+    cancel_event: threading.Event | None = None,
+    progress_cb: Callable[[dict], None] | None = None,
+) -> None:
+    """Scope cancellation/progress callbacks to tools running in this turn."""
+    _turn_cancel_event.set(cancel_event)
+    _turn_progress_cb.set(progress_cb)
+
+
+def clear_turn_cancellation() -> None:
+    """Drop turn cancellation once the turn has finished or been abandoned."""
+    _turn_cancel_event.set(None)
+    _turn_progress_cb.set(None)
+
+
+def get_turn_cancellation() -> tuple[threading.Event | None, Callable[[dict], None] | None]:
+    """The current turn's (cancel_event, progress_cb), either possibly None."""
+    return _turn_cancel_event.get(), _turn_progress_cb.get()
 
 
 # =============================================================================
@@ -774,7 +806,13 @@ def deep_research(query_or_url: str) -> str:
             "on with the research button beside the message input, and use "
             "ordinary web search/fetch or your own knowledge instead."
         )
-    return run_deep_research(query_or_url, config=config)
+    cancel_event, progress_cb = get_turn_cancellation()
+    return run_deep_research(
+        query_or_url,
+        config=config,
+        cancel_event=cancel_event,
+        progress_cb=progress_cb,
+    )
 
 
 # Base tools, always bound. Web search/fetch/research are added only when

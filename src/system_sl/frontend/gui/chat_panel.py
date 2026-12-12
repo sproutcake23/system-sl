@@ -4,6 +4,7 @@ import logging
 import re
 import html
 import sys
+import threading
 from pathlib import Path
 from typing import Callable, Optional, TYPE_CHECKING
 
@@ -974,6 +975,13 @@ class _ChatWorker(QObject):
         self.typed_text = typed_text
         # Id the Player's message is stored under, so it can be rewound to.
         self.message_id = message_id
+        # Set by cancel() (Stop button): long-running tools such as Deep
+        # Research poll this and abort their subprocess promptly.
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        """Ask any cancellable work in this turn (e.g. a crawl) to stop."""
+        self._cancel_event.set()
 
     def run(self):
         from system_sl.chatbot.context_window import (
@@ -1014,6 +1022,14 @@ class _ChatWorker(QObject):
         def on_tool(tool_name: str, status: str, detail: str) -> None:
             self.tool_activity.emit(tool_name, status, detail)
 
+        def on_research_progress(payload: dict) -> None:
+            url = str(payload.get("url") or "")
+            detail = f"Crawling {url}" if url else "Crawling…"
+            pages = payload.get("pages")
+            if isinstance(pages, int) and pages:
+                detail += f" ({pages} pages so far)"
+            self.tool_activity.emit("deep_research", "progress", detail)
+
         try:
             for kind, delta in self.session.stream_turn(
                 augmented_msg,
@@ -1021,6 +1037,8 @@ class _ChatWorker(QObject):
                 on_tool=on_tool,
                 typed_text=self.typed_text,
                 message_id=self.message_id,
+                cancel_event=self._cancel_event,
+                progress_cb=on_research_progress,
             ):
                 if thread.isInterruptionRequested():
                     self.cancelled.emit()
@@ -1041,6 +1059,8 @@ class _ChatWorker(QObject):
                     on_proposal=self.proposal.emit,
                     typed_text=self.typed_text,
                     message_id=self.message_id,
+                    cancel_event=self._cancel_event,
+                    progress_cb=on_research_progress,
                 )
             except Exception as e:
                 self.failed.emit(f"{type(e).__name__}: {e}")
@@ -3456,6 +3476,9 @@ class ChatPanel(QWidget):
             "snooze_goal": "Snoozing goal reminders…",
             "propose_goals_batch": "Proposing goals from document…",
             "read_persona": "Reading your profile…",
+            "web_search": "Searching the web…",
+            "web_fetch": "Reading web page…",
+            "deep_research": "Deep Research crawl…",
         }
 
         if status == "end" and tool_name in {
@@ -3475,6 +3498,10 @@ class ChatPanel(QWidget):
             # Replace the reasoning view content with the tool activity
             self.reasoning_view.clear()
             self.reasoning_view.setPlainText(friendly)
+        elif status == "progress":
+            # Mid-tool progress (e.g. Deep Research crawl updates).
+            self._show_reasoning()
+            self.reasoning_view.setPlainText(detail or friendly)
         elif status == "end":
             # Tool finished: show a brief tick, then hide the view unless
             # something else (reasoning, another tool) has replaced it.
@@ -4583,6 +4610,10 @@ class ChatPanel(QWidget):
         # conversation on a fresh agent. The checkpoint is untouched, and any
         # dangling tool call is repaired before the following turn.
         self._session = None
+        if self._worker is not None:
+            # Stop cancellable tool work (Deep Research subprocess) now;
+            # closing HTTP clients alone does not interrupt a crawl.
+            self._worker.cancel()
         self._thread.requestInterruption()
         self.stop_button.setEnabled(False)
         self.stop_button.setToolTip("Stopping...")
