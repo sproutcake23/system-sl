@@ -5,10 +5,11 @@ import re
 import html
 import sys
 import threading
+from datetime import datetime, time as dt_time
 from pathlib import Path
 from typing import Callable, Optional, TYPE_CHECKING
 
-from PySide6.QtCore import QObject, QThread, Signal, Qt, QTimer
+from PySide6.QtCore import QDateTime, QObject, QThread, Signal, Qt, QTime, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -35,6 +36,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QFileDialog,
     QSizePolicy,
+    QDateTimeEdit,
     QDoubleSpinBox,
     QSpinBox,
 )
@@ -263,6 +265,37 @@ class _MessageBlockData(QTextBlockUserData):
     def __init__(self, message_id: str):
         super().__init__()
         self.message_id = message_id
+
+
+def _parse_proposal_deadline(value: object) -> datetime | None:
+    """Parse a proposed task deadline (date or ISO datetime) for the picker.
+
+    Date-only values mean end-of-day, matching priority-engine semantics,
+    so they pre-fill the picker at 23:59.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        if len(text) == 10:
+            from datetime import date as dt_date
+
+            return datetime.combine(dt_date.fromisoformat(text), dt_time(23, 59))
+        parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def _picker_deadline_value(checked: bool, picker_dt: datetime) -> str | None:
+    """Serialize the confirmation-bar picker: date-only stays end-of-day."""
+    if not checked:
+        return None
+    if picker_dt.hour == 23 and picker_dt.minute == 59 and picker_dt.second == 0:
+        return picker_dt.date().isoformat()
+    return picker_dt.isoformat(timespec="minutes")
 
 
 def _truncate_preview(text: str, limit: int = 60) -> str:
@@ -1510,10 +1543,31 @@ class ChatPanel(QWidget):
         self.confirm_yes = QPushButton("Yes")
         self.confirm_yes.setFixedWidth(64)
         self.confirm_yes.clicked.connect(self._on_confirm_yes)
+        # Optional deadline picker inside the confirmation bar: set a
+        # date/time when the Player wants one, or untick for none. Only
+        # shown for task proposals (hidden for goal changes).
+        self.confirm_deadline_check = QCheckBox("Deadline")
+        self.confirm_deadline_check.setToolTip(
+            "Set a deadline (and optionally a time) for this task"
+        )
+        self.confirm_deadline_edit = QDateTimeEdit()
+        self.confirm_deadline_edit.setCalendarPopup(True)
+        self.confirm_deadline_edit.setDisplayFormat("yyyy-MM-dd HH:mm")
+        self.confirm_deadline_edit.setToolTip(
+            "Deadline date and time; 23:59 saves as a plain date (due that day)"
+        )
+        self.confirm_deadline_edit.setEnabled(False)
+        self.confirm_deadline_check.toggled.connect(
+            self.confirm_deadline_edit.setEnabled
+        )
+        self.confirm_deadline_check.setVisible(False)
+        self.confirm_deadline_edit.setVisible(False)
         self.confirm_no = QPushButton("No")
         self.confirm_no.setFixedWidth(64)
         self.confirm_no.clicked.connect(self._on_confirm_no)
         bar_layout.addWidget(self.confirm_label, stretch=1)
+        bar_layout.addWidget(self.confirm_deadline_check)
+        bar_layout.addWidget(self.confirm_deadline_edit)
         bar_layout.addWidget(self.confirm_yes)
         bar_layout.addWidget(self.confirm_no)
         root.addWidget(self.confirm_bar)
@@ -3757,6 +3811,8 @@ class ChatPanel(QWidget):
         queued = len(self._pending_proposals)
         suffix = f"   (+{queued} more queued)" if queued else ""
         if proposal.get("type") == "goal":
+            self.confirm_deadline_check.setVisible(False)
+            self.confirm_deadline_edit.setVisible(False)
             self.confirm_label.setText(self._goal_proposal_label(proposal) + suffix)
             self.confirm_yes.setEnabled(True)
             self.confirm_no.setEnabled(True)
@@ -3765,7 +3821,25 @@ class ChatPanel(QWidget):
 
         title = str(proposal.get("title") or "(untitled)")
         category = str(proposal.get("category") or "none")
-        self.confirm_label.setText(f'Add "{title}" to {category}?{suffix}')
+        raw_deadline = proposal.get("deadline")
+        deadline_text = (
+            f" (deadline {raw_deadline.strip().replace('T', ' ')})"
+            if isinstance(raw_deadline, str) and raw_deadline.strip()
+            else ""
+        )
+        self.confirm_label.setText(
+            f'Add "{title}" to {category}{deadline_text}?{suffix}'
+        )
+        parsed_deadline = _parse_proposal_deadline(raw_deadline)
+        now = datetime.now()
+        initial = parsed_deadline or datetime.combine(now.date(), dt_time(23, 59))
+        self.confirm_deadline_check.setChecked(parsed_deadline is not None)
+        self.confirm_deadline_edit.setDateTime(
+            QDateTime(initial.date(), QTime(initial.hour, initial.minute))
+        )
+        self.confirm_deadline_edit.setEnabled(parsed_deadline is not None)
+        self.confirm_deadline_check.setVisible(True)
+        self.confirm_deadline_edit.setVisible(True)
         self.confirm_bar.setVisible(True)
 
     @staticmethod
@@ -3804,13 +3878,21 @@ class ChatPanel(QWidget):
             self._confirm_goal_proposal(proposal)
             return
 
-        self._current_proposal = None
-
         if proposal is not None:
             session = proposal.get("_session")
             title = str(proposal.get("title") or "").strip()
             category = str(proposal.get("category") or "none")
-            deadline = proposal.get("deadline")
+            picker_dt = self.confirm_deadline_edit.dateTime().toPython()
+            if self.confirm_deadline_check.isChecked() and picker_dt < datetime.now().replace(second=0, microsecond=0):
+                self._append_alert("Deadline cannot be in the past.")
+                return  # keep the proposal on screen to fix the picker
+            deadline = _picker_deadline_value(
+                self.confirm_deadline_check.isChecked(), picker_dt
+            )
+
+        self._current_proposal = None
+
+        if proposal is not None:
 
             existing = {str(task.get("title", "")) for task in load_tasks()}
             if not title:
