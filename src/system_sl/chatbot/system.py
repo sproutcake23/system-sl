@@ -218,9 +218,21 @@ def load_completed_tasks() -> Any:
 def add_task(category: str, title: str, deadline: Optional[str] = None) -> Any:
     """Add a brand new task to a specific category.
 
+    Args:
+        category: Category name (e.g. "study", "work").
+        title: Task title.
+        deadline: Optional due date/time as ``YYYY-MM-DD`` or
+            ``YYYY-MM-DDTHH:MM``. Pass it only when the Player mentioned a
+            date or time (resolve relative dates like "tomorrow" or
+            "next Friday 5pm" against today's date in the CONTEXT block).
+            When no date/time was mentioned, omit it (null) — never invent
+            a deadline. The Player can set or change it in the
+            confirmation prompt shown for non-explicit requests.
+
     The task is only created when the Player explicitly asked for it in their
-    latest message. Otherwise it is queued for a Yes/No confirmation and the
-    result is ``pending_confirmation`` — do not claim it was added.
+    latest message. Otherwise it is queued for a Yes/No confirmation (with
+    a deadline picker) and the result is ``pending_confirmation`` — do not
+    claim it was added.
     """
     user_text, on_proposal = _get_turn_context()
     if not is_explicit_task_request(user_text):
@@ -323,7 +335,10 @@ def propose_tasks_batch(tasks: list[dict]) -> Any:
             - title (str, required): Task title. Should embed subject+date to avoid
               global dedupe, e.g. "Physics — final exam prep (2026-11-17)".
             - category (str, optional): Category name (default "study").
-            - deadline (str, optional): YYYY-MM-DD format.
+            - deadline (str, optional): ``YYYY-MM-DD`` or
+              ``YYYY-MM-DDTHH:MM`` when the document/message gives a date
+              or time; omit it (null) when none is given — never invent one.
+              The Player can edit deadlines in the preview dialog.
 
     Returns:
         dict with status "pending_confirmation" and the full task list.
@@ -346,6 +361,14 @@ def propose_tasks_batch(tasks: list[dict]) -> Any:
         deadline = task.get("deadline")
         if deadline is not None and not isinstance(deadline, str):
             deadline = None
+        if isinstance(deadline, str) and deadline.strip():
+            try:
+                from system_sl.core.tasks import clean_deadline_value
+
+                deadline = clean_deadline_value(deadline)
+            except ValueError:
+                errors.append(f"Item {i}: invalid deadline {deadline!r}")
+                deadline = None
         validated.append({"title": title.strip(), "category": category.strip().lower(), "deadline": deadline})
 
     if not validated:
