@@ -1,13 +1,8 @@
 import logging
+import os
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from goal_engine import (
-    GoalState,
-    MatchOutcome,
-    evaluate_goal,
-    is_snoozed,
-)
 from PySide6.QtCore import (
     QDate,
     QObject,
@@ -134,11 +129,23 @@ _CONTEXT_ICONS = {
     "recovery": "success",
 }
 
-_GOAL_STATE_DISPLAY = {
-    GoalState.ON_TRACK: ("ON TRACK", "#22c55e"),
-    GoalState.STALLED: ("STALLED", "#f59e0b"),
-    GoalState.EMPTY: ("EMPTY", "#ef4444"),
-}
+# ``goal_engine`` pulls in NumPy. The Tasks window is opened long before the
+# Goals window, so its import is deferred to the functions that show goal
+# state instead of running on the Tasks-tab start-up path.
+_goal_state_display_cache: dict | None = None
+
+
+def _goal_state_display() -> dict:
+    global _goal_state_display_cache
+    if _goal_state_display_cache is None:
+        from goal_engine import GoalState
+
+        _goal_state_display_cache = {
+            GoalState.ON_TRACK: ("ON TRACK", "#22c55e"),
+            GoalState.STALLED: ("STALLED", "#f59e0b"),
+            GoalState.EMPTY: ("EMPTY", "#ef4444"),
+        }
+    return _goal_state_display_cache
 
 
 def _select_combo_value(combo: QComboBox, value) -> None:
@@ -601,6 +608,11 @@ class TasksWindow(QWidget):
         self._ranking_worker: _RankingWorker | None = None
         self._refresh_pending = False
         self._shut_down = False
+        # Inputs the ranking result depends on. ``showEvent`` only re-ranks
+        # when one of them changed, instead of on every tab switch.
+        self._rank_fingerprint: tuple | None = None
+        # Last matrix contents, so an unchanged result is not rebuilt.
+        self._render_signature: tuple | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -714,7 +726,14 @@ class TasksWindow(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._sync_low_energy_button()
-        self._refresh_list()
+        # Re-rank only when its inputs changed since the last pass. Switching
+        # to the Tasks tab used to launch a fresh pass (and rebuild the whole
+        # matrix) every time, which made tab switching feel heavy.
+        if (
+            self._rank_fingerprint is None
+            or self._ranking_fingerprint() != self._rank_fingerprint
+        ):
+            self._refresh_list()
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
         """Recolour matrix borders/background after a palette change."""
@@ -807,6 +826,31 @@ class TasksWindow(QWidget):
             self._status_message = summary
         self._apply_status()
 
+    def _ranking_fingerprint(self) -> tuple:
+        """Cheap snapshot of everything the ranking pass reads from disk.
+
+        File mtime/size plus the low-energy timestamp. Two calls return the
+        same value while nothing relevant changed, which lets ``showEvent``
+        skip an expensive pass on a tab that was merely switched to.
+        """
+        parts: list[tuple] = []
+        for name in (
+            "tasks.json",
+            "task_order.json",
+            "completed_tasks.json",
+            "goals.json",
+            "goal_settings.json",
+            "priority_settings.json",
+        ):
+            try:
+                stat = os.stat(get_tasks_file_path(name))
+                parts.append((name, stat.st_mtime_ns, stat.st_size))
+            except OSError:
+                parts.append((name, None, None))
+        since = get_low_energy_since()
+        parts.append(("low_energy", since.isoformat() if since else None))
+        return tuple(parts)
+
     def _refresh_list(self):
         if self._shut_down:
             return
@@ -816,6 +860,7 @@ class TasksWindow(QWidget):
 
         self._priority_note = "ranking…"
         self._apply_status()
+        self._rank_fingerprint = self._ranking_fingerprint()
         self._start_ranking()
 
     def _start_ranking(self) -> None:
@@ -892,7 +937,10 @@ class TasksWindow(QWidget):
             self._order = list(ranked)
             # Eisenhower matrix view.
             self.view_stack.setCurrentWidget(self.matrix)
-            self._render_matrix(self._order, counts)
+            signature = self._ranking_render_signature(result, counts)
+            if signature != self._render_signature:
+                self._render_matrix(self._order, counts)
+                self._render_signature = signature
 
         self._apply_status()
         self._report_data_issues()
@@ -909,6 +957,32 @@ class TasksWindow(QWidget):
         except Exception as e:
             self._status_message = f"Could not load tasks: {e}"
             return []
+
+    def _ranking_render_signature(self, result: dict, counts: dict) -> tuple:
+        """Identify the matrix contents so an unchanged result skips a rebuild."""
+        ranked = result.get("all_tasks_ranked") or []
+        items = tuple(
+            (
+                task.get("id") or task.get("title"),
+                task.get("quadrant"),
+                task.get("rank"),
+                # The row tooltip is the reason, which low-energy and goal
+                # changes can rewrite without reordering anything.
+                task.get("reason"),
+            )
+            for task in ranked
+        )
+        style = QSettings("system-sl", "AppConfig").value(
+            "matrix_layout_style", "side_by_side", type=str
+        )
+        return (
+            items,
+            tuple(sorted((k, int(v)) for k, v in (counts or {}).items())),
+            style,
+            result.get("context"),
+            float(result.get("importance_weight", 0.6)),
+            float(result.get("urgency_weight", 0.4)),
+        )
 
     def _render_matrix(self, tasks: list[dict], counts: dict) -> None:
         """Render ranked tasks into the Eisenhower matrix panels."""
@@ -1183,6 +1257,8 @@ class TasksWindow(QWidget):
         _select_combo_value(self.weight_combo, "medium")
 
         goals_by_id = {g.id: g for g in load_goals()}
+        from goal_engine import MatchOutcome
+
         if match.outcome is MatchOutcome.AUTO and match.goal_id in goals_by_id:
             goal = goals_by_id[match.goal_id]
             self._set_status(
@@ -1309,6 +1385,8 @@ class GoalsManagerWindow(QWidget):
         self.subtitle_label.setStyleSheet(f"font-size: 12px; color: {text_secondary};")
 
     def refresh_goals(self, *, today: date | None = None) -> None:
+        from goal_engine import evaluate_goal, is_snoozed
+
         current_day = today or date.today()
         goals = load_goals()
         settings = load_goal_settings()
@@ -1317,7 +1395,7 @@ class GoalsManagerWindow(QWidget):
         self.goals_table.setRowCount(len(goals))
         for row, goal in enumerate(goals):
             status = evaluate_goal(goal, all_tasks, current_day, settings)
-            state_label, state_color = _GOAL_STATE_DISPLAY.get(
+            state_label, state_color = _goal_state_display().get(
                 status.state, (status.state.value.upper(), "#d6e7ff")
             )
 
@@ -1534,7 +1612,7 @@ class GoalRemindersDialog(QDialog):
             row_layout = QHBoxLayout(row_frame)
             row_layout.setContentsMargins(8, 6, 8, 6)
 
-            state_label, state_color = _GOAL_STATE_DISPLAY.get(
+            state_label, state_color = _goal_state_display().get(
                 status.state, (status.state.value.upper(), "#f59e0b")
             )
             badge = QLabel(state_label)

@@ -8,27 +8,26 @@ Supports:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Any
+from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
 
 import httpx
-from langchain_core.language_models.chat_models import BaseChatModel
+
+from system_sl.chatbot.presets import Provider
 
 if TYPE_CHECKING:
+    from langchain_core.language_models.chat_models import BaseChatModel
     from system_sl.chatbot.config import ChatConfig
 
-# Optional imports - only loaded when needed
-try:
-    from langchain_google_genai import ChatGoogleGenerativeAI
-except ImportError:
-    ChatGoogleGenerativeAI = None  # type: ignore
-
-try:
-    from langchain_openai import ChatOpenAI
-except ImportError:
-    ChatOpenAI = None  # type: ignore
+# Provider SDKs are imported on first use, not at module import. Importing both
+# langchain-openai and langchain-google-genai took ~3 s, and this module sits on
+# the chat panel's startup path. ``ChatOpenAI``/``ChatGoogleGenerativeAI`` stay
+# module attributes (None until resolved) so callers and tests can still patch
+# them, but resolving them is deferred to ``create_llm``.
+ChatGoogleGenerativeAI = None
+ChatOpenAI = None
+ReasoningChatOpenAI = None
 
 # HTTP clients and LLM instances are tracked per conversation id. Browser-style
 # tabs can stream replies in parallel, so Stop in one tab must close only that
@@ -143,9 +142,14 @@ def clear_cached_llm(session_id: str | None = None) -> None:
         _clear_current_llm_clients(session_id)
 
 
-if ChatOpenAI is not None:
+def _make_reasoning_openai(base: Any) -> Any:
+    """Build the ChatOpenAI subclass that keeps provider reasoning text.
 
-    class ReasoningChatOpenAI(ChatOpenAI):  # type: ignore[misc,valid-type]
+    Defined lazily because it must subclass the real ``langchain_openai``
+    class, which is only imported on first LLM creation.
+    """
+
+    class ReasoningChatOpenAI(base):  # type: ignore[misc,valid-type]
         """ChatOpenAI that keeps provider-specific reasoning text.
 
         langchain-openai targets the official OpenAI schema and deliberately
@@ -173,107 +177,42 @@ if ChatOpenAI is not None:
                 generation_chunk.message.additional_kwargs["reasoning_content"] = reasoning
             return generation_chunk
 
-else:  # pragma: no cover - optional dependency
-    ReasoningChatOpenAI = None  # type: ignore[assignment]
+    return ReasoningChatOpenAI
 
 
-Provider = Literal["google", "openai"]
+def _resolve_provider_classes(provider: str) -> None:
+    """Import the provider SDK and define ``ReasoningChatOpenAI`` on first use.
 
-
-@dataclass(frozen=True)
-class ProviderPreset:
-    """Pre-filled configuration for a known provider."""
-    name: str
-    provider: Provider
-    base_url: str | None
-    api_key: str
-    default_model: str
-    description: str
-
-
-# =============================================================================
-# PRESET CONFIGURATIONS
-# =============================================================================
-
-PRESETS: dict[str, ProviderPreset] = {
-    "google": ProviderPreset(
-        name="Google Gemini",
-        provider="google",
-        base_url=None,
-        api_key="",  # User must provide
-        default_model="gemini-3.5-flash-lite",
-        description="Google's Gemini models (requires API key)",
-    ),
-    "ollama": ProviderPreset(
-        name="Ollama (Local)",
-        provider="openai",
-        base_url="http://localhost:11434/v1",
-        api_key="ollama",  # Dummy key, Ollama ignores it
-        default_model="llama3.1",
-        description="Local models via Ollama server",
-    ),
-    "lm_studio": ProviderPreset(
-        name="LM Studio (Local)",
-        provider="openai",
-        base_url="http://localhost:1234/v1",
-        api_key="lm-studio",  # Dummy key
-        default_model="llama3.2-1b-instruct",
-        description="Local models via LM Studio server",
-    ),
-    "openrouter": ProviderPreset(
-        name="OpenRouter",
-        provider="openai",
-        base_url="https://openrouter.ai/api/v1",
-        api_key="",  # User must provide
-        default_model="anthropic/claude-3.5-sonnet",
-        description="100+ models via OpenRouter (requires API key)",
-    ),
-    "groq": ProviderPreset(
-        name="Groq",
-        provider="openai",
-        base_url="https://api.groq.com/openai/v1",
-        api_key="",  # User must provide
-        default_model="llama-3.1-70b-versatile",
-        description="Fast inference for open models (requires API key)",
-    ),
-    "together": ProviderPreset(
-        name="Together AI",
-        provider="openai",
-        base_url="https://api.together.xyz/v1",
-        api_key="",  # User must provide
-        default_model="meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
-        description="Open-source model hosting (requires API key)",
-    ),
-    "custom": ProviderPreset(
-        name="Custom OpenAI-Compatible",
-        provider="openai",
-        base_url="",  # User must provide
-        api_key="",   # User must provide
-        default_model="",
-        description="Any OpenAI-compatible endpoint",
-    ),
-}
-
-
-def get_preset(key: str) -> ProviderPreset | None:
-    """Get a preset by key (case-insensitive)."""
-    return PRESETS.get(key.lower())
-
-
-def list_preset_items() -> list[tuple[str, ProviderPreset]]:
-    """Return ``(key, preset)`` pairs in a consistent order.
-
-    The UI needs the key, not just the display name: ``get_preset`` looks
-    presets up by key, so storing ``preset.name.lower()`` in a combo box made
-    lookups fail for every preset whose name differs from its key.
+    This is the whole reason importing this module is cheap: the ~1–2 s of
+    langchain provider imports happen here, on the first actual LLM build,
+    instead of at import time on the GUI startup path. Only the SDK for the
+    chosen provider is imported — an OpenAI-compatible setup never pays for
+    ``langchain-google-genai``. Module attributes are updated in place so
+    callers and tests that replace them keep working.
     """
-    order = ["google", "ollama", "lm_studio", "openrouter", "groq", "together", "custom"]
-    return [(key, PRESETS[key]) for key in order if key in PRESETS]
+    global ChatOpenAI, ChatGoogleGenerativeAI, ReasoningChatOpenAI
 
+    if provider == "google":
+        if ChatGoogleGenerativeAI is None:
+            try:
+                from langchain_google_genai import (
+                    ChatGoogleGenerativeAI as _ChatGoogle,
+                )
+            except ImportError:  # pragma: no cover - optional dependency
+                _ChatGoogle = None
+            ChatGoogleGenerativeAI = _ChatGoogle
+        return
 
-def list_presets() -> list[ProviderPreset]:
-    """Return all presets in a consistent order."""
-    return [preset for _, preset in list_preset_items()]
+    if provider == "openai":
+        if ChatOpenAI is None:
+            try:
+                from langchain_openai import ChatOpenAI as _ChatOpenAI
+            except ImportError:  # pragma: no cover - optional dependency
+                _ChatOpenAI = None
+            ChatOpenAI = _ChatOpenAI
+        # Respect a patched ``ReasoningChatOpenAI`` (tests and custom builds).
+        if ReasoningChatOpenAI is None and ChatOpenAI is not None:
+            ReasoningChatOpenAI = _make_reasoning_openai(ChatOpenAI)
 
 
 # =============================================================================
@@ -315,6 +254,8 @@ def create_llm(
         LLMFactoryError: If provider is unknown, required dependencies missing,
             or required parameters are not provided.
     """
+    _resolve_provider_classes(provider)
+
     if provider == "google":
         if ChatGoogleGenerativeAI is None:
             raise LLMFactoryError(

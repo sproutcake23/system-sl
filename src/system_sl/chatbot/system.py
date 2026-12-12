@@ -35,8 +35,6 @@ from system_sl.core.goals import (
 )
 from system_sl.core.tasks import load_all_goal_tasks
 
-from goal_engine import evaluate_goal, is_snoozed
-
 from system_sl.utils import (
     load_data,
     get_tasks_file_path,
@@ -418,6 +416,8 @@ def _goal_summary(goal) -> dict:
 
 def _goal_view(goal, tasks, settings, today: date) -> dict:
     """Return a goal plus its current health, for ``load_goals``."""
+    from goal_engine import evaluate_goal, is_snoozed
+
     status = evaluate_goal(goal, tasks, today, settings)
     return {
         **_goal_summary(goal),
@@ -878,6 +878,26 @@ _agent_cache_lock = threading.RLock()
 
 def _session_key(session_id: str | None) -> str:
     return session_id or ""
+
+
+def agent_is_cached(model_name: str, session_id: str = "") -> bool:
+    """Return True when ``build_agent_for_model`` would be a cache hit.
+
+    The chat panel uses this to decide whether building the agent for a turn
+    is cheap (already built) or must happen on the worker thread; a cold build
+    imports the provider SDK and would otherwise freeze the GUI.
+
+    Never blocks: if another thread is mid-build the lock is held for the
+    length of that import, so report "not cached" and let the caller build on
+    its own worker instead of stalling the GUI.
+    """
+    _maybe_reset_on_config_change()
+    if not _agent_cache_lock.acquire(blocking=False):
+        return False
+    try:
+        return (model_name, _session_key(session_id)) in _agent_cache
+    finally:
+        _agent_cache_lock.release()
 
 
 def build_agent_for_model(model_name: str, session_id: str = ""):

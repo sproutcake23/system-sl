@@ -14,6 +14,7 @@ the data is never offered to the chatbot.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
@@ -149,6 +150,11 @@ class ActivityWindow(QWidget):
         self._show_titles = False
         self._sync_thread = None
         self._last_error = ""
+        # Environment probes (session support, daemon liveness, settings
+        # files) are cheap-looking but some shell out to loginctl/systemctl
+        # and read the tracker's PID. They only change on user action and do
+        # not need to run on every 60 s refresh, so they are cached briefly.
+        self._probe_cache: dict[str, tuple[float, object]] = {}
         self._break_minutes = _read_break_minutes()
 
         self._build_ui()
@@ -560,7 +566,7 @@ class ActivityWindow(QWidget):
     def refresh(self, *, allow_sync: bool = True) -> None:
         """Reload the index; optionally request a fresh sync in the background."""
         self._update_date_controls()
-        self._break_minutes = _read_break_minutes()
+        self._break_minutes = self._probe("break_minutes", _read_break_minutes, ttl=30)
         self._update_footer()
         self._load_data()
         self._update_banner()
@@ -573,13 +579,31 @@ class ActivityWindow(QWidget):
             if needs_sync:
                 self._start_sync()
 
-    @staticmethod
-    def _tracking_enabled() -> bool:
-        try:
-            return activity_store.is_tracking_enabled()
-        except Exception:
-            log.debug("could not read the tracking preference", exc_info=True)
-            return True
+    def _probe(self, key: str, fn, *, ttl: float = 5.0):
+        """Return a cached environment probe, re-running it at most every ``ttl``.
+
+        The Activity page refreshes on every day change and every minute, but
+        the machine's session support and the tracker's liveness do not change
+        that fast. Probes that shell out (loginctl/systemctl) would otherwise
+        stall the GUI thread on each refresh.
+        """
+        now = time.monotonic()
+        hit = self._probe_cache.get(key)
+        if hit is not None and now - hit[0] < ttl:
+            return hit[1]
+        value = fn()
+        self._probe_cache[key] = (now, value)
+        return value
+
+    def _tracking_enabled(self) -> bool:
+        def read() -> bool:
+            try:
+                return activity_store.is_tracking_enabled()
+            except Exception:
+                log.debug("could not read the tracking preference", exc_info=True)
+                return True
+
+        return bool(self._probe("tracking", read, ttl=30))
 
     def _load_data(self) -> None:
         try:
@@ -626,13 +650,15 @@ class ActivityWindow(QWidget):
             from system_sl.services import aw_daemon
             from system_sl.services.aw_env import support_status
 
-            support = support_status()
+            support = self._probe("support", support_status, ttl=60)
             if not support.supported:
                 text = "ActivityWatch is not available on this machine."
-            elif not aw_daemon.is_aw_user_enabled():
+            elif not self._probe(
+                "enabled", aw_daemon.is_aw_user_enabled, ttl=5
+            ):
                 text = "ActivityWatch tracking is off. Turn it on in Settings to record activity."
                 action = True
-            elif not aw_daemon.is_daemon_running():
+            elif not self._probe("running", aw_daemon.is_daemon_running, ttl=5):
                 text = "The tracker is not running right now. Showing saved activity."
                 action = True
             elif self._last_error:
@@ -1150,6 +1176,7 @@ class ActivityWindow(QWidget):
             log.debug("could not delete activity data", exc_info=True)
             # Tracking is turned off before the files are removed, so the
             # preference may already have changed even though a delete failed.
+            self._probe_cache.clear()
             self.refresh(allow_sync=False)
             self.tracking_changed.emit(self._tracking_enabled())
             QMessageBox.warning(
@@ -1162,6 +1189,7 @@ class ActivityWindow(QWidget):
         self._selected_app = None
         self._selected_title = None
         self._last_error = ""
+        self._probe_cache.clear()
         self.refresh(allow_sync=False)
         self._update_banner()
         self.tracking_changed.emit(self._tracking_enabled())
@@ -1169,6 +1197,9 @@ class ActivityWindow(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().showEvent(event)
         self._timer.start()
+        # The user may have changed tracking in Settings while the window was
+        # hidden; re-probe instead of showing a stale banner.
+        self._probe_cache.clear()
         self.refresh()
 
     def hideEvent(self, event) -> None:  # noqa: N802 (Qt naming)

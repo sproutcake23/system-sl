@@ -7,12 +7,11 @@ plus native Google Gemini support.
 import json
 import os
 import subprocess
-import requests
 from dataclasses import dataclass
 from typing import Optional
 
 from system_sl.utils import get_tasks_file_path, secure_storage
-from system_sl.chatbot.llm_factory import (
+from system_sl.chatbot.presets import (
     Provider,
     ProviderPreset as ProviderPreset,
     list_presets,
@@ -105,7 +104,7 @@ def _is_local_endpoint(base_url: Optional[str]) -> bool:
     return any(marker in lowered for marker in _LOCAL_ENDPOINT_MARKERS)
 
 
-def load_config() -> ChatConfig:
+def load_config(*, include_secret: bool = True) -> ChatConfig:
     """Load configuration from file, environment, and defaults.
 
     Priority (highest first):
@@ -122,6 +121,13 @@ def load_config() -> ChatConfig:
     and if they won here a key entered later in the settings dialog would be
     ignored for the rest of the process and could be saved back over the real
     one. ``LLM_API_KEY`` remains the explicit, highest-priority override.
+
+    Args:
+        include_secret: When False, do not touch the keyring or the encrypted
+            fallback. The GUI uses this for display-only reads (the model
+            dropdown, the default-model button), which never need the key.
+            Avoiding the read keeps the first window paint off the keyring
+            backend probe.
 
     Returns:
         ChatConfig with resolved values.
@@ -167,7 +173,11 @@ def load_config() -> ChatConfig:
     provider_key_var = "GOOGLE_API_KEY" if provider == "google" else "OPENAI_API_KEY"
     api_key = (
         os.environ.get("LLM_API_KEY")
-        or secure_storage.get_secret(secure_storage.SECRET_LLM_API_KEY)
+        or (
+            secure_storage.get_secret(secure_storage.SECRET_LLM_API_KEY)
+            if include_secret
+            else None
+        )
         or os.environ.get(provider_key_var)
         or data.get("api_key", "")  # backward compat with existing installs
         or ""
@@ -337,6 +347,8 @@ def discover_ollama_models(base_url: str = "http://localhost:11434") -> list[Dis
     Returns:
         List of (display_name, model_id) tuples.
     """
+    import requests
+
     models = []
 
     # Try ollama CLI first (more reliable)
@@ -382,6 +394,8 @@ def discover_lm_studio_models(base_url: str = "http://localhost:1234/v1") -> lis
     Returns:
         List of (display_name, model_id) tuples.
     """
+    import requests
+
     try:
         resp = requests.get(f"{base_url}/models", timeout=3)
         if resp.status_code == 200:

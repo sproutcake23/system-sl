@@ -23,16 +23,10 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
-from langchain_core.messages import (
-    AIMessage,
-    BaseMessage,
-    HumanMessage,
-    RemoveMessage,
-    ToolMessage,
-)
-from langsmith import uuid7
+if TYPE_CHECKING:
+    from langchain_core.messages import BaseMessage
 
 from system_sl.utils.atomic_json import atomic_write_json, load_json_or_default
 from system_sl.utils.file_lock import file_lock
@@ -110,6 +104,15 @@ def get_checkpointer():
 
             path = get_tasks_file_path(CHECKPOINT_FILENAME)
             conn = sqlite3.connect(path, check_same_thread=False)
+            # WAL lets the GUI read history while a background notifier writes,
+            # instead of serialising on the rollback journal. NORMAL is safe
+            # with WAL and avoids an fsync on every checkpoint write.
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA busy_timeout=5000")
+            except sqlite3.Error:  # pragma: no cover - pragmas are advisory
+                logger.debug("could not tune the conversation database", exc_info=True)
             saver = SqliteSaver(conn)
             saver.setup()
             _checkpointer = saver
@@ -192,6 +195,8 @@ def repair_interrupted_turn(agent, config: dict) -> bool:
     if not pending:
         return False
 
+    from langchain_core.messages import AIMessage
+
     if "tools" in pending:
         messages = list(state.values.get("messages") or [])
         rollback = _rollback_messages(messages)
@@ -239,6 +244,8 @@ def rewind_before(agent, config: dict, message_id: str) -> int:
     Returns how many messages were removed. Raises ``LookupError`` when the
     message is not in the conversation (it never reached the checkpoint).
     """
+    from langchain_core.messages import RemoveMessage
+
     state = agent.get_state(config)
     if state.next:
         raise RuntimeError("the conversation has an unfinished turn; repair it first")
@@ -273,6 +280,8 @@ def rewind_before(agent, config: dict, message_id: str) -> int:
 
 def _completed_tools_in_turn(messages: Sequence[BaseMessage]) -> list[str]:
     """Names of the tools that returned a result since the Player's last message."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
     names: list[str] = []
     for message in reversed(messages):
         if isinstance(message, HumanMessage):
@@ -307,6 +316,8 @@ def _rollback_messages(messages: Sequence[BaseMessage]) -> list[BaseMessage] | N
     finish without their result being stored, so with more than one call the
     note does not promise that nothing changed.
     """
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
     last_ai = next(
         (i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage)),
         None,
@@ -387,8 +398,20 @@ def save_conversation_index(index: dict) -> None:
 
 
 def new_thread_id() -> str:
-    """Return a fresh, time-ordered conversation id."""
-    return str(uuid7())
+    """Return a fresh, time-ordered conversation id (UUIDv7).
+
+    Implemented locally so start-up never imports the ``langsmith`` package
+    just for its ``uuid7`` helper (about 30 ms on the first conversation).
+    """
+    import random
+    import time
+    import uuid
+
+    ms = int(time.time() * 1000) & ((1 << 48) - 1)
+    rand_a = random.getrandbits(12)
+    rand_b = random.getrandbits(62)
+    value = (ms << 80) | (0x7 << 76) | (rand_a << 64) | (0b10 << 62) | rand_b
+    return str(uuid.UUID(int=value))
 
 
 def title_from_message(text: str, limit: int = _TITLE_LIMIT) -> str:

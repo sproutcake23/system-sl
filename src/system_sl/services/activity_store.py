@@ -745,7 +745,7 @@ def server_port() -> int:
     return aw_daemon.configured_port() or aw_daemon.default_port()
 
 
-def _http_json(port: int, path: str, timeout: float = 5.0):
+def _http_json(port: int, path: str, timeout: float = 1.5):
     url = f"http://127.0.0.1:{port}{path}"
     with urllib.request.urlopen(url, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
