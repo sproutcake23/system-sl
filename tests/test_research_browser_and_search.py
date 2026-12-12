@@ -32,6 +32,9 @@ def test_detect_falls_back_to_executable(monkeypatch):
 
 def test_detect_bundled_when_nothing_found(monkeypatch):
     monkeypatch.setattr(browser_detect.shutil, "which", _which({}))
+    # CI runners ship a real Chrome at a known path; hide those too so
+    # "nothing found" is actually exercised.
+    monkeypatch.setattr(browser_detect, "_known_executable_paths", lambda: [])
     choice = browser_detect.detect_system_browser()
     assert choice.kind == "bundled"
     assert choice.channel == "chromium"
