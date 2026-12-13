@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QVBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QFileDialog,
     QInputDialog,
@@ -61,6 +62,7 @@ from system_sl.services.aw_provider import (
     DEFAULT_EXTERNAL_URL,
     MODE_EXTERNAL,
     MODE_MANAGED,
+    MODE_OFF,
     detect_aw,
     get_provider,
     mark_install_prompt_dismissed,
@@ -565,6 +567,47 @@ class MainWindow(QMainWindow):
         )
         self.activitywatch_check.toggled.connect(self._toggle_activitywatch)
 
+        aw_initial_provider = get_provider()
+        self.aw_mode_combo = QComboBox()
+        self.aw_mode_combo.setMinimumWidth(170)
+        self.aw_mode_combo.setCursor(Qt.PointingHandCursor)
+        self.aw_mode_combo.addItem("Managed (install and run for me)", MODE_MANAGED)
+        self.aw_mode_combo.addItem("External (my own server)", MODE_EXTERNAL)
+        self.aw_mode_combo.addItem("Off", MODE_OFF)
+        aw_mode_index = self.aw_mode_combo.findData(aw_initial_provider.mode)
+        if aw_mode_index >= 0:
+            self.aw_mode_combo.setCurrentIndex(aw_mode_index)
+        self.aw_mode_combo.setToolTip(
+            "Managed: THE SYSTEM downloads, runs and updates ActivityWatch for you. "
+            "External: talks to an ActivityWatch server you run yourself. "
+            "Off: tracking disabled."
+        )
+        self.aw_mode_combo.currentIndexChanged.connect(self._on_aw_mode_changed)
+
+        self.aw_url_field = QLineEdit(
+            getattr(aw_initial_provider, "base_url", "") or DEFAULT_EXTERNAL_URL
+        )
+        self.aw_url_field.setPlaceholderText(DEFAULT_EXTERNAL_URL)
+        self.aw_url_field.setToolTip(
+            "Address of your own ActivityWatch server (external mode only)."
+        )
+        self.aw_url_field.editingFinished.connect(self._on_aw_url_edited)
+
+        aw_mode_row = QWidget()
+        aw_mode_layout = QHBoxLayout(aw_mode_row)
+        aw_mode_layout.setContentsMargins(0, 0, 0, 0)
+        aw_mode_layout.setSpacing(8)
+        aw_mode_layout.addWidget(QLabel("Source"))
+        aw_mode_layout.addWidget(self.aw_mode_combo)
+
+        self.aw_url_row = QWidget()
+        aw_url_layout = QHBoxLayout(self.aw_url_row)
+        aw_url_layout.setContentsMargins(0, 0, 0, 0)
+        aw_url_layout.setSpacing(8)
+        aw_url_layout.addWidget(QLabel("Server"))
+        aw_url_layout.addWidget(self.aw_url_field)
+        self.aw_url_row.setVisible(aw_initial_provider.mode == MODE_EXTERNAL)
+
         self.break_combo = QComboBox()
         self.break_combo.setMinimumWidth(170)
         self.break_combo.setCursor(Qt.PointingHandCursor)
@@ -680,7 +723,7 @@ class MainWindow(QMainWindow):
 
         sections = (
             ("Notifications", (self.notifications_check, self.check_box, self.sound_button)),
-            ("ActivityWatch", (self.activitywatch_check, break_row)),
+            ("ActivityWatch", (self.activitywatch_check, aw_mode_row, self.aw_url_row, break_row)),
             ("Appearance", (self.theme_combo, self.theme_preview, self.theme_status)),
             ("Player", (self.profile_button,)),
             (
@@ -740,6 +783,10 @@ class MainWindow(QMainWindow):
             self.activitywatch_check.setEnabled(False)
             if hasattr(self, "break_combo"):
                 self.break_combo.setEnabled(False)
+            if hasattr(self, "aw_mode_combo"):
+                self.aw_mode_combo.setEnabled(False)
+            if hasattr(self, "aw_url_field"):
+                self.aw_url_field.setEnabled(False)
             tooltip += f"\n\nUnavailable: {support.reason}"
         else:
             self.activitywatch_check.setChecked(get_provider().is_enabled())
@@ -1125,6 +1172,71 @@ class MainWindow(QMainWindow):
         else:
             self._stop_notifier()
 
+    def _sync_aw_mode_controls(self) -> None:
+        """Reflect the provider's current mode/URL in the AW settings controls."""
+        if not hasattr(self, "aw_mode_combo"):
+            return
+        provider = get_provider()
+        self.aw_mode_combo.blockSignals(True)
+        idx = self.aw_mode_combo.findData(provider.mode)
+        if idx >= 0:
+            self.aw_mode_combo.setCurrentIndex(idx)
+        self.aw_mode_combo.blockSignals(False)
+        if hasattr(self, "aw_url_field"):
+            self.aw_url_field.setText(
+                getattr(provider, "base_url", "") or DEFAULT_EXTERNAL_URL
+            )
+            external = provider.mode == MODE_EXTERNAL
+            self.aw_url_field.setVisible(external)
+            if hasattr(self, "aw_url_row"):
+                self.aw_url_row.setVisible(external)
+
+    def _on_aw_mode_changed(self, _index: int) -> None:
+        mode = self.aw_mode_combo.currentData()
+        enabled = self.activitywatch_check.isChecked()
+        if mode == MODE_OFF:
+            provider = get_provider()
+            if provider.mode == MODE_MANAGED:
+                provider.disable()
+            set_aw_mode(MODE_OFF, enabled=False)
+            self.activitywatch_check.blockSignals(True)
+            self.activitywatch_check.setChecked(False)
+            self.activitywatch_check.blockSignals(False)
+            self._sync_aw_mode_controls()
+            return
+        if mode == MODE_EXTERNAL:
+            url = self.aw_url_field.text().strip().rstrip("/")
+            if not url.startswith(("http://", "https://")):
+                QMessageBox.warning(
+                    self,
+                    "Invalid address",
+                    "Enter an http:// or https:// address.",
+                )
+                self._sync_aw_mode_controls()
+                return
+            set_aw_mode(MODE_EXTERNAL, url, enabled=enabled)
+            if enabled:
+                self._toggle_activitywatch(True)
+            self._sync_aw_mode_controls()
+            return
+        set_aw_mode(MODE_MANAGED, enabled=enabled)
+        if enabled:
+            self._toggle_activitywatch(True)
+        self._sync_aw_mode_controls()
+
+    def _on_aw_url_edited(self) -> None:
+        if not hasattr(self, "aw_mode_combo"):
+            return
+        if self.aw_mode_combo.currentData() != MODE_EXTERNAL:
+            return
+        url = self.aw_url_field.text().strip().rstrip("/")
+        if not url.startswith(("http://", "https://")):
+            self._sync_aw_mode_controls()
+            return
+        set_aw_mode(
+            MODE_EXTERNAL, url, enabled=self.activitywatch_check.isChecked()
+        )
+
     def _toggle_activitywatch(self, enabled: bool) -> None:
         if enabled:
             support = aw_support_status()
@@ -1242,6 +1354,7 @@ class MainWindow(QMainWindow):
         self.activitywatch_check.blockSignals(True)
         self.activitywatch_check.setChecked(True)
         self.activitywatch_check.blockSignals(False)
+        self._sync_aw_mode_controls()
         if not probe_server(url, timeout=2.0):
             QMessageBox.information(
                 self,
@@ -1285,6 +1398,7 @@ class MainWindow(QMainWindow):
         self.activitywatch_check.blockSignals(True)
         self.activitywatch_check.setChecked(True)
         self.activitywatch_check.blockSignals(False)
+        self._sync_aw_mode_controls()
         if ext_status == "needs_relogin":
             QMessageBox.information(
                 self,
