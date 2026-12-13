@@ -22,12 +22,12 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 
 - **Task Management** — Add, edit, complete, and drag to reorder quests with deadlines. Your drag order is saved and used as the display order.
 - **Priority Engine** — Context-aware scoring (PRESSURE / GROWTH / RECOVERY) of what to work on next.
-- **NLP Vectorizer** — `all-MiniLM-L6-v2` persona vectors built from your responses and task history, with temporal decay.
+- **Embeddings (goal matching)** — `all-MiniLM-L6-v2` embeds your goals and task titles to link quests to goals and feed the priority engine.
 - **AI Chatbot** — Talk to the System, an AI mentor with task-aware tools, streaming replies, and live markdown. It asks before adding a quest you didn't explicitly request.
 - **Your Choice of Model** — Google Gemini, Ollama, LM Studio, OpenRouter, Groq, Together AI, or any OpenAI-compatible endpoint. Switch models from the chat panel.
 - **Document Attachments** — Attach or drag in a PDF, DOCX, HTML, or text file and review the tasks found in it before they're added. Scanned PDFs are read with OCR.
 - **Google Tasks Sync** — Import your Google Tasks as quests. Opt-in from Settings.
-- **Daily Intel** — A personalized daily briefing from trusted technology and industry feeds, organized by your persona, active quests, and general discovery. Includes explainable relevance, AI or local summaries, feedback controls, and offline caching.
+- **Daily Intel** — A personalized daily briefing from trusted technology and industry feeds, organized by your active quests and general discovery. Includes explainable relevance, AI or local summaries, feedback controls, and offline caching.
 - **Desktop Reminders** — Notifications drawn by the app as styled Qt popups, with custom notification sounds. They are not OS-native notifications.
 - **Background Reminder** — An hourly notifier that keeps you on track, with its own on/off switch.
 - **ActivityWatch Tracking** — Optional local window and AFK tracking through a bundled, checksum-verified ActivityWatch server. The **Activity** window shows a local digital-wellbeing dashboard: an app-share donut, a stacked day band, continuous app-level session rows with quiet away time, expandable title detail, and separate focus and active time. A configurable break threshold stitches short pauses into continuous sessions, and window-title changes stay inside one session instead of fragmenting the timeline. Data never reaches the chatbot and is private to your user. Works on GNOME, Plasma, sway, Hyprland and X11 desktops. See [ActivityWatch Tracking](https://github.com/sproutcake23/System-SL/wiki/ActivityWatch).

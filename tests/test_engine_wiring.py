@@ -100,8 +100,9 @@ def test_make_embedder_wraps_model_as_goal_engine_embedder():
     assert vec == pytest.approx([0.6, 0.8, 0.0])
 
 
-def test_goals_start_empty_even_if_legacy_persona_exists(isolated):
-    # Legacy persona.json must NOT be auto-migrated into goals.json.
+def test_goals_start_empty_and_persona_file_is_ignored(isolated):
+    # persona.json is no longer read by anything; it must NOT be auto-migrated
+    # into goals.json.
     (isolated / "persona.json").write_text(
         json.dumps({"responses": [{"answer": "Python", "impact": 3}]}),
         encoding="utf-8",

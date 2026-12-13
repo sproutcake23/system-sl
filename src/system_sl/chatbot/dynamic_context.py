@@ -1,7 +1,7 @@
 """The CONTEXT block that is injected into the System's prompt every turn.
 
-The block carries the three things the model cannot guess: the current date
-and time, who the Player is, and what the Player is working on. It is
+The block carries the things the model cannot guess: the current date
+and time, the Player's goals, and what the Player is working on. It is
 rebuilt for every model call and appended to the *system* message — never to
 the Player's message. Anything written into a user message is stored in the
 conversation history forever, and this block changes every turn.
@@ -20,22 +20,8 @@ logger = logging.getLogger(__name__)
 # now?" without pasting the whole task list into every prompt.
 TOP_TASK_COUNT = 5
 
-# The persona answers, with the label each one gets in the summary.
-_PERSONA_LABELS = {
-    "IDENTITY": "ambition",
-    "ACADEMIC": "studies",
-    "SKILLS": "skills",
-    "ACTIONS": "wants to spend time on",
-    "PROJECTS": "likes building",
-    "MILESTONE": "main objective",
-    "COGNITION": "enjoys solving",
-    "HABITS": "daily habits",
-    "INDUSTRY": "target industries",
-    "VALUES": "values",
-}
-
-# A persona summary is a summary: keep it short enough to read at a glance.
-MAX_PERSONA_CHARS = 700
+# A goals summary is a summary: keep it short enough to read at a glance.
+MAX_GOALS_CHARS = 700
 
 # Quadrant -> priority label, from the ranking engine's output.
 _QUADRANT_PRIORITIES = {
@@ -47,51 +33,8 @@ _QUADRANT_PRIORITIES = {
 
 
 # =============================================================================
-# PERSONA
+# GOALS
 # =============================================================================
-
-def summarize_persona(data: Any) -> str:
-    """Turn the raw persona file into a short, readable summary.
-
-    The persona file is a list of question/answer pairs. The model does not
-    need the questionnaire, it needs the answers.
-    """
-    if not isinstance(data, dict) or not data:
-        return "No player profile on file yet."
-
-    name = str(data.get("player_name") or "").strip()
-    responses = data.get("responses")
-    parts: list[str] = []
-
-    if isinstance(responses, list):
-        for item in responses:
-            if not isinstance(item, dict):
-                continue
-            answer = str(item.get("answer") or "").strip()
-            if not answer:
-                continue
-            label = _PERSONA_LABELS.get(str(item.get("category") or "").strip().upper())
-            parts.append(f"{label}: {answer}" if label else answer)
-
-    if not parts:
-        return f"{name} — no answers recorded yet." if name else "No player profile on file yet."
-
-    summary = "; ".join(parts)
-    if len(summary) > MAX_PERSONA_CHARS:
-        summary = summary[: MAX_PERSONA_CHARS - 1].rstrip() + "…"
-    return f"{name} — {summary}" if name else summary
-
-
-def load_persona_summary() -> str:
-    """Read the persona file and summarize it."""
-    try:
-        from system_sl.utils import load_data, get_tasks_file_path
-
-        return summarize_persona(load_data(get_tasks_file_path("persona.json")))
-    except Exception:
-        logger.debug("could not read the persona file", exc_info=True)
-        return "No player profile on file yet."
-
 
 def load_goals_summary() -> str:
     """Return a concise summary of active atomic goals from ``goals.json``."""
@@ -106,8 +49,8 @@ def load_goals_summary() -> str:
         return "none set"
     parts = [f"{g.text} (impact {g.impact}/5)" for g in goals]
     summary = "; ".join(parts)
-    if len(summary) > MAX_PERSONA_CHARS:
-        summary = summary[: MAX_PERSONA_CHARS - 1].rstrip() + "…"
+    if len(summary) > MAX_GOALS_CHARS:
+        summary = summary[: MAX_GOALS_CHARS - 1].rstrip() + "…"
     return summary
 
 
@@ -258,7 +201,6 @@ def build_context_block(
     lines = [
         "[CONTEXT — the Player's current state, refreshed every turn]",
         f"Now: {moment.strftime('%Y-%m-%d %H:%M')} ({moment.strftime('%A')})",
-        f"Persona: {load_persona_summary()}",
         f"Goals: {load_goals_summary()}",
     ]
     mode_line = _priority_mode_summary()

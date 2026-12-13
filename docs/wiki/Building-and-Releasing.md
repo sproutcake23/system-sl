@@ -27,7 +27,7 @@ uv run python packaging/appimage/build-appimage.py
 
 ## Preparing a release
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`), not by hand. The workflow downloads `all-MiniLM-L6-v2` into `vendor/models/all-MiniLM-L6-v2` before PyInstaller runs, so the persona engine works offline.
+Releases are built by GitHub Actions (`.github/workflows/release.yml`), not by hand. The workflow downloads `all-MiniLM-L6-v2` into `vendor/models/all-MiniLM-L6-v2` before PyInstaller runs, so the embedding engine works offline.
 
 1. Bump `__version__` in `src/system_sl/__init__.py` in a `chore: bump version to X.Y.Z` pull request. `pyproject.toml` reads the version from there.
 2. After it merges, push a `vX.Y.Z` tag:

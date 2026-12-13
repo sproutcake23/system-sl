@@ -98,9 +98,9 @@ reverse-DNS ids such as `org.gnome.Papers` or `com.spotify.Client` are shown as
 
 Activity data never reaches an AI model:
 
-- The chatbot's tool list is fixed to tasks, goals and the Player profile; it
-  has no filesystem or activity tool.
-- The per-turn context block contains the date, persona and top quests only.
+- The chatbot's tool list is fixed to tasks and goals; it has no filesystem
+  or activity tool.
+- The per-turn context block contains the date, goals and top quests only.
 - Attaching a file from the ActivityWatch data directory is refused before
   extraction, including through a symlink.
 - The derived index is private to the owner (`0700` directory, `0600` files).

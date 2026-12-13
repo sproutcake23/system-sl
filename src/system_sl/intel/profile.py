@@ -1,6 +1,6 @@
-"""Persona and active-task signals for Daily Intel.
+"""Active-task signal for Daily Intel.
 
-Both sources are optional. Nothing here raises for missing, corrupt, empty or
+The source is optional. Nothing here raises for missing, corrupt, empty or
 incomplete data: the recommendation engine is told whether a signal is usable
 and adapts its weights accordingly.
 """
@@ -13,16 +13,15 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Iterable
 
-from system_sl.intel.topics import TOPIC_KEYWORDS, classify, terms, tokenize
+from system_sl.intel.topics import terms
 from system_sl.utils.paths import get_tasks_file_path
 
-EXPECTED_PERSONA_ANSWERS = 10
 EXPIRED_TASK_GRACE_DAYS = 30
 
-# Generic English words that carry little topical signal. A persona answer like
-# "I want to build better habits and learn to work with people" should not make
-# "Meta lays off people to build better tools" look like a personal match.
-PERSONA_STOPWORDS = frozenset({
+# Generic English words that carry little topical signal. A quest like
+# "Build a better planner and learn to work with people" should not make
+# "Meta lays off people to build better tools" look like a quest match.
+SIGNAL_STOPWORDS = frozenset({
     "build", "builds", "building", "built",
     "better", "best", "good", "great", "bad", "worst",
     "people", "person", "persons",
@@ -89,19 +88,6 @@ PERSONA_STOPWORDS = frozenset({
 
 
 @dataclass
-class PersonaSignal:
-    """Weighted interests derived from the player's persona answers."""
-
-    available: bool = False
-    complete: bool = False
-    text: str = ""
-    keywords: dict[str, float] = field(default_factory=dict)
-    topics: set[str] = field(default_factory=set)
-    answers: list[str] = field(default_factory=list)
-    error: str | None = None
-
-
-@dataclass
 class TaskSignal:
     """Active quests and their weighted terms."""
 
@@ -128,86 +114,14 @@ def _read_json(path: Path | str | None, default):
 def _add_terms(profile: dict[str, float], text: str, weight: float) -> None:
     for term in terms(text):
         words = term.split()
-        if term in PERSONA_STOPWORDS or all(
-            word in PERSONA_STOPWORDS for word in words
+        if term in SIGNAL_STOPWORDS or all(
+            word in SIGNAL_STOPWORDS for word in words
         ):
             # A bigram made only of generic words ("build better", "work
             # people") carries no more signal than its parts.
             continue
         old = profile.get(term, 0.0)
         profile[term] = max(old, weight) if " " in term else old + weight
-
-
-def _topic_matches(text: str) -> set[str]:
-    normalized = " ".join(tokenize(text))
-    token_set = set(tokenize(text))
-    found: set[str] = set()
-    for topic, keywords in TOPIC_KEYWORDS.items():
-        for keyword in keywords:
-            if " " in keyword:
-                if keyword in normalized:
-                    found.add(topic)
-                    break
-            elif keyword in token_set:
-                found.add(topic)
-                break
-    return found
-
-
-def load_persona_signal(persona_path: str | Path | None = None) -> PersonaSignal:
-    """Load the optional persona profile into a weighted keyword signal."""
-    path = Path(persona_path) if persona_path else Path(get_tasks_file_path("persona.json"))
-    data = _read_json(path, None)
-    if not isinstance(data, dict):
-        return PersonaSignal(error=None if not path.exists() else "persona.json is unreadable")
-
-    responses = data.get("responses")
-    if not isinstance(responses, list):
-        return PersonaSignal(error="persona.json has no responses")
-
-    answers: list[str] = []
-    keywords: dict[str, float] = {}
-    topics: set[str] = set()
-    non_empty = 0
-
-    for response in responses:
-        if not isinstance(response, dict):
-            continue
-        answer = response.get("answer")
-        if not isinstance(answer, str):
-            continue
-        answer = " ".join(answer.split())
-        if len(answer) < 2:
-            continue
-        non_empty += 1
-        try:
-            impact = max(1, min(3, int(response.get("impact", 1))))
-        except (TypeError, ValueError):
-            impact = 1
-
-        answers.append(answer)
-        # Repeating the answer by impact mirrors the existing vectorizer's
-        # weighting while keeping matching cheap.
-        _add_terms(keywords, answer, float(impact))
-        category = response.get("category")
-        if isinstance(category, str) and category.strip():
-            _add_terms(keywords, category, 0.75)
-        topics.update(_topic_matches(answer))
-        _, confidence = classify(answer)
-        if confidence >= 30:
-            topic, _ = classify(answer)
-            if topic:
-                topics.add(topic)
-
-    available = bool(answers and keywords)
-    return PersonaSignal(
-        available=available,
-        complete=non_empty >= EXPECTED_PERSONA_ANSWERS,
-        text=" ".join(answers),
-        keywords=keywords,
-        topics=topics,
-        answers=answers,
-    )
 
 
 def _parse_deadline(value: object) -> date | None:
@@ -294,15 +208,9 @@ def load_task_signal(
     )
 
 
-def profile_context(persona: PersonaSignal, tasks: TaskSignal, preferred_topics: Iterable[str] = ()) -> str:
+def profile_context(tasks: TaskSignal, preferred_topics: Iterable[str] = ()) -> str:
     """Build a short, human-readable context block for LLM summaries."""
     parts: list[str] = []
-    if persona.available:
-        interests = [answer for answer in persona.answers[:5] if answer]
-        if interests:
-            parts.append("Persona interests: " + "; ".join(interests))
-        if persona.topics:
-            parts.append("Inferred topics: " + ", ".join(sorted(persona.topics)[:8]))
     if tasks.available:
         parts.append("Active quests: " + "; ".join(tasks.labels[:5]))
     topics = [topic for topic in preferred_topics if topic]

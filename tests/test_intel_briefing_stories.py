@@ -81,7 +81,6 @@ class BriefingTestCase(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.store = IntelStore(self.root)
-        self.persona_path = self.root / "persona.json"
         self.tasks_path = self.root / "tasks.json"
         self.completed_path = self.root / "completed_tasks.json"
         self.tasks_path.write_text("[]", encoding="utf-8")
@@ -94,7 +93,6 @@ class BriefingTestCase(unittest.TestCase):
             fetcher=fetcher or FakeFetcher(default_articles()),
             summarizer=kwargs.pop("summarizer", FakeSummarizer()),
             now=lambda: NOW,
-            persona_path=str(self.persona_path),
             tasks_path=str(self.tasks_path),
             completed_path=str(self.completed_path),
             sources=sources,

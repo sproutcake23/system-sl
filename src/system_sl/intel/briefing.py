@@ -18,13 +18,7 @@ from system_sl.intel.constants import (
 )
 from system_sl.intel.extraction import STATUS_EXCERPT, STATUS_FULL, ContentExtractor
 from system_sl.intel.health import SourceHealthTracker, success_rate
-from system_sl.intel.profile import (
-    PersonaSignal,
-    TaskSignal,
-    load_persona_signal,
-    load_task_signal,
-    profile_context,
-)
+from system_sl.intel.profile import TaskSignal, load_task_signal, profile_context
 from system_sl.intel.registry import SourceRegistry
 from system_sl.intel.scoring import collect_history, score_article, select_briefing
 from system_sl.intel.sources import (
@@ -39,7 +33,7 @@ from system_sl.intel.storage import IntelStore
 from system_sl.intel.summaries import SummaryEngine, fallback_summary
 from system_sl.intel.topics import TOPICS, topic_preference
 
-_EMPTY_SECTIONS = {"persona": [], "tasks": [], "general": []}
+_EMPTY_SECTIONS = {"tasks": [], "general": []}
 
 
 class BriefingService:
@@ -52,7 +46,6 @@ class BriefingService:
         fetcher=None,
         summarizer=None,
         now=None,
-        persona_path: str | None = None,
         tasks_path: str | None = None,
         completed_path: str | None = None,
         sources: Iterable[NewsSource] | None = None,
@@ -64,7 +57,6 @@ class BriefingService:
         self.fetcher = fetcher or fetch_all
         self.summarizer = summarizer or SummaryEngine(self.store)
         self._now = now or (lambda: datetime.now().astimezone())
-        self.persona_path = persona_path
         self.tasks_path = tasks_path
         self.completed_path = completed_path
         # An explicit ``sources`` tuple (tests, embedders) pins the catalog.
@@ -245,7 +237,7 @@ class BriefingService:
         return False
 
     def reset_preferences(self) -> None:
-        """Clear news feedback and selected topics. Never touches the persona."""
+        """Clear news feedback and selected topics."""
         self.store.reset_feedback()
         self.store.update_config(preferred_topics=[])
         self.store.clear_summaries()
@@ -328,7 +320,6 @@ class BriefingService:
             if cached is not None:
                 return cached
 
-        persona = load_persona_signal(self.persona_path)
         tasks = load_task_signal(
             self.tasks_path,
             self.completed_path,
@@ -337,9 +328,6 @@ class BriefingService:
         feedback = self.store.load_feedback()
         articles = self.store.load_articles()
         warnings: list[str] = []
-        if persona.error:
-            warnings.append("Your Player Profile could not be read; showing broader intelligence.")
-
         sources = [
             source
             for source in self.all_sources()
@@ -388,7 +376,7 @@ class BriefingService:
                 warnings=warnings + [
                     "No news could be collected. Check your connection or enable another source."
                 ],
-                meta=self._meta(persona, tasks, articles, sources, errors, fetch_state),
+                meta=self._meta(tasks, articles, sources, errors, fetch_state),
             )
 
         # Group coverage of the same event before scoring, so one story is not
@@ -409,7 +397,6 @@ class BriefingService:
         scored = [
             score_article(
                 cluster["article"],
-                persona,
                 tasks,
                 preferred_topics=config.get("preferred_topics", []),
                 feedback=feedback,
@@ -421,7 +408,6 @@ class BriefingService:
         ]
         sections = select_briefing(
             scored,
-            has_persona=persona.available,
             has_tasks=tasks.available,
             max_articles=config.get("max_articles", 9),
         )
@@ -438,10 +424,10 @@ class BriefingService:
                 warnings=warnings + [
                     "No suitable articles were found for your current preferences."
                 ],
-                meta=self._meta(persona, tasks, articles, sources, errors, fetch_state),
+                meta=self._meta(tasks, articles, sources, errors, fetch_state),
             )
 
-        context = profile_context(persona, tasks, config.get("preferred_topics", []))
+        context = profile_context(tasks, config.get("preferred_topics", []))
         entries = [entry for section in sections.values() for entry in section]
         sources_by_id = {source.id: source for source in sources}
         content_by_id: dict[str, dict] = {}
@@ -500,7 +486,6 @@ class BriefingService:
             try:
                 summary = self.summarizer.summarize(
                     material,
-                    persona=persona,
                     tasks=tasks,
                     preferred_topics=config.get("preferred_topics", []),
                     score=score,
@@ -511,7 +496,6 @@ class BriefingService:
                 summary = fallback_summary(
                     material,
                     score=score,
-                    persona=persona,
                     tasks=tasks,
                     preferred_topics=config.get("preferred_topics", []),
                 )
@@ -519,7 +503,6 @@ class BriefingService:
                 summary = fallback_summary(
                     material,
                     score=score,
-                    persona=persona,
                     tasks=tasks,
                     preferred_topics=config.get("preferred_topics", []),
                 )
@@ -553,7 +536,7 @@ class BriefingService:
             for entry in entries
             if isinstance(entry.get("story"), dict) and entry["story"].get("size", 1) > 1
         ]
-        meta = self._meta(persona, tasks, articles, sources, errors, fetch_state)
+        meta = self._meta(tasks, articles, sources, errors, fetch_state)
         meta["stories"] = len(clusters)
         meta["stories_merged"] = sum(
             max(0, int(cluster.get("size", 1)) - 1) for cluster in clusters
@@ -709,7 +692,6 @@ class BriefingService:
 
     def _meta(
         self,
-        persona: PersonaSignal,
         tasks: TaskSignal,
         articles: list[dict],
         sources: list[NewsSource],
@@ -721,8 +703,6 @@ class BriefingService:
         except Exception:
             llm_available = False
         return {
-            "persona": persona.available,
-            "persona_complete": persona.complete,
             "tasks": tasks.available,
             "task_count": len(tasks.tasks),
             "llm": llm_available,
@@ -747,8 +727,6 @@ class BriefingService:
             "sections": {key: [] for key in _EMPTY_SECTIONS},
             "warnings": list(warnings or []),
             "meta": meta or {
-                "persona": False,
-                "persona_complete": False,
                 "tasks": False,
                 "task_count": 0,
                 "llm": False,

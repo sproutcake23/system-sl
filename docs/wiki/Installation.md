@@ -63,7 +63,7 @@ All local data lives in a platform-native directory:
 | Linux/macOS | `~/.config/system-sl/`        |
 | Windows   | `%APPDATA%\system-sl\`        |
 
-This directory holds your tasks (`tasks.json`), persona (`persona.json`), completed tasks, notifications sounds (`sounds/`), and, if you set up your own Google OAuth client, `credentials.json`.
+This directory holds your tasks (`tasks.json`), completed tasks, notification sounds (`sounds/`), and, if you set up your own Google OAuth client, `credentials.json`.
 
 API keys and Google sign-in tokens go in your system keyring instead. If no keyring is available, they're kept in an encrypted file in this directory.
 

@@ -115,7 +115,7 @@ TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
 TOPICS: tuple[str, ...] = tuple(TOPIC_KEYWORDS.keys())
 
 # Topics that deserve extra weight in general discovery, even when the player
-# has no persona or tasks.
+# has no tasks.
 HIGH_IMPACT_TOPICS = frozenset({
     "AI & Machine Learning",
     "Cybersecurity",

@@ -13,7 +13,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Optional
 
-from system_sl.intel.profile import PersonaSignal, TaskSignal, profile_context
+from system_sl.intel.profile import TaskSignal, profile_context
 from system_sl.intel.topics import strip_html
 
 SUMMARY_KEYS = ("what_happened", "why_it_matters", "what_can_you_learn", "potential_action")
@@ -98,7 +98,6 @@ def fallback_summary(
     article: dict,
     *,
     score: dict | None = None,
-    persona: PersonaSignal | None = None,
     tasks: TaskSignal | None = None,
     preferred_topics: tuple[str, ...] | list[str] = (),
 ) -> dict:
@@ -128,7 +127,7 @@ def fallback_summary(
         personalized = True
     elif matched_terms:
         why = (
-            "This matches interests in your Player Profile ("
+            "This matches terms from your active quests ("
             + ", ".join(matched_terms[:4])
             + "). It is included because it overlaps with what you are already following."
         )
@@ -136,11 +135,6 @@ def fallback_summary(
     elif category in topics:
         why = f"This falls under one of your selected topics: {category}."
         personalized = True
-    elif persona is not None and persona.available:
-        why = (
-            "This is a general industry update rather than a direct match for your profile. "
-            "It is included because it is recent and from a reliable source."
-        )
     elif tasks is not None and tasks.available:
         why = (
             "This is outside your active quests and is included as broader industry context."
@@ -148,7 +142,7 @@ def fallback_summary(
     else:
         why = (
             "This is a general technology and industry update. It is included because it is "
-            "recent and from a reliable source, not because it matches a personal profile."
+            "recent and from a reliable source, not because it matches your active quests."
         )
 
     learn = (
@@ -247,10 +241,10 @@ class SummaryEngine:
             matched = ", ".join(score.get("matched_terms") or []) or "none"
             matched_quest = score.get("matched_task") or "none"
             player_context = context[:MAX_PROFILE_CONTEXT] or (
-                "No persona or active quests are available."
+                "No active quests or selected topics are available."
             )
         else:
-            # The model endpoint is remote, so no persona, quest or topic
+            # The model endpoint is remote, so no quest or topic
             # context leaves this machine.
             matched = "none"
             matched_quest = "none"
@@ -267,7 +261,7 @@ details, quotes or conclusions that are not present.
 
 Return ONLY a JSON object with these keys:
 - "what_happened": 1–3 factual sentences based on the supplied material.
-- "why_it_matters": how it relates to the player's profile/quests, or why it
+- "why_it_matters": how it relates to the player's quests or selected topics, or why it
   matters as a general industry development. If it is not personal, say so.
 - "what_can_you_learn": useful concepts worth exploring.
 - "potential_action": one sensible next step, or "No action required".
@@ -277,7 +271,7 @@ Source: {source}
 Category: {category}
 Title: {title}
 {material}
-Matched profile terms: {matched}
+Matched quest terms: {matched}
 Matched active quest: {matched_quest}
 
 PLAYER CONTEXT
@@ -286,7 +280,7 @@ PLAYER CONTEXT
 
     @staticmethod
     def _include_profile(config) -> bool:
-        """Persona/quest context may only go to a model on this machine."""
+        """Quest/topic context may only go to a model on this machine."""
         from system_sl.chatbot.config import _is_local_endpoint
 
         return _is_local_endpoint(getattr(config, "base_url", ""))
@@ -329,7 +323,6 @@ PLAYER CONTEXT
         self,
         article: dict,
         *,
-        persona: PersonaSignal,
         tasks: TaskSignal,
         preferred_topics: tuple[str, ...] | list[str] = (),
         score: dict | None = None,
@@ -343,7 +336,7 @@ PLAYER CONTEXT
         is false the factual local fallback is used.
         """
         score = score or {}
-        context = context if context is not None else profile_context(persona, tasks, preferred_topics)
+        context = context if context is not None else profile_context(tasks, preferred_topics)
         content = " ".join(str(article.get("content") or "").split())
         content_status = str(
             article.get("content_status") or ("full" if content else "excerpt")
@@ -374,7 +367,6 @@ PLAYER CONTEXT
             summary = fallback_summary(
                 article,
                 score=score,
-                persona=persona,
                 tasks=tasks,
                 preferred_topics=preferred_topics,
             )

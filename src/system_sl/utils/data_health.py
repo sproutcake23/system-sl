@@ -27,10 +27,6 @@ _FILE_DESCRIPTIONS: dict[str, tuple[str, str]] = {
     ),
     "llm_config.json": ("Chat settings", "Default chat settings are being used."),
     "settings.json": ("Settings", "Default settings are being used."),
-    "persona.json": (
-        "Player profile",
-        "Tasks are ranked without a player profile until it is restored.",
-    ),
 }
 _GENERIC_DESCRIPTION = ("Data file", "Default values are being used instead.")
 

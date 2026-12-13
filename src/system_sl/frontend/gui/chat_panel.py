@@ -4010,7 +4010,6 @@ class ChatPanel(QWidget):
             "remove_goal": "Removing goal…",
             "snooze_goal": "Snoozing goal reminders…",
             "propose_goals_batch": "Proposing goals from document…",
-            "read_persona": "Reading your profile…",
             "web_search": "Searching the web…",
             "web_fetch": "Reading web page…",
             "deep_research": "Deep Research crawl…",

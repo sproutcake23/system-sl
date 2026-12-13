@@ -41,9 +41,8 @@ from system_sl.intel.topics import TOPICS
 from system_sl.services.intel_scheduler import IntelRefreshWorker
 
 SECTION_META = (
-    ("persona", "01", "Relevant to Your Journey", "Intelligence aligned with your Player Profile and long-term goals."),
-    ("tasks", "02", "Relevant to Your Active Quests", "Developments connected to the work currently on your board."),
-    ("general", "03", "Beyond Your Horizon", "Important discoveries and industry shifts worth knowing, even outside your path."),
+    ("tasks", "01", "Relevant to Your Active Quests", "Developments connected to the work currently on your board."),
+    ("general", "02", "Beyond Your Horizon", "Important discoveries and industry shifts worth knowing, even outside your path."),
 )
 
 CONTENT_STATUS_META = {
@@ -389,7 +388,7 @@ class IntelPreferencesDialog(QDialog):
         root.setSpacing(10)
 
         intro = _label(
-            "Choose what the SYSTEM should watch. Personalization from your Player Profile and active quests "
+            "Choose what the SYSTEM should watch. Personalization from your active quests "
             "is optional; general discovery works on its own.",
             "intelMeta",
         )
@@ -401,7 +400,7 @@ class IntelPreferencesDialog(QDialog):
         self.ai_summaries_check = QCheckBox("Use AI summaries")
         self.ai_summaries_check.setToolTip(
             "Send article text to your configured chatbot provider for a written summary.\n"
-            "Persona and quest context is only sent when the provider runs on this machine."
+            "Quest and topic context is only sent when the provider runs on this machine."
         )
         root.addWidget(self.ai_summaries_check)
         root.addWidget(
@@ -888,18 +887,11 @@ class DailyIntelWindow(QWidget):
 
     def _update_suggestion(self, meta: dict) -> None:
         meta = meta if isinstance(meta, dict) else {}
-        has_persona = bool(meta.get("persona"))
-        has_tasks = bool(meta.get("tasks"))
-        if has_persona and has_tasks:
+        if meta.get("tasks"):
             self.suggestion.setVisible(False)
             return
 
-        if not has_persona and not has_tasks:
-            text = "Add your persona and active quests to receive personalized intelligence."
-        elif not has_persona:
-            text = "Add your persona to align this briefing with your long-term goals."
-        else:
-            text = "Add active quests to connect intelligence to the work in front of you."
+        text = "Add active quests to connect intelligence to the work in front of you."
         self.suggestion_label.setText(text)
         self.suggestion.setVisible(True)
 

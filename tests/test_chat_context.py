@@ -87,7 +87,7 @@ def _system_text(messages) -> str:
 # =============================================================================
 
 def test_context_block_is_in_the_system_prompt_not_the_user_message(config_dir):
-    """The date, the persona and the tasks travel in the system message."""
+    """The date, the goals and the tasks travel in the system message."""
     agent, model = _agent(AIMessage(content="hello"))
     session = ChatSession(thread_id="conv-context", agent=agent)
 
@@ -96,7 +96,7 @@ def test_context_block_is_in_the_system_prompt_not_the_user_message(config_dir):
     prompt = _system_text(model.seen[-1])
     assert "[CONTEXT" in prompt
     assert "Now:" in prompt
-    assert "Persona:" in prompt
+    assert "Goals:" in prompt
     assert "[/CONTEXT]" in prompt
 
     # The Player's message is exactly what they typed.
@@ -128,36 +128,17 @@ def test_context_block_refreshes_between_turns(config_dir):
     assert tomorrow.strftime("%Y-%m-%d") in block
 
 
-def test_read_persona_returns_a_summary_not_raw_json(config_dir, monkeypatch):
-    """The persona tool answers with prose, not the whole profile file."""
-    import json
-
+def test_read_persona_is_gone():
+    """The persona layer was removed; the CONTEXT block carries goals/tasks."""
     from system_sl.chatbot import system as system_mod
 
-    (config_dir / "persona.json").write_text(
-        json.dumps(
-            {
-                "version": "1.0",
-                "player_name": "tester",
-                "responses": [
-                    {"category": "IDENTITY", "answer": "ship things"},
-                    {"category": "VALUES", "answer": "honesty"},
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(
-        system_mod, "get_tasks_file_path", lambda name: str(config_dir / name)
-    )
+    names = {getattr(tool, "name", "") for tool in SYSTEM_TOOLS}
+    assert "read_persona" not in names
+    assert not hasattr(system_mod, "read_persona")
 
-    summary = system_mod.read_persona.invoke({})
-    assert "tester" in summary
-    assert "ship things" in summary
-    assert "honesty" in summary
-    # The questionnaire itself is not useful to the model.
-    assert "IDENTITY" not in summary
-    assert "responses" not in summary
+    from system_sl.chatbot.system_prompts import SYSTEM_MENTOR_PROMPT
+
+    assert "read_persona" not in SYSTEM_MENTOR_PROMPT
 
 
 def test_read_user_info_is_gone():
@@ -503,10 +484,6 @@ def test_system_prompt_has_a_tool_policy():
 
     assert "Tool policy:" in SYSTEM_MENTOR_PROMPT
     assert "Only call" in SYSTEM_MENTOR_PROMPT
-    # The old line is gone.
-    assert "Read persona and current tasks before giving substantive advice" not in (
-        SYSTEM_MENTOR_PROMPT
-    )
 
 
 def test_a_casual_question_triggers_no_tool_call(config_dir):

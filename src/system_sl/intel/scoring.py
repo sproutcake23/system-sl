@@ -2,12 +2,12 @@
 
 The initial formula is::
 
-    R = 0.40P + 0.30T + 0.15F + 0.10S + 0.05N
+    R = 0.50T + 0.25F + 0.17S + 0.08N
 
-P, T, F, S and N are all 0–100. When the player has no persona or no active
-quests, the unavailable component is dropped and the remaining weights are
-renormalized. A missing profile therefore does not lower every article's score;
-it simply stops being part of the decision.
+T, F, S and N are all 0–100. When the player has no active quests, the T
+component is dropped and the remaining weights are renormalized. A missing
+task list therefore does not lower every article's score; it simply stops
+being part of the decision.
 """
 
 from __future__ import annotations
@@ -16,12 +16,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
-from system_sl.intel.profile import PersonaSignal, TaskSignal, matched_task
+from system_sl.intel.profile import TaskSignal, matched_task
 from system_sl.intel.sources import parse_published, title_similarity
 from system_sl.intel.topics import HIGH_IMPACT_TOPICS, terms, topic_preference
 
-BASE_WEIGHTS = {"P": 0.40, "T": 0.30, "F": 0.15, "S": 0.10, "N": 0.05}
-PERSONA_THRESHOLD = 30.0
+BASE_WEIGHTS = {"T": 0.30, "F": 0.15, "S": 0.10, "N": 0.05}
 TASK_THRESHOLD = 30.0
 SIMILARITY_THRESHOLD = 0.84
 
@@ -31,7 +30,6 @@ class ArticleScore:
     """One article's component scores and explanation."""
 
     article: dict
-    P: float = 0.0
     T: float = 0.0
     F: float = 0.0
     S: float = 0.0
@@ -44,7 +42,6 @@ class ArticleScore:
 
     def as_dict(self) -> dict:
         return {
-            "P": round(self.P, 2),
             "T": round(self.T, 2),
             "F": round(self.F, 2),
             "S": round(self.S, 2),
@@ -57,11 +54,9 @@ class ArticleScore:
         }
 
 
-def normalized_weights(has_persona: bool, has_tasks: bool) -> dict[str, float]:
+def normalized_weights(has_tasks: bool) -> dict[str, float]:
     """Drop unavailable components and normalize the rest to 1.0."""
     weights = dict(BASE_WEIGHTS)
-    if not has_persona:
-        weights.pop("P")
     if not has_tasks:
         weights.pop("T")
     total = sum(weights.values())
@@ -94,13 +89,11 @@ def _keyword_component(article_terms: set[str], profile: dict[str, float], scale
     return score, labels
 
 
-def _category_matches(article: dict, persona: PersonaSignal, tasks: TaskSignal) -> tuple[bool, bool]:
+def _category_matches(article: dict, tasks: TaskSignal) -> bool:
     category = article.get("category")
-    persona_match = bool(category and category in persona.topics)
-    task_match = any(
+    return any(
         task.get("category") and task.get("category") == category for task in (tasks.tasks if tasks.available else [])
     )
-    return persona_match, task_match
 
 
 def freshness_score(article: dict, now: datetime, reliability: int) -> float:
@@ -236,7 +229,6 @@ def feedback_adjustment(article: dict, feedback: dict | None) -> tuple[float, bo
 
 def score_article(
     article: dict,
-    persona: PersonaSignal,
     tasks: TaskSignal,
     *,
     preferred_topics: Iterable[str] = (),
@@ -251,17 +243,10 @@ def score_article(
         now = now.replace(tzinfo=timezone.utc)
 
     article_terms = _article_terms(article)
-    persona_score, persona_terms = _keyword_component(article_terms, persona.keywords if persona.available else {})
     task_score, task_terms = _keyword_component(article_terms, tasks.keywords if tasks.available else {}, scale=30.0)
-    persona_category, task_category = _category_matches(article, persona, tasks)
+    task_category = _category_matches(article, tasks)
 
     reasons: list[str] = []
-    if persona.available and persona_category:
-        persona_score = min(100.0, persona_score + 20.0)
-        reasons.append(f"Aligns with your profile topic: {article.get('category')}")
-    elif persona_terms:
-        reasons.append("Matches your profile: " + ", ".join(persona_terms))
-
     matched_quest = matched_task(tasks, article_terms) if tasks.available else None
     if tasks.available and task_category:
         task_score = min(100.0, task_score + 20.0)
@@ -303,10 +288,9 @@ def score_article(
     elif novelty <= 50:
         reasons.append("Similar story seen recently")
 
-    weights = normalized_weights(persona.available, tasks.available)
+    weights = normalized_weights(tasks.available)
     final = (
-        weights.get("P", 0.0) * persona_score
-        + weights.get("T", 0.0) * task_score
+        weights.get("T", 0.0) * task_score
         + weights.get("F", 0.0) * freshness
         + weights.get("S", 0.0) * reliability
         + weights.get("N", 0.0) * novelty
@@ -323,7 +307,6 @@ def score_article(
 
     score = ArticleScore(
         article=article,
-        P=persona_score,
         T=task_score,
         F=freshness,
         S=float(reliability),
@@ -331,7 +314,7 @@ def score_article(
         R=final,
         hard_negative=hidden,
         reasons=reasons[:5],
-        matched_terms=persona_terms[:4],
+        matched_terms=task_terms[:4],
         matched_task=matched_quest,
     )
     return score
@@ -381,7 +364,6 @@ def _take(
 def select_briefing(
     scores: Iterable[ArticleScore],
     *,
-    has_persona: bool,
     has_tasks: bool,
     max_articles: int = 9,
 ) -> dict[str, list[dict]]:
@@ -389,19 +371,8 @@ def select_briefing(
     candidates = [score for score in scores if not score.hard_negative]
     candidates.sort(key=lambda item: (item.R, item.F), reverse=True)
 
-    if has_persona and has_tasks:
-        persona_target = max(1, round(max_articles * 0.45))
-        task_target = max(1, round(max_articles * 0.35))
-    elif has_persona:
-        persona_target = max(1, round(max_articles * 0.65))
-        task_target = 0
-    elif has_tasks:
-        persona_target = 0
-        task_target = max(1, round(max_articles * 0.65))
-    else:
-        persona_target = 0
-        task_target = 0
-    general_target = max(0, max_articles - persona_target - task_target)
+    task_target = max(1, round(max_articles * 0.65)) if has_tasks else 0
+    general_target = max(0, max_articles - task_target)
 
     used_ids: set[str] = set()
     used_titles: list[str] = []
@@ -420,21 +391,10 @@ def select_briefing(
     else:
         max_per_source = None
 
-    persona_candidates = [
-        score for score in candidates if has_persona and score.P >= PERSONA_THRESHOLD
-    ]
     task_candidates = [
         score for score in candidates if has_tasks and score.T >= TASK_THRESHOLD
     ]
 
-    persona = _take(
-        persona_candidates,
-        persona_target,
-        used_ids,
-        used_titles,
-        source_counts=source_counts,
-        max_per_source=max_per_source,
-    )
     tasks = _take(
         task_candidates,
         task_target,
@@ -444,12 +404,12 @@ def select_briefing(
         max_per_source=max_per_source,
     )
 
-    # General discovery prefers stories that are not already personal. It has
-    # no relevance threshold: general news should exist even for a brand-new
-    # player with no profile.
+    # General discovery prefers stories that are not already quest-related. It
+    # has no relevance threshold: general news should exist even for a
+    # brand-new player with no quests.
     general_pool = sorted(
         candidates,
-        key=lambda item: (item.P >= PERSONA_THRESHOLD or item.T >= TASK_THRESHOLD, -item.R, -item.F),
+        key=lambda item: (item.T >= TASK_THRESHOLD, -item.R, -item.F),
     )
     general = _take(
         general_pool,
@@ -462,18 +422,7 @@ def select_briefing(
 
     # Shortfalls can be filled with additional strong matches in their own
     # sections, never by lowering the general section's quality or duplicating.
-    remaining = max_articles - len(persona) - len(tasks) - len(general)
-    if remaining > 0 and has_persona:
-        extra = _take(
-            persona_candidates,
-            remaining,
-            used_ids,
-            used_titles,
-            source_counts=source_counts,
-            max_per_source=max_per_source,
-        )
-        persona.extend(extra)
-        remaining -= len(extra)
+    remaining = max_articles - len(tasks) - len(general)
     if remaining > 0 and has_tasks:
         extra = _take(
             task_candidates,
@@ -496,13 +445,13 @@ def select_briefing(
                 max_per_source=max_per_source,
             )
         )
-    remaining = max_articles - len(persona) - len(tasks) - len(general)
+    remaining = max_articles - len(tasks) - len(general)
     if remaining > 0:
         # The cap is a preference, not a hard limit: never return a short
         # briefing when good candidates are still available.
         general.extend(_take(general_pool, remaining, used_ids, used_titles))
 
-    return {"persona": persona, "tasks": tasks, "general": general}
+    return {"tasks": tasks, "general": general}
 
 
 def collect_history(briefings: dict, feedback: dict, *, today: datetime, days: int = 7) -> tuple[set[str], list[str]]:

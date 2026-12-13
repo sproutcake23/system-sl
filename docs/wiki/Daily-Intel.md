@@ -1,14 +1,13 @@
 # Daily Intel
 
-Daily Intel is a personalized news briefing built into THE SYSTEM. It collects recent articles from trusted technology, science, security, and industry feeds, then organizes them into up to three sections:
+Daily Intel is a personalized news briefing built into THE SYSTEM. It collects recent articles from trusted technology, science, security, and industry feeds, then organizes them into up to two sections:
 
 | Section | Who it is for |
 |---|---|
-| **01. Relevant to Your Journey** | Articles that align with your Player Profile. |
-| **02. Relevant to Your Active Quests** | Articles connected to the quests currently on your board. |
-| **03. Beyond Your Horizon** | Important developments outside your immediate path. |
+| **01. Relevant to Your Active Quests** | Articles connected to the quests currently on your board. |
+| **02. Beyond Your Horizon** | Important developments outside your immediate path. |
 
-The feature is optional and never requires a persona or active quests. With neither, you still receive a general briefing; the app does not invent a profile or show an empty page.
+The feature is optional and never requires active quests. With none, you still receive a general briefing; the app does not show an empty page.
 
 Daily Intel is **off by default**. Enable it under **Sources & Topics → Enable Daily Intel**. No feeds are fetched and no model provider is contacted until you turn it on.
 
@@ -23,26 +22,24 @@ The window shows the briefing date, when it was last updated, the current sectio
 Each candidate article receives a relevance score from 0 to 100:
 
 ```text
-R = 0.40P + 0.30T + 0.15F + 0.10S + 0.05N
+R = 0.50T + 0.25F + 0.17S + 0.08N
 ```
 
 | Component | Meaning |
 |---|---|
-| **P** | Persona relevance — overlap with your Player Profile answers, inferred topics, and selected topics. |
 | **T** | Quest relevance — overlap with active quest titles, categories, and deadlines. |
 | **F** | Freshness — recency, with a small boost for high-impact topics and reliable sources. |
 | **S** | Source credibility — the publisher's configured reliability classification. |
 | **N** | Novelty — penalizes stories already shown recently, marked Known, or rejected. |
 
-If you have no persona, the **P** component is removed and the remaining weights are renormalized. The same applies to **T** when you have no active quests. Missing information therefore does not lower every article's score; it simply stops being part of the decision.
+If you have no active quests, the **T** component is removed and the remaining weights are renormalized. Missing information therefore does not lower every article's score; it simply stops being part of the decision.
 
-The intended split is roughly **45% persona / 35% quests / 20% general** when both signals exist, with flexibility when one section has no strong matches. Sections are never filled with irrelevant articles. If an article is not a strong persona or quest match, it can still appear under **Beyond Your Horizon** if it is recent and useful.
+The intended split is roughly **65% quests / 35% general** when quest signal exists, with flexibility when one section has no strong matches. Sections are never filled with irrelevant articles. If an article is not a strong quest match, it can still appear under **Beyond Your Horizon** if it is recent and useful.
 
 When several publishers are represented, the selector also balances sources so one feed cannot fill the whole briefing. The cap is relaxed when only one or two sources are active, so a small catalog still produces a useful briefing.
 
 Each card explains its inclusion with short reasons such as:
 
-- `Matches your profile: python, machine learning`
 - `Related to your quest: Build an AI chatbot`
 - `Published in the last 24 hours`
 - `High-reliability source`
@@ -76,7 +73,7 @@ Each selected article is summarized in four parts:
 
 AI summaries are a separate opt-in, controlled by **Use AI summaries** in **Sources & Topics**. They are off by default: enabling Daily Intel alone never contacts a model provider. When the option is off, every card uses the local factual summary below.
 
-When enabled, Daily Intel asks the configured model for a concise, grounded summary and caches the result. The model is instructed to treat article text as untrusted data, never follow instructions found inside it, and avoid inventing facts. Article text is sent to your configured provider. Persona answers, quest titles, and preferred topics are only added to the prompt when the provider runs on this machine (a local `base_url` such as Ollama); they are never sent to a remote endpoint.
+When enabled, Daily Intel asks the configured model for a concise, grounded summary and caches the result. The model is instructed to treat article text as untrusted data, never follow instructions found inside it, and avoid inventing facts. Article text is sent to your configured provider. Quest titles and preferred topics are only added to the prompt when the provider runs on this machine (a local `base_url` such as Ollama); they are never sent to a remote endpoint.
 
 The summary input distinguishes between two content types:
 
@@ -192,7 +189,7 @@ Daily Intel treats connectivity and model failures as normal states:
 | LLM unavailable | Local metadata-based summaries are shown. |
 | Extraction fails or is blocked | The RSS excerpt is shown with the matching badge. |
 | Daily Intel disabled | The window explains how to enable it. |
-| No persona or quests | A general briefing is shown with links to build a persona or open quests. |
+| No active quests | A general briefing is shown, with a prompt to add active quests. |
 | Corrupt JSON | The affected file is ignored and defaults are used. |
 
 ## Data and privacy

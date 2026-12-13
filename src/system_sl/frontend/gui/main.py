@@ -661,7 +661,7 @@ class MainWindow(QMainWindow):
         self.intel_enabled_check = QCheckBox("Daily Intel")
         self.intel_enabled_check.setToolTip(
             "Build a daily briefing from trusted technology and industry feeds.\n"
-            "Works without a persona or active quests."
+            "Works without any active quests."
         )
         self.intel_enabled_check.setChecked(
             bool(self.intel_service.get_config().get("enabled", False))
@@ -1620,7 +1620,7 @@ def _run_theme_check():
 
 
 def _run_vector_check():
-    """Verify the frozen build can build persona vectors offline.
+    """Verify the frozen build can build goal vectors offline.
 
     This is the embedding-model equivalent of ``--check-ocr``: it proves the
     model and onnxruntime made it into the bundle, and that the retired spaCy

@@ -38,8 +38,7 @@ Data files (all under the config dir from `utils/paths.py`):
 `tasks.json`, `completed_tasks.json`, `goals.json`, `goal_settings.json`,
 `priority_settings.json`, `priority_state.json` (low-energy toggle),
 `prioritize.json` (ranking snapshot), `task_order.json` (ranked id order,
-read by `get_topn_task()`). `persona.json` is legacy: goals start empty even
-if an old persona file exists (`tests/test_engine_wiring.py`).
+read by `get_topn_task()`).
 
 ## 2. Pipeline
 

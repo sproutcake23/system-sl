@@ -21,25 +21,6 @@ SOURCE = NewsSource(
 )
 
 
-def write_persona(path: Path, answers: list[tuple[str, int]] | None = None) -> None:
-    if answers is None:
-        answers = [
-            ("Python AI machine learning", 3),
-            ("build software APIs and developer tools", 2),
-        ]
-    responses = [
-        {
-            "question_id": index + 1,
-            "category": "SKILLS",
-            "question": "Question",
-            "answer": answer,
-            "impact": impact,
-        }
-        for index, (answer, impact) in enumerate(answers)
-    ]
-    path.write_text(json.dumps({"version": "1.0", "responses": responses}), encoding="utf-8")
-
-
 def write_tasks(path: Path, titles: list[str] | None = None) -> None:
     if titles is None:
         titles = ["Build an AI chatbot"]
@@ -251,7 +232,6 @@ class FakeSummarizer:
         return fallback_summary(
             article,
             score=kwargs.get("score"),
-            persona=kwargs.get("persona"),
             tasks=kwargs.get("tasks"),
             preferred_topics=kwargs.get("preferred_topics", ()),
         )
