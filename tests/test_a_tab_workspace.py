@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QShortcut  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 import system_sl.chatbot.memory as memory_mod  # noqa: E402
 import system_sl.core.goals as goals_mod  # noqa: E402
@@ -262,6 +262,24 @@ def _check_test_activity_tab_survives_session_round_trip(main_win):
     assert [entry["kind"] for entry in saved["tabs"]] == [AGENT, ACTIVITY]
 
 
+def _check_test_settings_has_no_daily_intel_section(main_win):
+    """Daily Intel lives in its own tab; Settings does not duplicate it."""
+    page = main_win._general_settings_page
+    headings = [
+        label.text()
+        for label in page.findChildren(QLabel)
+        if label.objectName() == "settingsHeading"
+    ]
+    assert "Daily Intel" not in headings
+    for attr in (
+        "intel_enabled_check",
+        "intel_open_button",
+        "intel_preferences_button",
+        "intel_reset_button",
+    ):
+        assert not hasattr(main_win, attr)
+
+
 def _check_test_context_menu_offers_reopen(main_win):
     """Right-clicking the tab bar exposes browser-like reopen options."""
     workspace = _workspace(main_win)
@@ -326,3 +344,4 @@ def test_tab_menu_and_shortcuts(main_win, monkeypatch):
     _check_test_context_menu_offers_reopen(main_win)
     _check_test_ctrl_tab_navigation_still_available(main_win)
     _check_test_theme_change_reaches_every_open_tab(main_win, monkeypatch)
+    _check_test_settings_has_no_daily_intel_section(main_win)

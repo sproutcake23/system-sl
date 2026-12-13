@@ -485,7 +485,6 @@ class MainWindow(QMainWindow):
             intel_page = DailyIntelWindow(self.intel_service, parent=self)
             intel_page.tasks_requested.connect(self.open_tasks_window)
             intel_page.settings_requested.connect(lambda: self.open_settings())
-            intel_page.enabled_changed.connect(self._sync_intel_enabled_check)
             return intel_page
 
         if kind == ACTIVITY:
@@ -675,28 +674,6 @@ class MainWindow(QMainWindow):
         self.reset_settings_btn.setIcon(get_icon("refresh"))
         self.reset_settings_btn.clicked.connect(self._reset_all_settings)
 
-        self.intel_enabled_check = QCheckBox("Daily Intel")
-        self.intel_enabled_check.setToolTip(
-            "Build a daily briefing from trusted technology and industry feeds.\n"
-            "Works without a persona or active quests."
-        )
-        self.intel_enabled_check.setChecked(
-            bool(self.intel_service.get_config().get("enabled", False))
-        )
-        self.intel_enabled_check.toggled.connect(self._toggle_daily_intel)
-
-        self.intel_open_button = QPushButton("Open Daily Intel")
-        self.intel_open_button.setIcon(get_icon("intel"))
-        self.intel_open_button.clicked.connect(self.open_intel_window)
-
-        self.intel_preferences_button = QPushButton("Daily Intel Sources && Topics")
-        self.intel_preferences_button.setIcon(get_icon("settings"))
-        self.intel_preferences_button.clicked.connect(self._open_intel_preferences)
-
-        self.intel_reset_button = QPushButton("Reset News Preferences")
-        self.intel_reset_button.setIcon(get_icon("remove_task"))
-        self.intel_reset_button.clicked.connect(self._reset_news_preferences)
-
         page = QWidget()
         page_layout = QVBoxLayout(page)
         page_layout.setSpacing(SIDEBAR_SPACING)
@@ -705,15 +682,6 @@ class MainWindow(QMainWindow):
             ("Notifications", (self.notifications_check, self.check_box, self.sound_button)),
             ("ActivityWatch", (self.activitywatch_check, break_row)),
             ("Appearance", (self.theme_combo, self.theme_preview, self.theme_status)),
-            (
-                "Daily Intel",
-                (
-                    self.intel_enabled_check,
-                    self.intel_open_button,
-                    self.intel_preferences_button,
-                    self.intel_reset_button,
-                ),
-            ),
             ("Player", (self.profile_button,)),
             (
                 "App",
@@ -1119,51 +1087,6 @@ class MainWindow(QMainWindow):
     def _on_intel_briefing_ready(self, briefing):
         if self.intel_window is not None:
             self.intel_window.handle_background_briefing(briefing)
-
-    def _toggle_daily_intel(self, enabled: bool) -> None:
-        self.intel_service.set_enabled(enabled)
-        if enabled:
-            if self.intel_scheduler is not None:
-                self.intel_scheduler.check()
-            if self.intel_window is not None:
-                self.intel_window.reload()
-        elif self.intel_window is not None:
-            self.intel_window.reload()
-
-    def _sync_intel_enabled_check(self, enabled: bool) -> None:
-        check = getattr(self, "intel_enabled_check", None)
-        if check is None:
-            return
-        check.blockSignals(True)
-        check.setChecked(bool(enabled))
-        check.blockSignals(False)
-
-    def _open_intel_preferences(self) -> None:
-        from system_sl.frontend.gui.intel_window import IntelPreferencesDialog
-
-        dialog = IntelPreferencesDialog(self.intel_service, self)
-        if dialog.exec():
-            self._sync_intel_enabled_check(
-                bool(self.intel_service.get_config().get("enabled", False))
-            )
-            if self.intel_window is not None:
-                self.intel_window.reload()
-
-    def _reset_news_preferences(self) -> None:
-        answer = QMessageBox.question(
-            self,
-            "Reset News Preferences",
-            "Clear Daily Intel likes, dislikes, saved articles and topic choices?\n"
-            "Your Player Profile and quests will not be changed.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        self.intel_service.reset_preferences()
-        if self.intel_window is not None:
-            self.intel_window.reload()
-        QMessageBox.information(self, "Daily Intel", "News preferences have been reset.")
 
     def notification_autostart(self):
         self.autostart.toggle()
