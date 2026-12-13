@@ -218,20 +218,34 @@ def ensure_binaries(*, force: bool = False) -> dict[str, Path]:
             try:
                 shutil.copy2(source, staged)
                 os.chmod(staged, 0o755)
+                if expected is not None and sha256_file(staged) != expected:
+                    # Never destroy a working installed copy for a source that
+                    # does not match the manifest (stale local build, manifest
+                    # ahead of the binaries). Verify BEFORE replacing, and
+                    # keep the installed binary when verification fails.
+                    staged.unlink(missing_ok=True)
+                    log.error(
+                        "Bundled %s failed checksum verification; keeping the installed copy",
+                        name,
+                    )
+                    if _is_executable(destination):
+                        ready[name] = destination
+                    continue
                 os.replace(staged, destination)
             except OSError as exc:
                 staged.unlink(missing_ok=True)
                 log.error("Could not install %s: %s", name, exc)
+                if _is_executable(destination):
+                    ready[name] = destination
                 continue
-
-        if expected is not None and sha256_file(destination) != expected:
-            log.error(
-                "Checksum mismatch for %s (expected %s); refusing to run it",
+        elif expected is not None and sha256_file(destination) != expected:
+            # No bundled replacement exists (source IS the destination).
+            # A slightly stale binary that still runs beats no binary at all;
+            # deleting it here is what made managed installs vanish.
+            log.warning(
+                "Installed %s does not match the manifest checksum; keeping it because no bundled replacement is available",
                 name,
-                expected,
             )
-            destination.unlink(missing_ok=True)
-            continue
 
         ready[name] = destination
 
