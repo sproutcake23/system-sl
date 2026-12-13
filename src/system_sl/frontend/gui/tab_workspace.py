@@ -370,9 +370,18 @@ class TabWorkspace(QWidget):
         return -1
 
     def chat_panels(self) -> list[QWidget]:
-        """Every open Agent page, in tab order, including detached windows."""
-        panels = [r.widget for _, r in self._iter_records() if r.kind == AGENT]
-        panels.extend(r.widget for r in self._detached.values() if r.kind == AGENT)
+        """Every open Agent page, in tab order, including detached windows.
+
+        Excludes placeholder pages that have not been materialized yet.
+        """
+        panels = [
+            r.widget
+            for _, r in self._iter_records()
+            if r.kind == AGENT and not r.placeholder
+        ]
+        panels.extend(
+            r.widget for r in self._detached.values() if r.kind == AGENT and not r.placeholder
+        )
         return panels
 
     def active_chat_panel(self) -> Optional[QWidget]:
