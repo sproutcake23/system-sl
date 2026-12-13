@@ -21,8 +21,9 @@ from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 from system_sl.utils.paths import get_tasks_file_path
+from system_sl.processing.expander import ExpansionResult, expand_title
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 LINK_THRESHOLD = 0.35
 SOURCE_FILES = (
     "tasks.json",
@@ -64,6 +65,17 @@ CREATE TABLE IF NOT EXISTS briefing_items (
 CREATE TABLE IF NOT EXISTS resource_goal_links (
     article_id TEXT, goal_id TEXT, score REAL,
     PRIMARY KEY (article_id, goal_id)
+);
+CREATE TABLE IF NOT EXISTS expansions (
+    entity_type TEXT, entity_id TEXT, original_text TEXT, expanded_text TEXT,
+    status TEXT, source TEXT, abbreviation TEXT, question TEXT,
+    options_json TEXT, keywords_json TEXT,
+    PRIMARY KEY(entity_type, entity_id)
+);
+CREATE TABLE IF NOT EXISTS user_aliases (
+    abbrev TEXT, context_hint TEXT DEFAULT '', expanded TEXT,
+    source TEXT DEFAULT 'user_answer',
+    PRIMARY KEY(abbrev, context_hint)
 );
 CREATE TABLE IF NOT EXISTS build_meta (
     key TEXT PRIMARY KEY, value TEXT
@@ -110,6 +122,56 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _load_user_aliases(db_path: Path) -> dict[str, str]:
+    if not db_path.is_file():
+        return {}
+    try:
+        conn = sqlite3.connect(db_path)
+        try:
+            rows = conn.execute(
+                "SELECT abbrev, expanded FROM user_aliases WHERE context_hint = ''"
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+    return {str(a).lower(): str(e) for a, e in rows}
+
+
+def record_user_alias(db_path: str | Path, abbrev: str, expanded: str, context_hint: str = "") -> None:
+    """Persist a user-confirmed expansion so future builds reuse it."""
+    conn = _connect(Path(db_path))
+    try:
+        with conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS user_aliases ("
+                "abbrev TEXT, context_hint TEXT DEFAULT '', expanded TEXT, "
+                "source TEXT DEFAULT 'user_answer', "
+                "PRIMARY KEY(abbrev, context_hint))"
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO user_aliases VALUES (?,?,?,'user_answer')",
+                (abbrev.lower(), context_hint, expanded),
+            )
+    finally:
+        conn.close()
+
+
+def pending_clarifications(db_path: str | Path) -> list[dict]:
+    """Expansions awaiting a user answer (ambiguous/unknown short forms)."""
+    conn = sqlite3.connect(Path(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT entity_type, entity_id, original_text, abbreviation, question, options_json "
+            "FROM expansions WHERE status IN ('ambiguous', 'unknown') "
+            "ORDER BY entity_type, entity_id"
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
 def _vec_bytes(vec: Sequence[float]) -> bytes:
     import array
 
@@ -144,12 +206,17 @@ def build_processed_db(
     *,
     embed: bool = False,
     embedder: Callable[[str], Sequence[float]] | None = None,
+    aliases: dict[str, str] | None = None,
 ) -> dict:
     """Rebuild the derived DB from sources. Returns build stats."""
     cfg = Path(config_dir) if config_dir else default_config_dir()
     out = Path(db_path) if db_path else default_db_path()
     source_hash = _source_hash(cfg)
     embed_fn = _embedder_or_none(embed, embedder)
+    effective_aliases = {
+        **_load_user_aliases(out),
+        **{str(k).lower(): str(v) for k, v in (aliases or {}).items()},
+    }
 
     tasks_raw = _read_json(cfg / "tasks.json", [])
     tasks = [t for t in tasks_raw if isinstance(t, dict)] if isinstance(tasks_raw, list) else []
@@ -175,7 +242,7 @@ def build_processed_db(
         with conn:
             conn.executescript(_SCHEMA)
             for tbl in ("rankings", "goal_matches", "embeddings", "resources",
-                        "resources_fts", "briefing_items", "resource_goal_links"):
+                        "resources_fts", "briefing_items", "resource_goal_links", "expansions"):
                 conn.execute(f"DELETE FROM {tbl}")
 
             for e in ranked if isinstance(ranked, list) else []:
@@ -199,6 +266,22 @@ def build_processed_db(
                          t.get("goal_match_score"), t.get("goal_source")),
                     )
 
+            expansions: dict[tuple[str, str], ExpansionResult] = {}
+            for g in goals:
+                expansions[("goal", str(g["id"]))] = expand_title(str(g.get("text", "")), effective_aliases)
+            for t in tasks:
+                if t.get("id"):
+                    expansions[("task", str(t["id"]))] = expand_title(str(t.get("title", "")), effective_aliases)
+            for (ekind, eid), exp in expansions.items():
+                conn.execute(
+                    "INSERT OR REPLACE INTO expansions VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        ekind, eid, exp.original, exp.expanded, exp.status,
+                        exp.source, exp.abbreviation, exp.question,
+                        json.dumps(exp.options), json.dumps(exp.keywords),
+                    ),
+                )
+
             model_revision = "stored"
 
             def add_embedding(kind: str, eid: str, text: str, stored=None):
@@ -217,10 +300,16 @@ def build_processed_db(
                 )
 
             for g in goals:
-                add_embedding("goal", str(g["id"]), str(g.get("text", "")), g.get("vector"))
+                gexp = expansions.get(("goal", str(g["id"])))
+                gtext = gexp.expanded if gexp and gexp.status == "expanded" else str(g.get("text", ""))
+                gstored = None if (gexp is not None and gexp.expanded != gexp.original and embed_fn is not None) else g.get("vector")
+                add_embedding("goal", str(g["id"]), gtext, gstored)
             for t in tasks:
                 if t.get("id"):
-                    add_embedding("task", str(t["id"]), str(t.get("title", "")), t.get("vector"))
+                    texp = expansions.get(("task", str(t["id"])))
+                    ttext = texp.expanded if texp and texp.status == "expanded" else str(t.get("title", ""))
+                    tstored = None if (texp is not None and texp.expanded != texp.original and embed_fn is not None) else t.get("vector")
+                    add_embedding("task", str(t["id"]), ttext, tstored)
 
             for a in articles:
                 aid = str(a.get("id", ""))
@@ -301,6 +390,8 @@ def build_processed_db(
             len(v) for v in (latest.get("sections") or {}).values() if isinstance(v, list)
         ) if isinstance(latest, dict) else 0,
         "resource_goal_links": links,
+        "expansions": len(expansions),
+        "pending_clarifications": sum(1 for e in expansions.values() if e.needs_clarification),
         "latest_briefing_date": latest_date,
     }
 

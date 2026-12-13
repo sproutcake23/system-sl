@@ -8,7 +8,7 @@ briefing items and cross-layer resource/goal links.
 
 from typing import Any
 
-__all__ = ["build_processed_db", "search_resources", "top_rankings"]
+__all__ = ["build_processed_db", "search_resources", "top_rankings", "expand_title", "record_user_alias", "pending_clarifications"]
 
 
 def __getattr__(name: str) -> Any:

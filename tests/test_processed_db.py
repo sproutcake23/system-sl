@@ -88,7 +88,7 @@ class ProcessedDbTests(unittest.TestCase):
         conn = sqlite3.connect(self.db)
         try:
             meta = dict(conn.execute("SELECT key, value FROM build_meta").fetchall())
-            self.assertEqual(meta["schema_version"], "1")
+            self.assertEqual(meta["schema_version"], "2")
             self.assertEqual(meta["latest_briefing_date"], "2026-12-01")
         finally:
             conn.close()
