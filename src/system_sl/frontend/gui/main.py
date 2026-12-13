@@ -1216,11 +1216,13 @@ class MainWindow(QMainWindow):
             self.activitywatch_check.blockSignals(False)
 
     def _prompt_external_aw_server(self) -> None:
+        detected = detect_aw()
+        initial_url = detected.server_url or DEFAULT_EXTERNAL_URL
         url, ok = QInputDialog.getText(
             self,
             "Your ActivityWatch server",
             "Server address:",
-            text=DEFAULT_EXTERNAL_URL,
+            text=initial_url,
         )
         url = url.strip().rstrip("/")
         if not ok or not url:

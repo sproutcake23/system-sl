@@ -7,7 +7,7 @@ image. These tests pin the decision of when cleanup restarts it.
 
 import sys
 
-from system_sl.services import aw_binaries, aw_daemon
+from system_sl.services import aw_binaries, aw_daemon, aw_provider
 from system_sl.utils import aw_autostart, install_cleanup
 
 
@@ -16,6 +16,11 @@ def _wire(monkeypatch, tmp_path, *, running, stale, enabled=True):
     unit.write_text("[Unit]\n")
 
     monkeypatch.setattr(sys, "platform", "linux")
+    # Pin the mode: resolve_mode() otherwise reads the developer's real
+    # aw_settings.json, which may legitimately be external/off on this machine.
+    monkeypatch.setattr(
+        aw_provider, "resolve_mode", lambda settings=None: aw_provider.MODE_MANAGED
+    )
     monkeypatch.setattr(aw_autostart, "unit_path", lambda: unit)
     monkeypatch.setattr(aw_autostart, "xdg_entry_path", lambda: tmp_path / "missing.desktop")
     monkeypatch.setattr(aw_autostart, "repair_paths", lambda: False)

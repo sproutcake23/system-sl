@@ -127,9 +127,16 @@ def detect_aw(settings: dict | None = None) -> Detection:
     mode = resolve_mode(settings)
     server_url: str | None = None
     if mode == MODE_EXTERNAL:
-        url = settings.get("external_url") or DEFAULT_EXTERNAL_URL
-        server_running = probe_server(url)
-        server_url = url if server_running else None
+        configured = settings.get("external_url") or DEFAULT_EXTERNAL_URL
+        candidates = [configured]
+        managed_port = settings.get("port") or aw_daemon.default_port()
+        for cand in (f"http://127.0.0.1:{managed_port}", DEFAULT_EXTERNAL_URL):
+            if cand not in candidates:
+                candidates.append(cand)
+        server_url = next(
+            (u for u in candidates if probe_server(u, timeout=0.5)), None
+        )
+        server_running = server_url is not None
     else:
         server_running = aw_daemon.is_aw_server_alive(settings.get("port"))
         if server_running:
