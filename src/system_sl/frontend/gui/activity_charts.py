@@ -73,6 +73,12 @@ class DonutChart(QWidget):
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
+    def set_tokens(self, tokens: dict | None = None) -> None:
+        """Re-tint the ring for a new palette and repaint."""
+        self._tokens = tokens or {}
+        self._dark = _is_dark(self._tokens)
+        self.update()
+
     # ------------------------------------------------------------------
     # Data
     # ------------------------------------------------------------------
@@ -376,6 +382,12 @@ class TimelineWidget(QWidget):
         self._dark = _is_dark(self._tokens)
         self.setMouseTracking(True)
         self.setMinimumHeight(230)
+
+    def set_tokens(self, tokens: dict | None = None) -> None:
+        """Re-tint the timeline for a new palette and repaint."""
+        self._tokens = tokens or {}
+        self._dark = _is_dark(self._tokens)
+        self.update()
 
     # ------------------------------------------------------------------
     # Data
