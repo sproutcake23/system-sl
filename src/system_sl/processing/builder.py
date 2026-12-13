@@ -138,6 +138,11 @@ def _load_user_aliases(db_path: Path) -> dict[str, str]:
     return {str(a).lower(): str(e) for a, e in rows}
 
 
+def load_user_aliases(db_path: Path) -> dict[str, str]:
+    """Public read of user-confirmed aliases stored in a processed DB."""
+    return _load_user_aliases(Path(db_path))
+
+
 def record_user_alias(db_path: str | Path, abbrev: str, expanded: str, context_hint: str = "") -> None:
     """Persist a user-confirmed expansion so future builds reuse it."""
     conn = _connect(Path(db_path))

@@ -4304,6 +4304,8 @@ class ChatPanel(QWidget):
                         self._append_confirmation, f'Added "{title}" to {category}.'
                     )
                     self._record_task_confirmation(added=[(title, category)], session=session)
+                    from system_sl.frontend.gui.popup_windows import prompt_for_clarification
+                    prompt_for_clarification(self, title)
 
         self._show_next_proposal()
 
@@ -4372,6 +4374,8 @@ class ChatPanel(QWidget):
                 self._record_goal_confirmation(
                     added=[(new_text, int(impact))], session=session
                 )
+                from system_sl.frontend.gui.popup_windows import prompt_for_clarification
+                prompt_for_clarification(self, new_text)
             elif action == "update":
                 old = str(result.get("old_text") or proposal.get("old_text") or text)
                 new = str(goal.get("text") or proposal.get("new_text") or "")
@@ -4381,6 +4385,8 @@ class ChatPanel(QWidget):
                 self._record_goal_confirmation(
                     updated=[(old, new)], session=session
                 )
+                from system_sl.frontend.gui.popup_windows import prompt_for_clarification
+                prompt_for_clarification(self, new)
             else:
                 removed = str(goal.get("text") or text)
                 linked = int(proposal.get("linked_task_count") or 0)

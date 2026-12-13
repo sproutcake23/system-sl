@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QInputDialog,
     QPushButton,
     QStackedWidget,
     QStyle,
@@ -76,6 +77,52 @@ from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.utils.data_health import DataIssue, record_issue
 from system_sl.utils.i18n import tr
 from system_sl.utils.paths import get_tasks_file_path
+from system_sl.processing.builder import default_db_path, load_user_aliases, record_user_alias
+from system_sl.processing.expander import expand_title
+
+def prompt_for_clarification(parent, title: str, db_path=None) -> str | None:
+    """Ask what an ambiguous short form means; record the answer as an alias.
+
+    Returns the recorded expansion, or None when the title needs no
+    clarification or the user keeps it as is. Never raises: clarification
+    is an enhancement on top of a successful add, not a gate on it.
+    """
+    try:
+        db = Path(db_path) if db_path is not None else default_db_path()
+        result = expand_title(title, load_user_aliases(db))
+        if not result.needs_clarification:
+            return None
+        box = QMessageBox(parent)
+        box.setWindowTitle("Quick clarification")
+        box.setIcon(QMessageBox.Question)
+        box.setText(result.question)
+        option_buttons = [
+            box.addButton(opt, QMessageBox.AcceptRole) for opt in result.options[:3]
+        ]
+        custom_button = box.addButton("Type something else...", QMessageBox.ActionRole)
+        keep_button = box.addButton("Keep as is", QMessageBox.RejectRole)
+        box.setDefaultButton(keep_button)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is keep_button or clicked is None:
+            return None
+        if clicked is custom_button:
+            typed, ok = QInputDialog.getText(
+                parent, "What does it mean?", result.question
+            )
+            if not ok or not typed.strip():
+                return None
+            expansion = typed.strip()
+        else:
+            expansion = result.options[option_buttons.index(clicked)]
+            if result.abbreviation.lower() == "cv" and expansion.lower().startswith("resume"):
+                expansion = "curriculum vitae resume"
+        record_user_alias(db, result.abbreviation, expansion)
+        return expansion
+    except Exception:
+        log.warning("Title clarification prompt failed", exc_info=True)
+        return None
+
 from system_sl.utils.worker_threads import new_worker_thread
 
 # GUI-added tasks no longer carry a user-chosen category — the model assigns one
@@ -1211,6 +1258,7 @@ class TasksWindow(QWidget):
             if chosen_goal_id != current_goal_id:
                 set_task_goal(task_id, chosen_goal_id)
             self._set_status(f"Edited: {new_title}")
+            prompt_for_clarification(self, new_title)
         except ValueError as e:
             self._set_status(str(e))
         except OSError as e:
@@ -1270,6 +1318,7 @@ class TasksWindow(QWidget):
         else:
             self._set_status(f"Added '{saved['title']}'")
 
+        prompt_for_clarification(self, title)
         self._refresh_list()
 
 
@@ -1457,6 +1506,7 @@ class GoalsManagerWindow(QWidget):
         self.status_label.setText(
             f"Added goal '{created.text}' (impact {created.impact}/5)."
         )
+        prompt_for_clarification(self, text)
         self.refresh_goals()
         self.goals_changed.emit()
 
@@ -1501,6 +1551,7 @@ class GoalsManagerWindow(QWidget):
             self.status_label.setText(
                 f"Updated '{updated.text}' (impact {updated.impact}/5)."
             )
+            prompt_for_clarification(self, new_text)
             self.refresh_goals()
             self.goals_changed.emit()
         except (ValueError, OSError) as exc:
