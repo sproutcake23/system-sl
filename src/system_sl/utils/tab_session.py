@@ -24,7 +24,7 @@ SESSION_VERSION = 1
 RESTORE_TABS_KEY = "restore_tabs"
 RESTORE_TABS_DEFAULT = True
 
-VALID_KINDS = ("agent", "tasks", "intel", "goals", "settings")
+VALID_KINDS = ("agent", "tasks", "intel", "activity", "goals", "settings")
 
 
 def tab_session_path() -> str:
