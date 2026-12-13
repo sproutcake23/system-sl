@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from system_sl.frontend.gui.data_issue_reporter import DataIssueMonitor
 from system_sl.frontend.gui.settings_window import SettingsPane
 from system_sl.frontend.gui.tab_workspace import (
+    ACTIVITY,
     AGENT,
     GOALS,
     INTEL,
@@ -208,7 +209,6 @@ class MainWindow(QMainWindow):
         self.autostart = CrossPlatformAutostart()
         self.notifier_view = None
         self.notifier_controller = None
-        self.activity_window = None
         self.intel_scheduler = None
         self._intel_service = None
         self._reminders_dialog = None
@@ -444,6 +444,13 @@ class MainWindow(QMainWindow):
         # to reload yet, and it reads fresh state when it is built.
         return None if getattr(page, "is_placeholder", False) else page
 
+    @property
+    def activity_window(self):
+        page = self.tab_workspace.get_page(ACTIVITY)
+        # A restored-but-unopened Activity tab is a placeholder; nothing to
+        # refresh yet, and it reads fresh state when it is built.
+        return None if getattr(page, "is_placeholder", False) else page
+
     def _create_tab_page(self, kind: str, thread_id: str = ""):
         """Build a page for the workspace and wire its app-level signals."""
         if kind == AGENT:
@@ -480,6 +487,16 @@ class MainWindow(QMainWindow):
             intel_page.settings_requested.connect(lambda: self.open_settings())
             intel_page.enabled_changed.connect(self._sync_intel_enabled_check)
             return intel_page
+
+        if kind == ACTIVITY:
+            from system_sl.frontend.gui.activity_window import ActivityWindow
+
+            activity_page = ActivityWindow(parent=self)
+            activity_page.settings_requested.connect(lambda: self.open_settings())
+            activity_page.tracking_changed.connect(
+                self._on_activity_tracking_changed
+            )
+            return activity_page
 
         if kind == SETTINGS:
             pane = SettingsPane(self._general_settings(), self)
@@ -1019,8 +1036,6 @@ class MainWindow(QMainWindow):
             self._reminders_dialog.close()
         # Every tab is shut down (and the layout saved) by the workspace.
         self.tab_workspace.shutdown_all()
-        if self.activity_window is not None:
-            self.activity_window.hide()
         self.hide()
         self._stop_notifier()
         self._sync_cancel.set()
@@ -1088,20 +1103,10 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def open_activity_window(self):
-        """Open the local Activity page, creating it on first use."""
-        from system_sl.frontend.gui.activity_window import ActivityWindow
-
-        if self.activity_window is None:
-            self.activity_window = ActivityWindow()
-            self.activity_window.settings_requested.connect(
-                lambda: self.open_settings()
-            )
-            self.activity_window.tracking_changed.connect(
-                self._on_activity_tracking_changed
-            )
-        self.activity_window.show()
-        self.activity_window.raise_()
-        self.activity_window.activateWindow()
+        """Focus (or open) the Activity tab."""
+        self.tab_workspace.open_or_focus(ACTIVITY)
+        self.raise_()
+        self.activateWindow()
 
     def _on_activity_tracking_changed(self, enabled: bool) -> None:
         """Keep the Settings checkbox in step after a history deletion."""

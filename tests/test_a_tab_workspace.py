@@ -19,6 +19,7 @@ import system_sl.core.tasks as tasks_mod  # noqa: E402
 import system_sl.utils as utils  # noqa: E402
 import system_sl.utils.tab_session as tab_session  # noqa: E402
 from system_sl.frontend.gui.tab_workspace import (  # noqa: E402
+    ACTIVITY,
     AGENT,
     SETTINGS,
     TASKS,
@@ -233,6 +234,34 @@ def _check_test_closed_detached_tab_can_be_reopened(main_win):
     assert workspace._record_at(workspace.count() - 1).thread_id == agent._thread_id
 
 
+def _check_test_closed_detached_feature_tab_can_be_reopened(main_win):
+    """A closed detached feature tab (Activity) is reusable, not a dead object.
+
+    Deleting the detached window must not take the cached page with it, or the
+    next ``open_or_focus`` would raise ``Internal C++ object already deleted``.
+    """
+    workspace = _workspace(main_win)
+    page = workspace.open_or_focus(ACTIVITY)
+    assert workspace.get_page(ACTIVITY) is page
+
+    workspace.detach_tab(workspace._index_of_widget(page))
+    window = next(iter(workspace._detached))
+    window.close()
+    QApplication.processEvents()
+
+    reopened = workspace.open_or_focus(ACTIVITY)
+    assert workspace.get_page(ACTIVITY) is reopened
+    assert workspace._index_of_widget(reopened) >= 0
+
+
+def _check_test_activity_tab_survives_session_round_trip(main_win):
+    """The Activity kind is persisted and restored, not filtered out."""
+    workspace = _workspace(main_win)
+    workspace.open_or_focus(ACTIVITY)
+    saved = tab_session.load_tab_session()
+    assert [entry["kind"] for entry in saved["tabs"]] == [AGENT, ACTIVITY]
+
+
 def _check_test_context_menu_offers_reopen(main_win):
     """Right-clicking the tab bar exposes browser-like reopen options."""
     workspace = _workspace(main_win)
@@ -277,6 +306,7 @@ def test_tab_basics(main_win, monkeypatch):
     _check_test_agent_tabs_are_independent(main_win)
     _check_test_feature_tabs_focus_and_reopen(main_win)
     _check_test_session_round_trip_and_restore(main_win)
+    _check_test_activity_tab_survives_session_round_trip(main_win)
 
 
 def test_tab_wiring(main_win, monkeypatch):
@@ -289,6 +319,7 @@ def test_tear_off(main_win, monkeypatch):
     _check_test_inline_add_button_creates_agent_tab(main_win)
     _check_test_detach_and_reattach_tab(main_win)
     _check_test_closed_detached_tab_can_be_reopened(main_win)
+    _check_test_closed_detached_feature_tab_can_be_reopened(main_win)
 
 
 def test_tab_menu_and_shortcuts(main_win, monkeypatch):
