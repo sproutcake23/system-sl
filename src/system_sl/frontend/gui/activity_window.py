@@ -1205,3 +1205,19 @@ class ActivityWindow(QWidget):
     def hideEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         self._timer.stop()
         super().hideEvent(event)
+
+    def refresh_theme(self, tokens: dict | None = None) -> None:
+        """Recolour the dashboard when the app palette changes."""
+        self._tokens = tokens or get_current_theme_tokens()
+        self._dark = (
+            QColor(str(self._tokens.get("sys_color_background") or "#060912")).lightness()
+            < 128
+        )
+        self.donut.set_tokens(self._tokens)
+        self.timeline.set_tokens(self._tokens)
+        self._apply_styles()
+        self.refresh(allow_sync=False)
+
+    def shutdown(self) -> None:
+        """Stop the refresh timer when the app is quitting."""
+        self._timer.stop()

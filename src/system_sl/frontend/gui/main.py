@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from system_sl.frontend.gui.data_issue_reporter import DataIssueMonitor
 from system_sl.frontend.gui.settings_window import SettingsPane
 from system_sl.frontend.gui.tab_workspace import (
+    ACTIVITY,
     AGENT,
     GOALS,
     INTEL,
@@ -208,7 +209,6 @@ class MainWindow(QMainWindow):
         self.autostart = CrossPlatformAutostart()
         self.notifier_view = None
         self.notifier_controller = None
-        self.activity_window = None
         self.intel_scheduler = None
         self._intel_service = None
         self._reminders_dialog = None
@@ -444,6 +444,13 @@ class MainWindow(QMainWindow):
         # to reload yet, and it reads fresh state when it is built.
         return None if getattr(page, "is_placeholder", False) else page
 
+    @property
+    def activity_window(self):
+        page = self.tab_workspace.get_page(ACTIVITY)
+        # A restored-but-unopened Activity tab is a placeholder; nothing to
+        # refresh yet, and it reads fresh state when it is built.
+        return None if getattr(page, "is_placeholder", False) else page
+
     def _create_tab_page(self, kind: str, thread_id: str = ""):
         """Build a page for the workspace and wire its app-level signals."""
         if kind == AGENT:
@@ -478,8 +485,17 @@ class MainWindow(QMainWindow):
             intel_page = DailyIntelWindow(self.intel_service, parent=self)
             intel_page.tasks_requested.connect(self.open_tasks_window)
             intel_page.settings_requested.connect(lambda: self.open_settings())
-            intel_page.enabled_changed.connect(self._sync_intel_enabled_check)
             return intel_page
+
+        if kind == ACTIVITY:
+            from system_sl.frontend.gui.activity_window import ActivityWindow
+
+            activity_page = ActivityWindow(parent=self)
+            activity_page.settings_requested.connect(lambda: self.open_settings())
+            activity_page.tracking_changed.connect(
+                self._on_activity_tracking_changed
+            )
+            return activity_page
 
         if kind == SETTINGS:
             pane = SettingsPane(self._general_settings(), self)
@@ -658,28 +674,6 @@ class MainWindow(QMainWindow):
         self.reset_settings_btn.setIcon(get_icon("refresh"))
         self.reset_settings_btn.clicked.connect(self._reset_all_settings)
 
-        self.intel_enabled_check = QCheckBox("Daily Intel")
-        self.intel_enabled_check.setToolTip(
-            "Build a daily briefing from trusted technology and industry feeds.\n"
-            "Works without a persona or active quests."
-        )
-        self.intel_enabled_check.setChecked(
-            bool(self.intel_service.get_config().get("enabled", False))
-        )
-        self.intel_enabled_check.toggled.connect(self._toggle_daily_intel)
-
-        self.intel_open_button = QPushButton("Open Daily Intel")
-        self.intel_open_button.setIcon(get_icon("intel"))
-        self.intel_open_button.clicked.connect(self.open_intel_window)
-
-        self.intel_preferences_button = QPushButton("Daily Intel Sources && Topics")
-        self.intel_preferences_button.setIcon(get_icon("settings"))
-        self.intel_preferences_button.clicked.connect(self._open_intel_preferences)
-
-        self.intel_reset_button = QPushButton("Reset News Preferences")
-        self.intel_reset_button.setIcon(get_icon("remove_task"))
-        self.intel_reset_button.clicked.connect(self._reset_news_preferences)
-
         page = QWidget()
         page_layout = QVBoxLayout(page)
         page_layout.setSpacing(SIDEBAR_SPACING)
@@ -688,15 +682,6 @@ class MainWindow(QMainWindow):
             ("Notifications", (self.notifications_check, self.check_box, self.sound_button)),
             ("ActivityWatch", (self.activitywatch_check, break_row)),
             ("Appearance", (self.theme_combo, self.theme_preview, self.theme_status)),
-            (
-                "Daily Intel",
-                (
-                    self.intel_enabled_check,
-                    self.intel_open_button,
-                    self.intel_preferences_button,
-                    self.intel_reset_button,
-                ),
-            ),
             ("Player", (self.profile_button,)),
             (
                 "App",
@@ -1019,8 +1004,6 @@ class MainWindow(QMainWindow):
             self._reminders_dialog.close()
         # Every tab is shut down (and the layout saved) by the workspace.
         self.tab_workspace.shutdown_all()
-        if self.activity_window is not None:
-            self.activity_window.hide()
         self.hide()
         self._stop_notifier()
         self._sync_cancel.set()
@@ -1088,20 +1071,10 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def open_activity_window(self):
-        """Open the local Activity page, creating it on first use."""
-        from system_sl.frontend.gui.activity_window import ActivityWindow
-
-        if self.activity_window is None:
-            self.activity_window = ActivityWindow()
-            self.activity_window.settings_requested.connect(
-                lambda: self.open_settings()
-            )
-            self.activity_window.tracking_changed.connect(
-                self._on_activity_tracking_changed
-            )
-        self.activity_window.show()
-        self.activity_window.raise_()
-        self.activity_window.activateWindow()
+        """Focus (or open) the Activity tab."""
+        self.tab_workspace.open_or_focus(ACTIVITY)
+        self.raise_()
+        self.activateWindow()
 
     def _on_activity_tracking_changed(self, enabled: bool) -> None:
         """Keep the Settings checkbox in step after a history deletion."""
@@ -1114,51 +1087,6 @@ class MainWindow(QMainWindow):
     def _on_intel_briefing_ready(self, briefing):
         if self.intel_window is not None:
             self.intel_window.handle_background_briefing(briefing)
-
-    def _toggle_daily_intel(self, enabled: bool) -> None:
-        self.intel_service.set_enabled(enabled)
-        if enabled:
-            if self.intel_scheduler is not None:
-                self.intel_scheduler.check()
-            if self.intel_window is not None:
-                self.intel_window.reload()
-        elif self.intel_window is not None:
-            self.intel_window.reload()
-
-    def _sync_intel_enabled_check(self, enabled: bool) -> None:
-        check = getattr(self, "intel_enabled_check", None)
-        if check is None:
-            return
-        check.blockSignals(True)
-        check.setChecked(bool(enabled))
-        check.blockSignals(False)
-
-    def _open_intel_preferences(self) -> None:
-        from system_sl.frontend.gui.intel_window import IntelPreferencesDialog
-
-        dialog = IntelPreferencesDialog(self.intel_service, self)
-        if dialog.exec():
-            self._sync_intel_enabled_check(
-                bool(self.intel_service.get_config().get("enabled", False))
-            )
-            if self.intel_window is not None:
-                self.intel_window.reload()
-
-    def _reset_news_preferences(self) -> None:
-        answer = QMessageBox.question(
-            self,
-            "Reset News Preferences",
-            "Clear Daily Intel likes, dislikes, saved articles and topic choices?\n"
-            "Your Player Profile and quests will not be changed.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        self.intel_service.reset_preferences()
-        if self.intel_window is not None:
-            self.intel_window.reload()
-        QMessageBox.information(self, "Daily Intel", "News preferences have been reset.")
 
     def notification_autostart(self):
         self.autostart.toggle()

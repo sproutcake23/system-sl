@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 AGENT = "agent"
 TASKS = "tasks"
 INTEL = "intel"
+ACTIVITY = "activity"
 GOALS = "goals"
 SETTINGS = "settings"
 
@@ -46,6 +47,7 @@ _KIND_LABELS = {
     AGENT: "Agent",
     TASKS: "Tasks",
     INTEL: "Daily Intel",
+    ACTIVITY: "Activity",
     GOALS: "Goals",
     SETTINGS: "Settings",
 }
@@ -53,6 +55,7 @@ _KIND_ICONS = {
     AGENT: "model",
     TASKS: "tasks",
     INTEL: "intel",
+    ACTIVITY: "activity",
     GOALS: "goals",
     SETTINGS: "settings",
 }
@@ -649,7 +652,16 @@ class TabWorkspace(QWidget):
         self._detached.pop(window, None)
         record.window = None
         record.detached = False
+        # Take the page out of the window before it is destroyed. Agent pages
+        # are deleted by ``_close_record`` anyway; the cached feature pages
+        # (Tasks, Goals, Intel, Activity, Settings) must survive so the next
+        # ``open_or_focus`` can reuse them instead of touching a dead C++
+        # object.
+        page = window.take_page()
         self._close_record(record)
+        if page is not None and record.kind != AGENT:
+            page.setParent(self.tabs)
+            page.hide()
         window.deleteLater()
         self.save_session()
 
