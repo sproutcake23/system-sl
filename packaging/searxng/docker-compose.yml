@@ -1,0 +1,30 @@
+# Managed by System-SL (services/searxng.py). Do not edit while the app owns
+# this stack. The image tag is pinned so reinstalls are reproducible.
+name: system-sl-searxng
+
+services:
+  core:
+    container_name: system-sl-searxng-core
+    image: docker.io/searxng/searxng:2026.12.16-8394d4f5b
+    restart: always
+    environment:
+      # Keep the bind-mounted config owned by the desktop user so the app can
+      # rewrite settings.yml on future installs/upgrades.
+      - FORCE_OWNERSHIP=false
+    ports:
+      - "${SEARXNG_HOST:-127.0.0.1}:${SEARXNG_PORT:-8080}:8080"
+    volumes:
+      - ./core-config/:/etc/searxng/:Z
+      - core-data:/var/cache/searxng/
+
+  valkey:
+    container_name: system-sl-searxng-valkey
+    image: docker.io/valkey/valkey:9-alpine
+    command: valkey-server --save 300 1 --save 60 1000 --loglevel warning
+    restart: always
+    volumes:
+      - valkey-data:/data/
+
+volumes:
+  core-data:
+  valkey-data:

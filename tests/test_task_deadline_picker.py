@@ -2,7 +2,7 @@
 
 import os
 import sys
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
 import pytest
 
@@ -169,11 +169,15 @@ def test_confirm_bar_deadline_picker_roundtrip(panel, monkeypatch):
     monkeypatch.setattr(chat_panel_mod, "load_tasks", lambda: [])
 
     # Model proposed a timed deadline: picker pre-checked and pre-filled.
+    # Use a date in the future so this test does not expire with the calendar
+    # (the confirm bar rejects deadlines that are already in the past).
+    future_date = (datetime.now() + timedelta(days=2)).date().isoformat()
+    future_deadline = f"{future_date}T17:30"
     widget._pending_proposals.append(
         {
             "title": "Write report",
             "category": "work",
-            "deadline": "2026-12-20T17:30",
+            "deadline": future_deadline,
             "_session": None,
         }
     )
@@ -181,11 +185,13 @@ def test_confirm_bar_deadline_picker_roundtrip(panel, monkeypatch):
     app.processEvents()
     assert not widget.confirm_deadline_check.isHidden()  # panel itself is not shown in tests
     assert widget.confirm_deadline_check.isChecked()
-    assert widget.confirm_deadline_edit.dateTime().toPython() == datetime(2026, 12, 20, 17, 30)
-    assert "deadline 2026-12-20 17:30" in widget.confirm_label.text()
+    assert widget.confirm_deadline_edit.dateTime().toPython() == datetime.fromisoformat(
+        future_deadline
+    )
+    assert f"deadline {future_date} 17:30" in widget.confirm_label.text()
 
     widget._on_confirm_yes()
-    assert added == [("work", "Write report", "2026-12-20T17:30")]
+    assert added == [("work", "Write report", future_deadline)]
 
     # No deadline mentioned: picker unchecked, defaults to today 23:59.
     widget._pending_proposals.append(

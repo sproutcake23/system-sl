@@ -112,6 +112,83 @@ class _AWInstallWorker(QObject):
         self.finished.emit(result)
 
 
+class _SearxngInspectWorker(QObject):
+    """Probe a SearXNG URL and Docker availability off the GUI thread."""
+
+    finished = Signal(object)
+
+    def __init__(self, url: str):
+        super().__init__()
+        self.url = url
+
+    def run(self) -> None:
+        from system_sl.services import searxng
+
+        try:
+            status = searxng.setup_status(self.url)
+        except Exception as exc:
+            logger.debug("could not inspect SearXNG", exc_info=True)
+            status = searxng.SetupStatus(
+                url=self.url, state="invalid", detail=f"{type(exc).__name__}: {exc}"
+            )
+        self.finished.emit(status)
+
+
+class _SearxngActionWorker(QObject):
+    """Install or start the managed SearXNG stack off the GUI thread."""
+
+    progress = Signal(str)
+    finished = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, action: str):
+        super().__init__()
+        self.action = action
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self) -> None:
+        from system_sl.services import searxng
+
+        try:
+            if self.action == "install":
+                url = searxng.install_searxng(
+                    progress_cb=self.progress.emit,
+                    cancel_event=self._cancel_event,
+                )
+            else:
+                url = searxng.start_managed(
+                    progress_cb=self.progress.emit,
+                    cancel_event=self._cancel_event,
+                )
+        except Exception as exc:
+            self.failed.emit(str(exc) or f"{type(exc).__name__}: {exc}")
+            return
+        self.finished.emit(url)
+
+
+class _SearxngHealWorker(QObject):
+    """Best-effort background start of the managed stack at launch."""
+
+    finished = Signal(bool)
+
+    def __init__(self, url: str):
+        super().__init__()
+        self.url = url
+
+    def run(self) -> None:
+        from system_sl.services import searxng
+
+        try:
+            ok = searxng.auto_heal(self.url)
+        except Exception:
+            logger.debug("SearXNG auto-heal failed", exc_info=True)
+            ok = False
+        self.finished.emit(ok)
+
+
 class _ModelWarmupWorker(QObject):
     """Loads the embedder off the GUI thread, reporting download progress."""
 
@@ -221,6 +298,13 @@ class MainWindow(QMainWindow):
         self._aw_install_thread = None
         self._aw_install_worker = None
         self._aw_install_dialog = None
+        self._searxng_status_worker = None
+        self._searxng_select_worker = None
+        self._searxng_action_thread = None
+        self._searxng_action_worker = None
+        self._searxng_action_dialog = None
+        self._searxng_heal_worker = None
+        self._searxng_combo_guard = False
         self._model_warmup_thread = None
         self._model_warmup_worker = None
         self._model_warmup_dialog = None
@@ -635,6 +719,55 @@ class MainWindow(QMainWindow):
         break_layout.addWidget(QLabel("Break threshold"))
         break_layout.addWidget(self.break_combo)
 
+        # Web search backend picker: built-in DDGS or a local SearXNG
+        # instance. Selecting SearXNG probes for an existing instance first;
+        # otherwise it installs/starts the managed Docker stack in the
+        # background (Linux + Docker Compose only).
+        from system_sl.chatbot import load_config
+
+        try:
+            ws_config = load_config(include_secret=False)
+            ws_backend = ws_config.web_search_backend
+            ws_url = ws_config.searxng_url
+        except Exception:
+            ws_backend, ws_url = "ddgs", ""
+
+        self.web_search_combo = QComboBox()
+        self.web_search_combo.setMinimumWidth(170)
+        self.web_search_combo.setCursor(Qt.PointingHandCursor)
+        self.web_search_combo.addItem("DDGS (built-in)", "ddgs")
+        self.web_search_combo.addItem("SearXNG (local, Docker)", "searxng")
+        ws_index = self.web_search_combo.findData(ws_backend)
+        if ws_index >= 0:
+            self.web_search_combo.setCurrentIndex(ws_index)
+        self.web_search_combo.setToolTip(
+            "DDGS: built-in metasearch library (no setup, queries go to public search engines).\n"
+            "SearXNG: a local instance queried over its JSON API. If one is already "
+            "running it is used; otherwise THE SYSTEM can install and run a managed "
+            "Docker stack on Linux. SearXNG is strict: no DDGS fallback when it is down."
+        )
+        self.web_search_combo.currentIndexChanged.connect(
+            self._on_web_search_backend_changed
+        )
+
+        web_search_row = QWidget()
+        web_search_layout = QHBoxLayout(web_search_row)
+        web_search_layout.setContentsMargins(0, 0, 0, 0)
+        web_search_layout.setSpacing(8)
+        web_search_layout.addWidget(QLabel("Search engine"))
+        web_search_layout.addWidget(self.web_search_combo)
+
+        self.web_search_status = QLabel("")
+        self.web_search_status.setWordWrap(True)
+        self.web_search_status.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
+        self.web_search_status.setVisible(False)
+
+        if ws_backend == "searxng":
+            self._set_searxng_status_text(f"Checking SearXNG at {ws_url}...")
+            self._start_searxng_status_probe(ws_url)
+
         # Theme picker: System, Light, Dark or Dynamic.
         self.theme_combo = QComboBox()
         self.theme_combo.setMinimumWidth(170)
@@ -724,6 +857,7 @@ class MainWindow(QMainWindow):
         sections = (
             ("Notifications", (self.notifications_check, self.check_box, self.sound_button)),
             ("ActivityWatch", (self.activitywatch_check, aw_mode_row, self.aw_url_row, break_row)),
+            ("Web Search", (web_search_row, self.web_search_status)),
             ("Appearance", (self.theme_combo, self.theme_preview, self.theme_status)),
             ("Player", (self.profile_button,)),
             (
@@ -797,6 +931,382 @@ class MainWindow(QMainWindow):
                 )
         self.activitywatch_check.setToolTip(tooltip)
 
+    def _set_searxng_status_text(self, text: str, visible: bool = True) -> None:
+        """Show or hide the small status line under the search picker."""
+        if not hasattr(self, "web_search_status"):
+            return
+        self.web_search_status.setText(text)
+        self.web_search_status.setVisible(bool(visible and text))
+
+    def _start_searxng_status_probe(self, url: str) -> None:
+        """Refresh the status line without blocking the settings page."""
+        worker = _SearxngInspectWorker(url)
+        worker.finished.connect(self._on_searxng_status_probed)
+        self._searxng_status_worker = worker
+        new_worker_thread(worker).start()
+
+    def _on_searxng_status_probed(self, status) -> None:
+        if self.sender() is not self._searxng_status_worker:
+            return
+        self._searxng_status_worker = None
+        try:
+            from system_sl.chatbot import load_config
+
+            selected = load_config(include_secret=False).web_search_backend
+        except Exception:
+            selected = "ddgs"
+        if selected != "searxng":
+            return
+        self._apply_searxng_status(status)
+
+    def _apply_searxng_status(self, status) -> None:
+        if status is None:
+            self._set_searxng_status_text("Could not check SearXNG.")
+            return
+        if status.state == "ok":
+            if status.managed_installed and status.managed_url == status.url:
+                text = f"SearXNG is running at {status.url} (managed by THE SYSTEM)."
+            else:
+                text = f"Using existing SearXNG at {status.url}."
+        elif status.state == "json_disabled":
+            text = (
+                f"SearXNG is running at {status.url}, but its JSON output format is "
+                "disabled. Enable 'json' under search.formats in settings.yml and "
+                "restart SearXNG."
+            )
+        elif status.state == "unreachable":
+            if status.managed_installed and status.managed_url == status.url:
+                text = f"SearXNG is installed but not running at {status.url}."
+            elif status.docker:
+                text = f"SearXNG is not running at {status.url}."
+            else:
+                text = (
+                    "SearXNG is not installed. Installing it requires Linux and "
+                    "Docker with the Compose plugin."
+                )
+        elif status.state == "port_in_use":
+            text = f"Another service is using {status.url}."
+        else:
+            text = status.detail or "SearXNG is unavailable."
+        self._set_searxng_status_text(text)
+
+    def _revert_web_search_combo(self, backend: str) -> None:
+        self._searxng_combo_guard = True
+        index = self.web_search_combo.findData(backend)
+        if index >= 0:
+            self.web_search_combo.setCurrentIndex(index)
+        self._searxng_combo_guard = False
+
+    def _on_web_search_backend_changed(self, _index: int) -> None:
+        if self._searxng_combo_guard:
+            return
+        from system_sl.chatbot import load_config, save_config
+
+        try:
+            config = load_config()
+        except Exception as exc:
+            QMessageBox.warning(self, "Web search", f"Could not read settings: {exc}")
+            self._revert_web_search_combo("ddgs")
+            return
+
+        selected = self.web_search_combo.currentData()
+        if selected == "ddgs":
+            if config.web_search_backend != "ddgs":
+                config.web_search_backend = "ddgs"
+                save_config(config)
+            self._set_searxng_status_text("", visible=False)
+            return
+        if selected != "searxng":
+            return
+
+        url = config.searxng_url
+        self.web_search_combo.setEnabled(False)
+        self._set_searxng_status_text(f"Checking SearXNG at {url}...")
+        worker = _SearxngInspectWorker(url)
+        worker.finished.connect(self._on_searxng_select_probed)
+        self._searxng_select_worker = worker
+        new_worker_thread(worker).start()
+
+    def _on_searxng_select_probed(self, status) -> None:
+        if self.sender() is not self._searxng_select_worker:
+            return
+        self._searxng_select_worker = None
+        self.web_search_combo.setEnabled(True)
+        from system_sl.chatbot import load_config, save_config
+        from system_sl.services import searxng as searxng_service
+
+        try:
+            config = load_config()
+        except Exception as exc:
+            QMessageBox.warning(self, "Web search", f"Could not read settings: {exc}")
+            self._revert_web_search_combo("ddgs")
+            return
+
+        if status is None:
+            self._revert_web_search_combo("ddgs")
+            self._set_searxng_status_text("Could not check SearXNG.")
+            return
+
+        if status.state == "ok":
+            if config.web_search_backend != "searxng" or config.searxng_url != status.url:
+                config.web_search_backend = "searxng"
+                config.searxng_url = status.url
+                try:
+                    save_config(config)
+                except Exception as exc:
+                    self._revert_web_search_combo("ddgs")
+                    self._set_searxng_status_text(f"Could not save settings: {exc}")
+                    QMessageBox.warning(self, "Web search", f"Could not save settings: {exc}")
+                    return
+            self._apply_searxng_status(status)
+            return
+
+        if status.state == "json_disabled":
+            self._revert_web_search_combo("ddgs")
+            self._set_searxng_status_text(
+                status.detail or "SearXNG needs JSON output enabled."
+            )
+            QMessageBox.warning(
+                self,
+                "SearXNG needs JSON output",
+                f"SearXNG is running at {status.url}, but the JSON output format "
+                "is disabled, so the app cannot query it.\n\n"
+                "Add 'json' under search.formats in its settings.yml and restart "
+                "SearXNG, then select SearXNG again. The existing instance was "
+                "left untouched.",
+            )
+            return
+
+        if status.state == "port_in_use":
+            self._revert_web_search_combo("ddgs")
+            self._set_searxng_status_text(
+                status.detail or f"{status.url} is in use by another service."
+            )
+            QMessageBox.warning(
+                self,
+                "SearXNG unavailable",
+                f"Something is already using {status.url}, but it does not look "
+                "like a usable SearXNG instance. Free the port or stop the other "
+                "service, then try again.",
+            )
+            return
+
+        if status.state != "unreachable":
+            self._revert_web_search_combo("ddgs")
+            self._set_searxng_status_text(status.detail or "SearXNG is unavailable.")
+            QMessageBox.warning(
+                self,
+                "SearXNG unavailable",
+                status.detail or f"Could not use SearXNG at {status.url}.",
+            )
+            return
+
+        # Nothing is listening at the configured URL.
+        if (
+            status.managed_installed
+            and status.managed_url
+            and status.managed_url == status.url
+        ):
+            self._begin_searxng_action("start", status.url)
+            return
+
+        if status.url != searxng_service.DEFAULT_URL:
+            self._revert_web_search_combo("ddgs")
+            message = f"No SearXNG instance answered at {status.url}."
+            if status.managed_installed and status.managed_url:
+                message += f" The managed install is configured at {status.managed_url}."
+            self._set_searxng_status_text(message)
+            QMessageBox.warning(self, "SearXNG unavailable", message)
+            return
+
+        if not status.docker:
+            self._revert_web_search_combo("ddgs")
+            message = (
+                "SearXNG is not running, and installing it requires Linux and "
+                "Docker with the Compose plugin. Install Docker, then select "
+                "SearXNG again."
+            )
+            self._set_searxng_status_text(message)
+            QMessageBox.warning(self, "SearXNG unavailable", message)
+            return
+
+        answer = QMessageBox.question(
+            self,
+            "Install SearXNG?",
+            "No SearXNG instance answered at "
+            f"{status.url}.\n\n"
+            "THE SYSTEM can install a managed SearXNG Docker stack (~400 MB image "
+            "download, stored under your user data directory). It runs in the "
+            "background, starts at boot, and becomes the strict search backend "
+            "(no DDGS fallback).\n\nInstall it now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._begin_searxng_action("install", status.url)
+            return
+        self._revert_web_search_combo("ddgs")
+        self._set_searxng_status_text("SearXNG is not installed.")
+
+    def _begin_searxng_action(self, action: str, url: str) -> None:
+        """Run install/start in a worker with a modal progress window."""
+        if self._searxng_action_thread is not None:
+            return
+        self.web_search_combo.setEnabled(False)
+        worker = _SearxngActionWorker(action)
+        dialog = QProgressDialog(
+            "Downloading SearXNG..." if action == "install" else "Starting SearXNG...",
+            "Cancel",
+            0,
+            0,
+            self,
+        )
+        dialog.setWindowTitle(
+            "Installing SearXNG" if action == "install" else "Starting SearXNG"
+        )
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumWidth(380)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._cancel_searxng_action)
+        # Closing the window (X/Esc) also cancels; programmatic close() and
+        # QDialog reject paths do not necessarily emit canceled().
+        dialog.rejected.connect(self._cancel_searxng_action)
+        self._searxng_action_dialog = dialog
+        self._searxng_action_worker = worker
+        thread = new_worker_thread(worker)
+        self._searxng_action_thread = thread
+        worker.progress.connect(self._on_searxng_action_progress)
+        worker.finished.connect(self._on_searxng_action_finished)
+        worker.failed.connect(self._on_searxng_action_failed)
+        thread.finished.connect(self._cleanup_searxng_action)
+        dialog.show()
+        thread.start()
+
+    def _cancel_searxng_action(self) -> None:
+        if self._searxng_action_worker is None:
+            return
+        self._searxng_action_worker.cancel()
+        dialog = self._searxng_action_dialog
+        if dialog is not None:
+            dialog.setLabelText("Cancelling SearXNG...")
+
+    def _on_searxng_action_progress(self, message: str) -> None:
+        if self.sender() is not self._searxng_action_worker:
+            return
+        dialog = self._searxng_action_dialog
+        if dialog is not None:
+            dialog.setLabelText(message)
+
+    def _on_searxng_action_finished(self, url: str) -> None:
+        if self.sender() is not self._searxng_action_worker:
+            return
+        from system_sl.chatbot import load_config, save_config
+
+        try:
+            config = load_config()
+            config.web_search_backend = "searxng"
+            config.searxng_url = url
+            save_config(config)
+        except Exception as exc:
+            self._revert_web_search_combo("ddgs")
+            self._set_searxng_status_text(
+                f"SearXNG is running at {url}, but saving the setting failed: {exc}"
+            )
+            QMessageBox.warning(
+                self,
+                "SearXNG",
+                f"SearXNG is running at {url}, but the setting could not be saved: {exc}",
+            )
+            return
+        self._searxng_combo_guard = True
+        index = self.web_search_combo.findData("searxng")
+        if index >= 0:
+            self.web_search_combo.setCurrentIndex(index)
+        self._searxng_combo_guard = False
+        self._set_searxng_status_text(
+            f"SearXNG is running at {url} (managed by THE SYSTEM)."
+        )
+        QMessageBox.information(
+            self,
+            "SearXNG ready",
+            f"SearXNG is running at {url} in the background and is now the "
+            "search backend. Queries go to it strictly; DDGS is not used while "
+            "SearXNG is selected.",
+        )
+
+    def _on_searxng_action_failed(self, message: str) -> None:
+        if self.sender() is not self._searxng_action_worker:
+            return
+        self._revert_web_search_combo("ddgs")
+        if "cancel" in message.lower():
+            self._set_searxng_status_text("SearXNG setup was cancelled.")
+            QMessageBox.information(
+                self, "SearXNG", "SearXNG setup was cancelled; DDGS remains selected."
+            )
+        else:
+            self._set_searxng_status_text(message)
+            QMessageBox.critical(self, "SearXNG setup failed", message)
+
+    def _cleanup_searxng_action(self) -> None:
+        if self._searxng_action_dialog is not None:
+            self._searxng_action_dialog.close()
+            self._searxng_action_dialog.deleteLater()
+            self._searxng_action_dialog = None
+        self._searxng_action_worker = None
+        self._searxng_action_thread = None
+        if hasattr(self, "web_search_combo"):
+            self.web_search_combo.setEnabled(True)
+
+    def _auto_heal_searxng(self) -> None:
+        """Start the managed stack in the background when SearXNG is saved."""
+        if getattr(self, "_shutting_down", False):
+            return
+        try:
+            from system_sl.chatbot import load_config
+
+            config = load_config(include_secret=False)
+        except Exception:
+            return
+        if config.web_search_backend != "searxng":
+            return
+        from system_sl.services import searxng as searxng_service
+
+        if not searxng_service.is_installed():
+            return
+        if searxng_service.normalize_url(config.searxng_url) != searxng_service.managed_url():
+            return
+        worker = _SearxngHealWorker(config.searxng_url)
+        worker.finished.connect(self._on_searxng_heal_finished)
+        self._searxng_heal_worker = worker
+        new_worker_thread(worker).start()
+
+    def _on_searxng_heal_finished(self, ok: bool) -> None:
+        if self.sender() is not self._searxng_heal_worker:
+            return
+        self._searxng_heal_worker = None
+        if not ok:
+            return
+        try:
+            from system_sl.chatbot import load_config
+
+            selected = load_config(include_secret=False).web_search_backend
+        except Exception:
+            selected = "ddgs"
+        if selected != "searxng":
+            return
+        if hasattr(self, "web_search_combo") and self.web_search_combo.currentData() == "searxng":
+            url = self._saved_searxng_url()
+            if url:
+                self._start_searxng_status_probe(url)
+
+    def _saved_searxng_url(self) -> str:
+        try:
+            from system_sl.chatbot import load_config
+
+            return load_config(include_secret=False).searxng_url
+        except Exception:
+            return ""
+
     def _reset_all_settings(self) -> None:
         """Clear QSettings, JSON settings and stored secrets, after asking."""
         answer = QMessageBox.question(
@@ -851,6 +1361,9 @@ class MainWindow(QMainWindow):
         self.close_to_tray_enabled = False
         self.close_to_tray_toggle.setChecked(False)
         self.restore_tabs_check.setChecked(RESTORE_TABS_DEFAULT)
+        if hasattr(self, "web_search_combo"):
+            self._revert_web_search_combo("ddgs")
+            self._set_searxng_status_text("", visible=False)
         QMessageBox.information(
             self,
             tr("Settings reset"),
@@ -1054,6 +1567,8 @@ class MainWindow(QMainWindow):
         self.hide()
         self._stop_notifier()
         self._sync_cancel.set()
+        if self._searxng_action_worker is not None:
+            self._searxng_action_worker.cancel()
         shutdown_workers()
         from system_sl.chatbot.memory import close_checkpointer
 
@@ -1719,6 +2234,7 @@ def _run_web_search_check():
         import primp
 
         from system_sl.chatbot.web_search import run_web_search
+        from system_sl.services import searxng as searxng_service
 
         if not callable(getattr(DDGS, "text", None)):
             problems.append("ddgs has no text search")
@@ -1726,6 +2242,13 @@ def _run_web_search_check():
             problems.append("primp native backend is unavailable")
         if not callable(run_web_search):
             problems.append("web search tool helper is missing")
+        if not callable(getattr(searxng_service, "install_searxng", None)):
+            problems.append("SearXNG installer helper is missing")
+        for template in ("docker-compose.yml", "settings.yml"):
+            try:
+                searxng_service.template_text(template)
+            except Exception as exc:
+                problems.append(f"SearXNG template {template} is missing: {exc}")
     except Exception as e:
         problems.append(f"{type(e).__name__}: {e}")
 
@@ -1937,6 +2460,7 @@ def main():
                 ),
             )
         QTimer.singleShot(1200, main_window.prewarm_chat_agent)
+        QTimer.singleShot(1800, main_window._auto_heal_searxng)
 
     except Exception:
         import traceback
