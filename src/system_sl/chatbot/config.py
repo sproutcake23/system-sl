@@ -9,6 +9,7 @@ import os
 import subprocess
 from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import urlparse
 
 from system_sl.utils import get_tasks_file_path, secure_storage
 from system_sl.chatbot.presets import (
@@ -26,6 +27,24 @@ from system_sl.chatbot.model_fetcher import (
 
 
 CONFIG_FILENAME = "llm_config.json"
+
+DEFAULT_SEARXNG_URL = "http://127.0.0.1:8080"
+WEB_SEARCH_BACKENDS = ("ddgs", "searxng")
+
+
+def _normalize_searxng_url(value: object) -> str:
+    """Return a clean http(s) URL, falling back to the local default."""
+    if not isinstance(value, str):
+        return DEFAULT_SEARXNG_URL
+    url = value.strip().rstrip("/")
+    parsed = urlparse(url)
+    if (
+        parsed.scheme.lower() not in ("http", "https")
+        or not parsed.netloc
+        or any(ch.isspace() for ch in url)
+    ):
+        return DEFAULT_SEARXNG_URL
+    return url
 
 # Track the config file's mtime to detect external changes.
 _config_mtime: float = 0.0
@@ -69,6 +88,10 @@ class ChatConfig:
         max_tokens: Maximum output tokens (optional, model default if not set)
         system_prompt_addendum: Additional instructions appended to the system prompt
         web_search_enabled: Whether the agent may call the live web search tool
+        web_search_backend: "ddgs" for the built-in metasearch library, or
+            "searxng" for a local SearXNG instance
+        searxng_url: Base URL of the SearXNG instance (used when backend is
+            "searxng")
         deep_research_enabled: Whether the agent may run recursive deep-research crawls
         research_browser_executable: Optional browser binary override for research
             (empty means auto-detect a system browser)
@@ -81,6 +104,8 @@ class ChatConfig:
     max_tokens: Optional[int] = None
     system_prompt_addendum: str = ""
     web_search_enabled: bool = False
+    web_search_backend: str = "ddgs"
+    searxng_url: str = DEFAULT_SEARXNG_URL
     deep_research_enabled: bool = False
     research_browser_executable: str = ""
 
@@ -223,6 +248,14 @@ def load_config(*, include_secret: bool = True) -> ChatConfig:
     # Web search is opt-in: queries leave the machine, and a flaky search adds
     # latency to ordinary turns. Missing or malformed values mean "off".
     web_search_enabled = data.get("web_search_enabled", False) is True
+    raw_backend = data.get("web_search_backend", "ddgs")
+    web_search_backend = raw_backend if raw_backend in WEB_SEARCH_BACKENDS else "ddgs"
+    raw_searxng_url = (
+        data.get("searxng_url")
+        or os.environ.get("SEARXNG_URL")
+        or DEFAULT_SEARXNG_URL
+    )
+    searxng_url = _normalize_searxng_url(raw_searxng_url)
     deep_research_enabled = data.get("deep_research_enabled", False) is True
     research_browser_executable = data.get("research_browser_executable", "")
     if not isinstance(research_browser_executable, str):
@@ -237,6 +270,8 @@ def load_config(*, include_secret: bool = True) -> ChatConfig:
         max_tokens=max_tokens,
         system_prompt_addendum=system_prompt_addendum,
         web_search_enabled=web_search_enabled,
+        web_search_backend=web_search_backend,
+        searxng_url=searxng_url,
         deep_research_enabled=deep_research_enabled,
         research_browser_executable=research_browser_executable.strip(),
     )
@@ -267,6 +302,12 @@ def save_config(config: ChatConfig) -> None:
             "max_tokens": config.max_tokens,
             "system_prompt_addendum": config.system_prompt_addendum,
             "web_search_enabled": bool(config.web_search_enabled),
+            "web_search_backend": (
+                config.web_search_backend
+                if config.web_search_backend in WEB_SEARCH_BACKENDS
+                else "ddgs"
+            ),
+            "searxng_url": _normalize_searxng_url(config.searxng_url),
             "deep_research_enabled": bool(config.deep_research_enabled),
             "research_browser_executable": str(config.research_browser_executable or ""),
         }

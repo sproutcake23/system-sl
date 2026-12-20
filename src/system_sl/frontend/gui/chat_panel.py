@@ -988,9 +988,14 @@ class LLMSettingsPage(QWidget):
             ),
             max_tokens=self.max_tokens_spin.value() or None,
             system_prompt_addendum=self.system_prompt_addendum_edit.toPlainText().strip(),
-            # Web search is toggled from the chat input button, not here. Keep
-            # the current value so saving settings does not silently disable it.
+            # Web search is toggled from the chat input button and its backend
+            # picker lives in General settings, not here. Keep the current
+            # values so saving the LLM form does not reset them.
             web_search_enabled=self._config.web_search_enabled,
+            web_search_backend=self._config.web_search_backend,
+            searxng_url=self._config.searxng_url,
+            deep_research_enabled=self._config.deep_research_enabled,
+            research_browser_executable=self._config.research_browser_executable,
         )
 
     def _test_connection(self) -> None:
@@ -2596,10 +2601,19 @@ class ChatPanel(QWidget):
         self._update_web_button_tooltip()
 
     def _update_web_button_tooltip(self) -> None:
+        from system_sl.chatbot import load_config
+
         state = "ON" if self.web_btn.isChecked() else "OFF"
+        try:
+            backend = load_config(include_secret=False).web_search_backend
+        except Exception:
+            backend = "ddgs"
+        destination = (
+            "the local SearXNG instance" if backend == "searxng" else "public search engines"
+        )
         self.web_btn.setToolTip(
             f"Live web search: {state}\n"
-            "Click to toggle. Queries go to public search engines."
+            f"Click to toggle. Queries go to {destination}."
         )
 
     def _on_web_search_toggled(self, checked: bool) -> None:
