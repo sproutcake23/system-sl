@@ -11,7 +11,10 @@ small Docker Compose stack under the per-user data directory:
   (``restart: always``) and waits until the JSON API answers;
 - ``start_managed``/``auto_heal`` bring an existing managed stack back up;
 - ``probe_instance`` distinguishes a usable instance, a SearXNG whose JSON
-  format is disabled, a foreign service on the port, and nothing listening.
+  format is disabled, a foreign service on the port, and nothing listening;
+- ``discover_instance`` falls back to the common local SearXNG ports (8080
+  for Docker Compose, 8888 for a manual install) when the configured loopback
+  URL does not answer.
 
 Installation is Linux-only and requires Docker with the Compose plugin.
 Everything that touches the network or Docker is called from a worker thread
@@ -44,6 +47,10 @@ log = logging.getLogger(__name__)
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 DEFAULT_URL = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
+# Common local SearXNG ports: 8080 (Docker Compose / managed stack) and 8888
+# (SearXNG's bare-metal default). Discovery only falls back to these when the
+# configured loopback URL does not answer.
+COMMON_PORTS = (DEFAULT_PORT, 8888)
 PROBE_TIMEOUT_SECONDS = 2.0
 HEALTH_TIMEOUT_SECONDS = 90.0
 HEALTH_POLL_SECONDS = 0.5
@@ -348,18 +355,83 @@ def probe_instance(url: str, timeout: float = PROBE_TIMEOUT_SECONDS) -> ProbeRes
         )
 
 
+def _is_loopback_url(url: str) -> bool:
+    """True when ``url`` points at this machine's loopback interface."""
+    try:
+        host = (urlparse(url).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    return host in ("localhost", "127.0.0.1", "::1") or host.startswith("127.")
+
+
+def _candidate_urls(base: str) -> list[str]:
+    """Common loopback URLs to try besides the already probed port."""
+    try:
+        parsed = urlparse(base)
+        current_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return []
+    scheme = parsed.scheme or "http"
+    host = parsed.hostname or DEFAULT_HOST
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return [
+        f"{scheme}://{host}:{port}"
+        for port in COMMON_PORTS
+        if port != current_port
+    ]
+
+
+def discover_instance(
+    url: str, timeout: float = PROBE_TIMEOUT_SECONDS
+) -> ProbeResult:
+    """Probe ``url`` and, for a dead loopback URL, try common local ports.
+
+    The configured URL always wins when it is usable. When it is unreachable
+    (or occupied by a foreign service), try the other common local SearXNG
+    ports and adopt the first usable instance. A ``json_disabled`` instance is
+    surfaced rather than skipped so the user can fix its settings.
+    """
+    base = normalize_url(url)
+    if not base:
+        return probe_instance(url, timeout=timeout)
+    primary = probe_instance(base, timeout=timeout)
+    if primary.state in ("ok", "json_disabled"):
+        return primary
+    if primary.state not in ("unreachable", "port_in_use"):
+        return primary
+    if not _is_loopback_url(base):
+        return primary
+    json_disabled: ProbeResult | None = None
+    for candidate in _candidate_urls(base):
+        probe = probe_instance(candidate, timeout=timeout)
+        if probe.state == "ok":
+            return probe
+        if probe.state == "json_disabled" and json_disabled is None:
+            json_disabled = probe
+    return json_disabled or primary
+
+
 def setup_status(url: str = DEFAULT_URL) -> SetupStatus:
     """Probe ``url`` and gather the facts the Settings picker needs."""
     base = normalize_url(url) or str(url or "")
-    probe = probe_instance(base) if base else ProbeResult(str(url or ""), "invalid", "Invalid URL")
     installed = is_installed()
+    managed = managed_url() if installed else ""
+    if not base:
+        probe = ProbeResult(str(url or ""), "invalid", "Invalid URL")
+    elif installed and managed == base:
+        # An installed managed stack owns this URL; let auto-heal start it
+        # instead of switching to an unrelated instance on another port.
+        probe = probe_instance(base)
+    else:
+        probe = discover_instance(base)
     return SetupStatus(
-        url=base,
+        url=probe.url,
         state=probe.state,
         detail=probe.detail,
         docker=docker_available(),
         managed_installed=installed,
-        managed_url=managed_url() if installed else "",
+        managed_url=managed,
     )
 
 

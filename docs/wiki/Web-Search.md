@@ -17,8 +17,10 @@ Choose **SearXNG (local, Docker)** to send queries to a local
 
 - **Existing instances are used as-is.** The app probes the configured URL
   (default `http://127.0.0.1:8080`, or `SEARXNG_URL` when set and no URL is
-  saved). If it answers the JSON API, it is adopted without installing
-  anything.
+  saved). If nothing answers there, it also scans the common local SearXNG
+  ports — `127.0.0.1:8080` (Docker Compose) and `127.0.0.1:8888` (manual
+  install) — and adopts the first usable JSON instance it finds, saving that
+  address to `searxng_url`.
 - **JSON must be enabled.** SearXNG denies the API by default. Its
   `settings.yml` needs:
 
@@ -65,4 +67,4 @@ docker compose up -d
 
 followed by adding the `json` format to the mounted `settings.yml`. For an
 existing instance to be adopted automatically, keep it on
-`127.0.0.1:8080` (or set `SEARXNG_URL`).
+`127.0.0.1:8080` or `127.0.0.1:8888` (or set `SEARXNG_URL`).

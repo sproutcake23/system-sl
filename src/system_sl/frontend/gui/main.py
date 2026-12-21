@@ -950,13 +950,26 @@ class MainWindow(QMainWindow):
             return
         self._searxng_status_worker = None
         try:
-            from system_sl.chatbot import load_config
+            from system_sl.chatbot import load_config, save_config
 
-            selected = load_config(include_secret=False).web_search_backend
+            config = load_config()
         except Exception:
-            selected = "ddgs"
-        if selected != "searxng":
             return
+        if config.web_search_backend != "searxng":
+            return
+        if (
+            status is not None
+            and status.state == "ok"
+            and status.url != config.searxng_url
+        ):
+            # Discovery found a usable instance on another common port.
+            config.searxng_url = status.url
+            try:
+                save_config(config)
+            except Exception:
+                logger.debug(
+                    "Could not save discovered SearXNG URL", exc_info=True
+                )
         self._apply_searxng_status(status)
 
     def _apply_searxng_status(self, status) -> None:

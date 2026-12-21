@@ -350,3 +350,148 @@ def test_web_search_reads_configured_backend(monkeypatch):
     assert "Configured" in out
     assert "https://example.com" in out
     assert calls == [("configured query", "http://127.0.0.1:9999", 2)]
+
+
+def test_discover_instance_falls_back_between_8080_and_8888(monkeypatch):
+    probed = []
+
+    def fake_probe(url, timeout=0):
+        probed.append(url)
+        if url == "http://127.0.0.1:8888":
+            return searxng.ProbeResult(url, "ok")
+        return searxng.ProbeResult(url, "unreachable")
+
+    monkeypatch.setattr(searxng, "probe_instance", fake_probe)
+
+    result = searxng.discover_instance("http://127.0.0.1:8080")
+    assert result == searxng.ProbeResult("http://127.0.0.1:8888", "ok")
+    assert probed == ["http://127.0.0.1:8080", "http://127.0.0.1:8888"]
+
+    # A configured URL on 8888 also falls back the other way.
+    probed.clear()
+
+    def probe_8080_only(url, timeout=0):
+        probed.append(url)
+        state = "ok" if url == "http://127.0.0.1:8080" else "unreachable"
+        return searxng.ProbeResult(url, state)
+
+    monkeypatch.setattr(searxng, "probe_instance", probe_8080_only)
+    result = searxng.discover_instance("http://127.0.0.1:8888")
+    assert result.url == "http://127.0.0.1:8080"
+    assert probed == ["http://127.0.0.1:8888", "http://127.0.0.1:8080"]
+
+
+def test_discover_instance_prefers_configured_and_skips_remote(monkeypatch):
+    probed = []
+    monkeypatch.setattr(
+        searxng,
+        "probe_instance",
+        lambda url, timeout=0: probed.append(url) or searxng.ProbeResult(url, "ok"),
+    )
+    result = searxng.discover_instance("http://127.0.0.1:8080")
+    assert result.url == "http://127.0.0.1:8080"
+    assert probed == ["http://127.0.0.1:8080"]
+
+    probed.clear()
+    monkeypatch.setattr(
+        searxng,
+        "probe_instance",
+        lambda url, timeout=0: probed.append(url)
+        or searxng.ProbeResult(url, "unreachable"),
+    )
+    result = searxng.discover_instance("http://192.168.1.20:8080")
+    assert result.state == "unreachable"
+    assert probed == ["http://192.168.1.20:8080"]
+
+
+def test_discover_instance_surfaces_json_disabled(monkeypatch):
+    states = {
+        "http://127.0.0.1:8080": "port_in_use",
+        "http://127.0.0.1:8888": "json_disabled",
+    }
+    monkeypatch.setattr(
+        searxng,
+        "probe_instance",
+        lambda url, timeout=0: searxng.ProbeResult(
+            url, states.get(url, "unreachable")
+        ),
+    )
+    result = searxng.discover_instance("http://127.0.0.1:8080")
+    assert result.state == "json_disabled"
+    assert result.url == "http://127.0.0.1:8888"
+
+
+def test_setup_status_discovers_port_but_respects_managed_url(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(searxng, "docker_available", lambda: False)
+    probed = []
+
+    def fake_probe(url, timeout=0):
+        probed.append(url)
+        if url == "http://127.0.0.1:8888":
+            return searxng.ProbeResult(url, "ok")
+        return searxng.ProbeResult(url, "unreachable")
+
+    monkeypatch.setattr(searxng, "probe_instance", fake_probe)
+
+    status = searxng.setup_status("http://127.0.0.1:8080")
+    assert status.state == "ok"
+    assert status.url == "http://127.0.0.1:8888"
+    assert status.managed_installed is False
+
+    searxng.write_managed_files(port=8080)
+    probed.clear()
+    status = searxng.setup_status("http://127.0.0.1:8080")
+    assert status.state == "unreachable"
+    assert status.url == "http://127.0.0.1:8080"
+    assert status.managed_installed is True
+    assert status.managed_url == "http://127.0.0.1:8080"
+    assert probed == ["http://127.0.0.1:8080"]
+
+
+def test_status_probe_persists_discovered_url(tmp_path, monkeypatch):
+    from system_sl.chatbot import config as config_mod
+    from system_sl.frontend.gui import main as main_mod
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("SEARXNG_URL", raising=False)
+    monkeypatch.setattr(
+        config_mod, "get_tasks_file_path", lambda name: str(tmp_path / name)
+    )
+    monkeypatch.setattr(
+        config_mod.secure_storage, "set_secret", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        config_mod.secure_storage, "delete_secret", lambda *a, **k: None
+    )
+    config_mod.save_config(
+        config_mod.ChatConfig(
+            web_search_backend="searxng",
+            searxng_url="http://127.0.0.1:8080",
+        )
+    )
+
+    applied = []
+    token = object()
+
+    class _Window:
+        _searxng_status_worker = token
+
+        def sender(self):
+            return token
+
+        def _apply_searxng_status(self, status):
+            applied.append(status)
+
+    status = searxng.SetupStatus(
+        url="http://127.0.0.1:8888",
+        state="ok",
+        docker=True,
+    )
+    main_mod.MainWindow._on_searxng_status_probed(_Window(), status)
+
+    assert applied == [status]
+    saved = config_mod.load_config(include_secret=False)
+    assert saved.web_search_backend == "searxng"
+    assert saved.searxng_url == "http://127.0.0.1:8888"
