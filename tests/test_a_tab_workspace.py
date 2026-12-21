@@ -273,6 +273,31 @@ def _check_test_theme_change_reaches_every_open_tab(main_win, monkeypatch):
     assert len(seen) == main_win.tab_workspace.count()
 
 
+def _check_test_tab_close_buttons_use_theme_icon(main_win):
+    from PySide6.QtWidgets import QTabBar, QToolButton
+
+    workspace = _workspace(main_win)
+    for index in range(workspace.count()):
+        button = workspace._tab_bar.tabButton(index, QTabBar.ButtonPosition.RightSide)
+        assert isinstance(button, QToolButton)
+        assert button.objectName() == "tabClose"
+        assert not button.icon().isNull()
+
+
+def _check_test_tab_close_button_closes_its_page(main_win):
+    from PySide6.QtWidgets import QTabBar, QToolButton
+
+    workspace = _workspace(main_win)
+    first_page = workspace.tabs.widget(0)
+    main_win.task_button.click()
+    assert workspace.count() == 2
+    button = workspace._tab_bar.tabButton(1, QTabBar.ButtonPosition.RightSide)
+    assert isinstance(button, QToolButton)
+    button.click()
+    assert workspace.count() == 1
+    assert workspace.tabs.widget(0) is first_page
+
+
 def _check_test_settings_tabs_are_scrollable(main_win):
     from PySide6.QtWidgets import QScrollArea
 
@@ -288,6 +313,8 @@ def test_tab_basics(main_win, monkeypatch):
     _check_test_agent_tabs_are_independent(main_win)
     _check_test_feature_tabs_focus_and_reopen(main_win)
     _check_test_session_round_trip_and_restore(main_win)
+    _check_test_tab_close_buttons_use_theme_icon(main_win)
+    _check_test_tab_close_button_closes_its_page(main_win)
     _check_test_settings_tabs_are_scrollable(main_win)
 
 

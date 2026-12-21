@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTabBar,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -60,6 +61,31 @@ _TITLE_LIMIT = 40
 _RECENT_LIMIT = 10
 # Drag must leave the tab strip by this many pixels to tear the tab off.
 _TEAR_OFF_MARGIN = 10
+
+
+class _TabCloseButton(QToolButton):
+    """Theme-coloured qtawesome close button for a tab.
+
+    Resolves the tab by its page widget instead of a captured index, so tabs
+    that are reordered or dragged out still close the right page.
+    """
+
+    def __init__(self, workspace: TabWorkspace, page: QWidget):
+        super().__init__()
+        self.setObjectName("tabClose")
+        self.setIcon(get_icon("close", size=12))
+        self.setFixedSize(16, 16)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Close tab")
+        self.setAutoRaise(True)
+        self._workspace = workspace
+        self._page = page
+        self.clicked.connect(self._close_tab)
+
+    def _close_tab(self, _checked: bool = False) -> None:
+        index = self._workspace._index_of_widget(self._page)
+        if index >= 0:
+            self._workspace.close_tab(index)
 
 
 class TabBar(QTabBar):
@@ -370,6 +396,13 @@ class TabWorkspace(QWidget):
     def _add_page(self, record: TabRecord, *, select: bool = True) -> int:
         index = self.tabs.addTab(
             record.widget, get_icon(_KIND_ICONS[record.kind]), self._tab_text(record)
+        )
+        # Replace Qt's default (unthemed, red-on-selected) close button with the
+        # same qtawesome xmark icon the rest of the app uses.
+        self._tab_bar.setTabButton(
+            index,
+            QTabBar.ButtonPosition.RightSide,
+            _TabCloseButton(self, record.widget),
         )
         self._tab_bar.setTabData(index, record)
         if select:
