@@ -840,7 +840,10 @@ class TasksWindow(QWidget):
                 f"Low-Energy Mode ON ({hours:g}h) — prioritizing lighter tasks."
             )
         else:
-            self._set_status("Low-Energy Mode OFF — full strength restored.")
+            # The toggle button already shows "Low-Energy: OFF"; no extra
+            # status line is needed (and it used to linger until the next
+            # action cleared it).
+            self._set_status("")
         self._refresh_list()
 
     def _set_status(self, message: str) -> None:

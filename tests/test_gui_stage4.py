@@ -202,6 +202,26 @@ def test_tasks_window_add_and_strict_ranking(gui_env):
     window.deleteLater()
 
 
+def test_low_energy_off_has_no_redundant_status_line(gui_env):
+    from system_sl.frontend.gui.popup_windows import TasksWindow
+
+    embedder = vc.make_embedder(FakeSentenceTransformer({}))
+    goals_mod.set_low_energy(True)
+    window = TasksWindow(embedder=embedder)
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    window._set_status("Low-Energy Mode ON (4h) — prioritizing lighter tasks.")
+    window._on_toggle_low_energy()  # ON -> OFF
+    assert goals_mod.is_low_energy_active() is False
+    assert "full strength restored" not in window.status_label.text()
+    assert "Low-Energy Mode ON" not in window.status_label.text()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    window.shutdown(timeout_ms=2000)
+    window.close()
+    window.deleteLater()
+
+
 def test_tasks_window_manual_goal_link_and_unlink(gui_env):
     from system_sl.frontend.gui.popup_windows import TasksWindow
 
