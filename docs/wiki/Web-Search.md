@@ -19,8 +19,11 @@ Choose **SearXNG (local, Docker)** to send queries to a local
   (default `http://127.0.0.1:8080`, or `SEARXNG_URL` when set and no URL is
   saved). If nothing answers there, it also scans the common local SearXNG
   ports — `127.0.0.1:8080` (Docker Compose) and `127.0.0.1:8888` (manual
-  install) — and adopts the first usable JSON instance it finds, saving that
-  address to `searxng_url`.
+  install), also trying `localhost` and `::1` — and adopts the first usable
+  JSON instance it finds, saving that address to `searxng_url`. A slow local
+  instance is retried with the normal search timeout instead of being
+  reported missing, and environment HTTP proxies are bypassed for loopback
+  addresses.
 - **JSON must be enabled.** SearXNG denies the API by default. Its
   `settings.yml` needs:
 

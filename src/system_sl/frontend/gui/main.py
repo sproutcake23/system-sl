@@ -1147,7 +1147,8 @@ class MainWindow(QMainWindow):
             self,
             "Install SearXNG?",
             "No SearXNG instance answered at "
-            f"{status.url}.\n\n"
+            f"{status.url} or the other common local ports "
+            "(localhost/127.0.0.1/::1 on 8080 or 8888).\n\n"
             "THE SYSTEM can install a managed SearXNG Docker stack (~400 MB image "
             "download, stored under your user data directory). It runs in the "
             "background, starts at boot, and becomes the strict search backend "

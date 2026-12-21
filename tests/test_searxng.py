@@ -101,7 +101,7 @@ def test_searxng_no_results(monkeypatch):
 
 
 def test_search_validates_json_and_http(monkeypatch):
-    def fake_get(url, params=None, headers=None, timeout=None):
+    def fake_get(url, params=None, headers=None, timeout=None, **kwargs):
         if params and params.get("q") == "forbidden":
             return _FakeResponse(403)
         if params and params.get("q") == "html":
@@ -139,7 +139,7 @@ def test_search_validates_json_and_http(monkeypatch):
 
 
 def test_probe_instance_states(monkeypatch):
-    def fake_get(url, params=None, headers=None, timeout=None):
+    def fake_get(url, params=None, headers=None, timeout=None, **kwargs):
         if url.startswith("http://ok"):
             return _FakeResponse(200, {"results": []})
         if url.startswith("http://nojson"):
@@ -495,3 +495,97 @@ def test_status_probe_persists_discovered_url(tmp_path, monkeypatch):
     saved = config_mod.load_config(include_secret=False)
     assert saved.web_search_backend == "searxng"
     assert saved.searxng_url == "http://127.0.0.1:8888"
+
+
+def test_search_marks_timeouts(monkeypatch):
+    def fake_get(*args, **kwargs):
+        raise requests.ReadTimeout("slow")
+
+    monkeypatch.setattr(searxng.requests, "get", fake_get)
+    with pytest.raises(searxng.SearxngSearchError) as err:
+        searxng.search("q", "http://127.0.0.1:8888")
+    assert err.value.connection_error is True
+    assert err.value.timed_out is True
+
+
+def test_loopback_search_bypasses_environment_proxies(monkeypatch):
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append((url, kwargs))
+        return _FakeResponse(200, {"results": []})
+
+    monkeypatch.setattr(searxng.requests, "get", fake_get)
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
+
+    searxng.search("q", "http://127.0.0.1:8888")
+    assert calls[-1][1]["proxies"] == {"http": None, "https": None}
+
+    searxng.search("q", "http://searx.example.com")
+    assert "proxies" not in calls[-1][1]
+
+    monkeypatch.delenv("HTTP_PROXY")
+    searxng.search("q", "http://127.0.0.1:8888")
+    assert "proxies" not in calls[-1][1]
+
+
+def test_probe_instance_retries_slow_instance_and_reports_timeout(monkeypatch):
+    calls = []
+
+    def fake_search(query, base, max_results=5, timeout=0):
+        calls.append((base, timeout))
+        if len(calls) == 1:
+            raise searxng.SearxngSearchError(
+                "slow probe", connection_error=True, timed_out=True
+            )
+        return [{"title": "t", "url": "https://e", "content": "c"}]
+
+    monkeypatch.setattr(searxng, "_root_looks_like_searxng", lambda base, timeout: True)
+    monkeypatch.setattr(searxng, "search", fake_search)
+
+    result = searxng.probe_instance("http://127.0.0.1:8888")
+    assert result.state == "ok"
+    assert calls[0][1] == searxng.PROBE_TIMEOUT_SECONDS
+    assert calls[1][1] == searxng.SEARCH_TIMEOUT_SECONDS
+
+    def always_timeout(*args, **kwargs):
+        raise searxng.SearxngSearchError(
+            "slow probe", connection_error=True, timed_out=True
+        )
+
+    monkeypatch.setattr(searxng, "search", always_timeout)
+    result = searxng.probe_instance("http://127.0.0.1:8888")
+    assert result.state == "timeout"
+    assert "did not answer" in result.detail
+
+
+def test_discover_instance_tries_loopback_host_variants(monkeypatch):
+    probed = []
+
+    def fake_probe(url, timeout=0):
+        probed.append(url)
+        if url == "http://localhost:8888":
+            return searxng.ProbeResult(url, "ok")
+        return searxng.ProbeResult(url, "unreachable")
+
+    monkeypatch.setattr(searxng, "probe_instance", fake_probe)
+    result = searxng.discover_instance("http://127.0.0.1:8080")
+    assert result.state == "ok"
+    assert result.url == "http://localhost:8888"
+
+    candidates = searxng._candidate_urls("http://127.0.0.1:8080")
+    assert "http://localhost:8888" in candidates
+    assert "http://[::1]:8080" in candidates
+    assert "http://[::1]:8888" in candidates
+
+
+def test_discover_instance_keeps_slow_instance_instead_of_install(monkeypatch):
+    def fake_probe(url, timeout=0):
+        if url == "http://127.0.0.1:8888":
+            return searxng.ProbeResult(url, "timeout", "slow instance")
+        return searxng.ProbeResult(url, "unreachable")
+
+    monkeypatch.setattr(searxng, "probe_instance", fake_probe)
+    result = searxng.discover_instance("http://127.0.0.1:8080")
+    assert result.state == "timeout"
+    assert result.url == "http://127.0.0.1:8888"

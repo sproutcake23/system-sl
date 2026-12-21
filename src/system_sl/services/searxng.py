@@ -51,7 +51,8 @@ DEFAULT_URL = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
 # (SearXNG's bare-metal default). Discovery only falls back to these when the
 # configured loopback URL does not answer.
 COMMON_PORTS = (DEFAULT_PORT, 8888)
-PROBE_TIMEOUT_SECONDS = 2.0
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+PROBE_TIMEOUT_SECONDS = 3.0
 HEALTH_TIMEOUT_SECONDS = 90.0
 HEALTH_POLL_SECONDS = 0.5
 SEARCH_TIMEOUT_SECONDS = 12.0
@@ -76,10 +77,12 @@ class SearxngSearchError(SearxngError):
         *,
         status_code: int | None = None,
         connection_error: bool = False,
+        timed_out: bool = False,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.connection_error = connection_error
+        self.timed_out = timed_out
 
 
 @dataclass(frozen=True)
@@ -87,7 +90,7 @@ class ProbeResult:
     """What a URL looks like right now."""
 
     url: str
-    #: one of ok, json_disabled, unreachable, port_in_use, invalid
+    #: one of ok, json_disabled, timeout, unreachable, port_in_use, invalid
     state: str
     detail: str = ""
 
@@ -266,6 +269,23 @@ def docker_available() -> bool:
     return result.returncode == 0
 
 
+_PROXY_ENV_VARS = (
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
+
+
+def _http_get(url: str, **kwargs):
+    """GET a URL, keeping environment proxies away from loopback instances."""
+    if _is_loopback_url(url) and any(os.environ.get(k) for k in _PROXY_ENV_VARS):
+        kwargs["proxies"] = {"http": None, "https": None}
+    return requests.get(url, **kwargs)
+
+
 def search(
     query: str,
     base_url: str,
@@ -279,12 +299,20 @@ def search(
             f"Invalid SearXNG URL: {base_url!r}",
         )
     try:
-        response = requests.get(
+        response = _http_get(
             f"{base}/search",
             params={"q": query, "format": "json"},
             headers={"User-Agent": "system-sl/web-search"},
             timeout=timeout,
         )
+    except requests.Timeout as exc:
+        raise SearxngSearchError(
+            f"SearXNG at {base} did not answer within {timeout:g} seconds "
+            f"({type(exc).__name__}: {exc}). Start it from Settings → General → "
+            "Web Search, or check searxng_url.",
+            connection_error=True,
+            timed_out=True,
+        ) from exc
     except requests.RequestException as exc:
         raise SearxngSearchError(
             f"SearXNG at {base} is not reachable ({type(exc).__name__}: {exc}). "
@@ -323,7 +351,7 @@ def search(
 
 def _root_looks_like_searxng(base: str, timeout: float) -> bool:
     try:
-        response = requests.get(f"{base}/", timeout=timeout)
+        response = _http_get(f"{base}/", timeout=timeout)
     except requests.RequestException:
         return False
     if response.status_code != 200:
@@ -340,8 +368,32 @@ def probe_instance(url: str, timeout: float = PROBE_TIMEOUT_SECONDS) -> ProbeRes
         search("python", base, max_results=1, timeout=timeout)
         return ProbeResult(base, "ok")
     except SearxngSearchError as exc:
-        if exc.connection_error:
+        if exc.connection_error and not exc.timed_out:
             return ProbeResult(base, "unreachable", str(exc))
+        if exc.connection_error and exc.timed_out:
+            # A live SearXNG can take longer than a short probe timeout to
+            # answer a search query while its root page responds at once.
+            if not _root_looks_like_searxng(base, timeout):
+                return ProbeResult(base, "unreachable", str(exc))
+            try:
+                search(
+                    "python",
+                    base,
+                    max_results=1,
+                    timeout=SEARCH_TIMEOUT_SECONDS,
+                )
+                return ProbeResult(base, "ok")
+            except SearxngSearchError as retry_exc:
+                if retry_exc.connection_error:
+                    if not retry_exc.timed_out:
+                        return ProbeResult(base, "unreachable", str(retry_exc))
+                    return ProbeResult(
+                        base,
+                        "timeout",
+                        f"SearXNG at {base} is running, but its JSON API did not "
+                        f"answer within {SEARCH_TIMEOUT_SECONDS:g} seconds.",
+                    )
+                exc = retry_exc
         if _root_looks_like_searxng(base, timeout):
             return ProbeResult(
                 base,
@@ -365,21 +417,43 @@ def _is_loopback_url(url: str) -> bool:
 
 
 def _candidate_urls(base: str) -> list[str]:
-    """Common loopback URLs to try besides the already probed port."""
+    """Common loopback URLs to try besides the already probed URL."""
     try:
         parsed = urlparse(base)
         current_port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
         return []
     scheme = parsed.scheme or "http"
-    host = parsed.hostname or DEFAULT_HOST
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    return [
-        f"{scheme}://{host}:{port}"
-        for port in COMMON_PORTS
-        if port != current_port
-    ]
+    configured_host = (parsed.hostname or DEFAULT_HOST).strip().lower()
+    hosts = [configured_host]
+    for host in _LOOPBACK_HOSTS:
+        if host not in hosts:
+            hosts.append(host)
+
+    def _format_host(host: str) -> str:
+        if ":" in host and not host.startswith("["):
+            return f"[{host}]"
+        return host
+
+    def _url(host: str, port: int) -> str:
+        return f"{scheme}://{_format_host(host)}:{port}"
+
+    urls: list[str] = []
+    # Other common ports on the configured host first (8080 <-> 8888).
+    for port in COMMON_PORTS:
+        if port != current_port:
+            urls.append(_url(configured_host, port))
+    # Then alternate loopback names/IPv6: a manual install may listen only on
+    # localhost or ::1, so try the same port on the other loopback hosts too.
+    alt_ports = list(COMMON_PORTS)
+    if current_port not in alt_ports:
+        alt_ports.append(current_port)
+    for host in hosts[1:]:
+        for port in alt_ports:
+            candidate = _url(host, port)
+            if candidate not in urls:
+                urls.append(candidate)
+    return urls
 
 
 def discover_instance(
@@ -389,8 +463,10 @@ def discover_instance(
 
     The configured URL always wins when it is usable. When it is unreachable
     (or occupied by a foreign service), try the other common local SearXNG
-    ports and adopt the first usable instance. A ``json_disabled`` instance is
-    surfaced rather than skipped so the user can fix its settings.
+    ports and loopback host names and adopt the first usable instance. A
+    ``json_disabled`` or ``timeout`` instance is surfaced rather than skipped
+    so the user can fix or keep their instance instead of being prompted to
+    install a second one.
     """
     base = normalize_url(url)
     if not base:
@@ -402,14 +478,14 @@ def discover_instance(
         return primary
     if not _is_loopback_url(base):
         return primary
-    json_disabled: ProbeResult | None = None
+    fallback: ProbeResult | None = None
     for candidate in _candidate_urls(base):
         probe = probe_instance(candidate, timeout=timeout)
         if probe.state == "ok":
             return probe
-        if probe.state == "json_disabled" and json_disabled is None:
-            json_disabled = probe
-    return json_disabled or primary
+        if probe.state in ("json_disabled", "timeout") and fallback is None:
+            fallback = probe
+    return fallback or primary
 
 
 def setup_status(url: str = DEFAULT_URL) -> SetupStatus:
