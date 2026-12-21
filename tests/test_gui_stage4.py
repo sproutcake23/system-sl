@@ -277,6 +277,18 @@ def test_main_window_startup_reminders_and_snooze(gui_env):
     dialog = main_win.check_startup_reminders(today=day_8)
     assert dialog is not None
 
+    # Reminder states are theme chips, not red/yellow filled buttons.
+    from PySide6.QtWidgets import QFrame, QLabel
+
+    chips = dialog.findChildren(QFrame, "goalStateChip")
+    assert len(chips) == 1
+    assert "#f59e0b" not in chips[0].styleSheet()
+    assert "#ef4444" not in chips[0].styleSheet()
+    assert any(
+        label.pixmap() is not None and not label.pixmap().isNull()
+        for label in chips[0].findChildren(QLabel)
+    )
+
     updated = goals_mod.load_goals()[0]
     assert updated.last_reminded_at == day_8
 
