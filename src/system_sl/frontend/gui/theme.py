@@ -420,6 +420,23 @@ QTabWidget#mainTabs > QTabBar::tab:selected {{
     border-top: 2px solid {t['sys_color_primary']};
 }}
 
+/* Themed close button supplied by the tab workspace (qtawesome xmark). */
+QToolButton#tabClose {{
+    background-color: transparent;
+    border: none;
+    padding: 0px;
+}}
+
+QToolButton#tabClose:hover {{
+    background-color: {t['sys_color_primary_hover']};
+    border-radius: 3px;
+}}
+
+QToolButton#tabClose:pressed {{
+    background-color: {t['sys_color_primary_pressed']};
+    border-radius: 3px;
+}}
+
 QLabel#detachedTitle {{
     color: {t['sys_color_button_text']};
     font-weight: bold;
