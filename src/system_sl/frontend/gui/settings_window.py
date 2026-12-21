@@ -7,16 +7,28 @@ for callers that still need one; both share the same LLM form and behaviour.
 
 from typing import Optional
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
+    QFrame,
+    QScrollArea,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from system_sl.frontend.gui.chat_panel import LLMSettingsPage
+
+
+def _scrollable(page: QWidget) -> QScrollArea:
+    """Let a settings page scroll/shrink instead of overlapping when narrow."""
+    area = QScrollArea()
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setWidgetResizable(True)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setWidget(page)
+    return area
 
 
 class SettingsPane(QWidget):
@@ -32,15 +44,17 @@ class SettingsPane(QWidget):
 
         general_tab = QWidget()
         general_layout = QVBoxLayout(general_tab)
-        general_layout.addWidget(general_page, stretch=1)
+        general_layout.setContentsMargins(0, 0, 0, 0)
+        general_layout.addWidget(_scrollable(general_page))
 
         self.llm_page = LLMSettingsPage()
         self.llm_page.saved.connect(self.llm_saved)
         self.llm_page.finished.connect(self._on_llm_finished)
 
         self.tabs = QTabWidget()
+        self.tabs.setUsesScrollButtons(True)
         self.tabs.addTab(general_tab, "General")
-        self.tabs.addTab(self.llm_page, "LLM")
+        self.tabs.addTab(_scrollable(self.llm_page), "LLM")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

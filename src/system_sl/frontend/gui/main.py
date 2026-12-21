@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QFileDialog,
+    QLayout,
     QSizePolicy,
     QSystemTrayIcon,
     QMenu,
@@ -571,6 +572,9 @@ class MainWindow(QMainWindow):
         page = QWidget()
         page_layout = QVBoxLayout(page)
         page_layout.setSpacing(SIDEBAR_SPACING)
+        # Keep each widget's own height when the window is small; the settings
+        # pane puts this page in a scroll area so nothing overlaps or clips.
+        page_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
         sections = (
             ("Notifications", (self.notifications_check, self.check_box, self.sound_button)),
@@ -604,10 +608,13 @@ class MainWindow(QMainWindow):
                 page_layout.addSpacing(SETTINGS_SECTION_GAP)
             heading = QLabel(title)
             heading.setObjectName("settingsHeading")
+            heading.setSizePolicy(
+                QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+            )
             page_layout.addWidget(heading)
             for widget in widgets:
                 if isinstance(widget, QPushButton):
-                    widget.setFixedHeight(SIDEBAR_BUTTON_SIZE)
+                    widget.setMinimumHeight(SIDEBAR_BUTTON_SIZE)
                     widget.setCursor(Qt.PointingHandCursor)
                 page_layout.addWidget(widget, alignment=Qt.AlignmentFlag.AlignLeft)
         page_layout.addStretch(1)

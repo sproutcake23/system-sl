@@ -273,10 +273,22 @@ def _check_test_theme_change_reaches_every_open_tab(main_win, monkeypatch):
     assert len(seen) == main_win.tab_workspace.count()
 
 
+def _check_test_settings_tabs_are_scrollable(main_win):
+    from PySide6.QtWidgets import QScrollArea
+
+    workspace = _workspace(main_win)
+    main_win.settings_button.click()
+    pane = workspace.get_page(SETTINGS)
+    areas = pane.findChildren(QScrollArea)
+    assert len(areas) == 2
+    assert all(area.widgetResizable() for area in areas)
+
+
 def test_tab_basics(main_win, monkeypatch):
     _check_test_agent_tabs_are_independent(main_win)
     _check_test_feature_tabs_focus_and_reopen(main_win)
     _check_test_session_round_trip_and_restore(main_win)
+    _check_test_settings_tabs_are_scrollable(main_win)
 
 
 def test_tab_wiring(main_win, monkeypatch):
