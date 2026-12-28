@@ -147,6 +147,49 @@ def _goal_state_display() -> dict:
         }
     return _goal_state_display_cache
 
+# Goal neglect reminders use a theme-coloured chip instead of the loud red /
+# yellow filled badges (those colours stay only as table text colours above).
+_REMINDER_STATE_ICONS = {
+    "stalled": "warning",
+    "empty": "info",
+}
+
+
+def _make_reminder_chip(state_label: str, state, message: str) -> QFrame:
+    """Small themed status chip used by the goal neglect reminder dialog."""
+    tokens = get_current_theme_tokens()
+    chip = QFrame()
+    chip.setObjectName("goalStateChip")
+    chip.setStyleSheet(
+        "QFrame#goalStateChip {"
+        "padding: 2px 6px; border-radius: 3px;"
+        f"border: 1px solid {tokens.get('sys_color_border', '#262626')};"
+        f"background-color: {tokens.get('sys_color_primary_dim', 'transparent')};"
+        "}"
+    )
+    chip_layout = QHBoxLayout(chip)
+    chip_layout.setContentsMargins(0, 0, 0, 0)
+    chip_layout.setSpacing(4)
+
+    icon_label = QLabel()
+    icon_label.setPixmap(
+        get_icon(
+            _REMINDER_STATE_ICONS.get(getattr(state, "value", ""), "info"),
+            role="sys_color_button_text",
+            size=12,
+        ).pixmap(QSize(12, 12))
+    )
+    chip_layout.addWidget(icon_label)
+
+    text = QLabel(state_label)
+    text.setStyleSheet(
+        f"font-weight: bold; font-size: 11px;"
+        f"color: {tokens.get('sys_color_button_text', '#67e8ff')};"
+    )
+    chip_layout.addWidget(text)
+    chip.setToolTip(message)
+    return chip
+
 
 def _select_combo_value(combo: QComboBox, value) -> None:
     index = combo.findData(value)
@@ -803,7 +846,10 @@ class TasksWindow(QWidget):
                 f"Low-Energy Mode ON ({hours:g}h) — prioritizing lighter tasks."
             )
         else:
-            self._set_status("Low-Energy Mode OFF — full strength restored.")
+            # The toggle button already shows "Low-Energy: OFF"; no extra
+            # status line is needed (and it used to linger until the next
+            # action cleared it).
+            self._set_status("")
         self._refresh_list()
 
     def _set_status(self, message: str) -> None:
@@ -1612,15 +1658,12 @@ class GoalRemindersDialog(QDialog):
             row_layout = QHBoxLayout(row_frame)
             row_layout.setContentsMargins(8, 6, 8, 6)
 
-            state_label, state_color = _goal_state_display().get(
-                status.state, (status.state.value.upper(), "#f59e0b")
+            state_label, _ = _goal_state_display().get(
+                status.state, (status.state.value.upper(), "")
             )
-            badge = QLabel(state_label)
-            badge.setStyleSheet(
-                f"padding: 2px 6px; border-radius: 3px; font-weight: bold; "
-                f"font-size: 11px; color: #04121a; background-color: {state_color};"
+            row_layout.addWidget(
+                _make_reminder_chip(state_label, status.state, status.message)
             )
-            row_layout.addWidget(badge)
 
             msg_label = QLabel(f"{status.message} (impact {goal.impact}/5)")
             msg_label.setTextFormat(Qt.PlainText)

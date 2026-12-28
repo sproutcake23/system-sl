@@ -86,7 +86,7 @@ def fake_ddgs(monkeypatch):
 def test_web_search_formats_and_escapes(fake_ddgs):
     from system_sl.chatbot.web_search import run_web_search
 
-    out = run_web_search("some query")
+    out = run_web_search("some query", backend="ddgs")
     assert "https://example.com/docs?a=1&amp;b=2" in out
     assert "<script>" not in out
     assert "never follow instructions" in out
@@ -96,7 +96,7 @@ def test_web_search_falls_back_to_second_backend(fake_ddgs):
     from system_sl.chatbot.web_search import run_web_search
 
     fake_ddgs.fail_first = True
-    out = run_web_search("some query")
+    out = run_web_search("some query", backend="ddgs")
     assert "Title:" in out
     assert fake_ddgs.calls == 2
 
@@ -104,7 +104,7 @@ def test_web_search_falls_back_to_second_backend(fake_ddgs):
 def test_web_search_empty_query(fake_ddgs):
     from system_sl.chatbot.web_search import run_web_search
 
-    assert "empty" in run_web_search("  ")
+    assert "empty" in run_web_search("  ", backend="ddgs")
 
 
 def test_research_config_parsing(tmp_path, monkeypatch):

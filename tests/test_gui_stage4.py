@@ -202,6 +202,26 @@ def test_tasks_window_add_and_strict_ranking(gui_env):
     window.deleteLater()
 
 
+def test_low_energy_off_has_no_redundant_status_line(gui_env):
+    from system_sl.frontend.gui.popup_windows import TasksWindow
+
+    embedder = vc.make_embedder(FakeSentenceTransformer({}))
+    goals_mod.set_low_energy(True)
+    window = TasksWindow(embedder=embedder)
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    window._set_status("Low-Energy Mode ON (4h) — prioritizing lighter tasks.")
+    window._on_toggle_low_energy()  # ON -> OFF
+    assert goals_mod.is_low_energy_active() is False
+    assert "full strength restored" not in window.status_label.text()
+    assert "Low-Energy Mode ON" not in window.status_label.text()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    window.shutdown(timeout_ms=2000)
+    window.close()
+    window.deleteLater()
+
+
 def test_tasks_window_manual_goal_link_and_unlink(gui_env):
     from system_sl.frontend.gui.popup_windows import TasksWindow
 
@@ -276,6 +296,18 @@ def test_main_window_startup_reminders_and_snooze(gui_env):
     day_8 = date(2026, 5, 9)
     dialog = main_win.check_startup_reminders(today=day_8)
     assert dialog is not None
+
+    # Reminder states are theme chips, not red/yellow filled buttons.
+    from PySide6.QtWidgets import QFrame, QLabel
+
+    chips = dialog.findChildren(QFrame, "goalStateChip")
+    assert len(chips) == 1
+    assert "#f59e0b" not in chips[0].styleSheet()
+    assert "#ef4444" not in chips[0].styleSheet()
+    assert any(
+        label.pixmap() is not None and not label.pixmap().isNull()
+        for label in chips[0].findChildren(QLabel)
+    )
 
     updated = goals_mod.load_goals()[0]
     assert updated.last_reminded_at == day_8

@@ -68,6 +68,9 @@ datas = [(str(ROOT / "src/system_sl/assets"), "assets")]
 # worker binary itself is downloaded on first use (see
 # services/research_installer.py), like the ActivityWatch pair.
 datas.append((str(ROOT / "packaging/research/manifest.json"), "research"))
+# SearXNG templates for the optional managed local search backend. The stack
+# itself is pulled/downloaded on demand (see services/searxng.py).
+datas.append((str(ROOT / "packaging/searxng"), "searxng"))
 binaries = []
 hiddenimports = ["pytesseract", "pdf2image", "pdf2image.pdf2image"]
 # system_sl.utils and system_sl.core load their exports lazily through

@@ -1,0 +1,14 @@
+# Written by System-SL's managed SearXNG installer. It only adds the JSON
+# output format the app needs; every other setting comes from upstream
+# defaults. Keep server.limiter false: only this machine can reach the port.
+use_default_settings: true
+
+search:
+  formats:
+    - html
+    - json
+
+server:
+  secret_key: "__SEARXNG_SECRET__"
+  image_proxy: true
+  limiter: false
