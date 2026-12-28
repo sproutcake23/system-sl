@@ -1944,6 +1944,24 @@ class ChatPanel(QWidget):
         self.queue_badge.clicked.connect(self._on_queue_badge_clicked)
         root.addWidget(self.queue_badge)
 
+        # Streaming status and "Jump to latest" pill (shown only while streaming).
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(2, 0, 2, 0)
+        self.streaming_label = QLabel("Streaming...")
+        self.streaming_label.setObjectName("usageLabel")
+        self.streaming_label.setVisible(False)
+        self.jump_to_latest = _ClickableLabel("Jump to latest")
+        self.jump_to_latest.setObjectName("queueBadge")
+        self.jump_to_latest.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.jump_to_latest.setAccessibleName("Jump to latest message")
+        self.jump_to_latest.setVisible(False)
+        self.jump_to_latest.clicked.connect(self._scroll_to_bottom)
+        status_row.addWidget(self.streaming_label, alignment=Qt.AlignmentFlag.AlignLeft)
+        status_row.addStretch(1)
+        status_row.addWidget(self.jump_to_latest, alignment=Qt.AlignmentFlag.AlignRight)
+        root.addLayout(status_row)
+        self.transcript.verticalScrollBar().valueChanged.connect(self._on_transcript_scrolled)
+
         # Enable drag & drop on the panel itself
         self.setAcceptDrops(True)
 
@@ -2650,6 +2668,10 @@ class ChatPanel(QWidget):
         # Render the first screenful now and the rest in small batches so a
         # long history never blocks the event loop for hundreds of ms. Short
         # conversations are cheap enough to draw in one pass.
+        if not shown:
+            self._render_empty_state()
+            return
+
         if not chunked or len(shown) <= 60:
             self.transcript.setUpdatesEnabled(False)
             for message in shown:
@@ -2664,6 +2686,35 @@ class ChatPanel(QWidget):
         self.transcript.setUpdatesEnabled(True)
         self._redraw_queue = list(shown[40:])
         self._redraw_timer.start()
+
+    def _render_empty_state(self) -> None:
+        """Calm Gemini-style empty transcript with three contextual starters."""
+        from system_sl.frontend.gui.theme import derive_tokens, get_current_theme_tokens
+
+        t = derive_tokens(get_current_theme_tokens())
+        starters = (
+            "Summarize today's focus session",
+            "Prioritize my open tasks",
+            "Review goal neglect",
+        )
+        chips = "".join(
+            f'<a href="starter:{html.escape(prompt)}" '
+            f'style="color:{t["sys_color_text_highlight"]};'
+            f'background-color:{t["sys_color_primary_soft"]};'
+            f'border:1px solid {t["sys_color_border_hairline"]};'
+            'border-radius:999px; padding:4px 10px; text-decoration:none;">'
+            f"{html.escape(prompt)}</a> &nbsp; "
+            for prompt in starters
+        )
+        self.transcript.setHtml(
+            '<div style="text-align:center; margin-top:64px;">'
+            f'<div style="font-size:18px; font-weight:600; color:{t["sys_color_text_main"]};">'
+            "Ready when you are</div>"
+            f'<div style="font-size:12px; margin-top:6px; color:{t["sys_color_text_secondary"]};">'
+            "Ask about your tasks, goals, schedule, or codebase.</div>"
+            f'<div style="margin-top:22px;">{chips}</div>'
+            "</div>"
+        )
 
     def _drain_redraw_queue(self) -> None:
         """Draw the next batch of a long history without blocking a frame."""
@@ -3336,6 +3387,9 @@ class ChatPanel(QWidget):
         if url_str.startswith("alert-detail:"):
             message_id = url_str.split(":", 1)[1]
             self._handle_alert_detail_link(message_id)
+        elif url_str.startswith("starter:"):
+            self.input_box.setPlainText(url_str.split(":", 1)[1])
+            self._on_send()
         else:
             # External link - open in browser
             from PySide6.QtGui import QDesktopServices
@@ -3594,6 +3648,12 @@ class ChatPanel(QWidget):
         """Force the transcript to the end (a deliberate user action)."""
         self.transcript.moveCursor(QTextCursor.MoveOperation.End)
         self.transcript.ensureCursorVisible()
+        self.jump_to_latest.setVisible(False)
+
+    def _on_transcript_scrolled(self, _value: int) -> None:
+        self.jump_to_latest.setVisible(
+            self.is_busy() and not self._is_at_bottom() and self._messages is not None
+        )
 
     @staticmethod
     def _format_timestamp(timestamp: str) -> tuple[str, str]:
@@ -3611,10 +3671,10 @@ class ChatPanel(QWidget):
             return "", ""
 
     def _append_player(self, message: "ChatMessage") -> None:
-        """Append a user (PLAYER) message as a right-aligned bubble, no label."""
+        """Append a user (PLAYER) message as a calm right-aligned row."""
         tokens = self._get_live_tokens()
-        bg = tokens.get("sys_color_primary", "#5b9bf8")
-        fg = tokens.get("sys_color_on_primary", "#09111d")
+        bg = tokens.get("sys_color_surface_raised", "#1a1f28")
+        fg = tokens.get("sys_color_text_main", "#edf0f5")
         self._insert_bubble_html(
             self._player_html(message),
             align_right=True,
@@ -3725,8 +3785,8 @@ class ChatPanel(QWidget):
         # Block format for alignment (right for user, left for system)
         block_fmt = QTextBlockFormat()
         block_fmt.setAlignment(Qt.AlignmentFlag.AlignRight if align_right else Qt.AlignmentFlag.AlignLeft)
-        block_fmt.setTopMargin(4)
-        block_fmt.setBottomMargin(4)
+        block_fmt.setTopMargin(8)
+        block_fmt.setBottomMargin(8)
         cursor.insertBlock(block_fmt)
         start = cursor.block().position()
 
@@ -3814,15 +3874,22 @@ class ChatPanel(QWidget):
     def _enhance_markdown_html(self, html: str, text_color: str, bg_color: str) -> str:
         """Post-process markdown HTML to improve code blocks and tables."""
         import re
-        
+
+        from system_sl.frontend.gui.theme import derive_tokens, get_current_theme_tokens
+
+        derived = derive_tokens(get_current_theme_tokens())
+        code_bg = derived["sys_color_code_bg"]
+        code_border = derived["sys_color_border_subtle"]
+
         # Enhance code blocks: add monospace, background, padding
         # Qt markdown produces <pre><code>...</code></pre>
         def enhance_code_block(match):
             code_content = match.group(1)
             return (
-                f'<pre style="background:#1e1e2e; color:#edf0f5; padding:8px 12px; '
+                f'<pre style="background:{code_bg}; color:{text_color}; '
+                f'border:1px solid {code_border}; border-radius:8px; padding:8px 12px; '
                 f'overflow-x:auto; font-family:\'JetBrains Mono\',\'Fira Code\',\'Consolas\',monospace; '
-                f'font-size:12px; line-height:1.5; margin:4px 0;">{code_content}</pre>'
+                f'font-size:12px; line-height:1.5; margin:6px 0;">{code_content}</pre>'
             )
         
         # Match <pre><code>...</code></pre> patterns
@@ -5403,6 +5470,9 @@ class ChatPanel(QWidget):
     def _set_busy(self, busy: bool) -> None:
         self.send_button.setVisible(not busy)
         self.stop_button.setVisible(busy)
+        self.streaming_label.setVisible(busy)
+        if not busy:
+            self.jump_to_latest.setVisible(False)
         self.send_button.setEnabled(not busy)
         # Toggling mid-turn would rebuild the agent under the running worker.
         self.research_btn.setEnabled(not busy and self._research_thread is None)
