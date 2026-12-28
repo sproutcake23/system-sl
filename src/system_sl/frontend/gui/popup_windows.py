@@ -83,7 +83,7 @@ from system_sl.frontend.gui.data_issue_reporter import (
     latest_data_issue_summary,
 )
 from system_sl.frontend.gui.icons import get_icon
-from system_sl.frontend.gui.theme import get_current_theme_tokens
+from system_sl.frontend.gui.theme import get_current_theme_tokens, get_dialog_stylesheet
 from system_sl.frontend.gui.toast import show_toast
 from system_sl.utils.data_health import DataIssue, record_issue
 from system_sl.utils.i18n import tr
@@ -177,16 +177,8 @@ _REMINDER_STATE_ICONS = {
 
 def _make_reminder_chip(state_label: str, state, message: str) -> QFrame:
     """Small themed status chip used by the goal neglect reminder dialog."""
-    tokens = get_current_theme_tokens()
     chip = QFrame()
     chip.setObjectName("goalStateChip")
-    chip.setStyleSheet(
-        "QFrame#goalStateChip {"
-        "padding: 2px 6px; border-radius: 3px;"
-        f"border: 1px solid {tokens.get('sys_color_border', '#262626')};"
-        f"background-color: {tokens.get('sys_color_primary_dim', 'transparent')};"
-        "}"
-    )
     chip_layout = QHBoxLayout(chip)
     chip_layout.setContentsMargins(0, 0, 0, 0)
     chip_layout.setSpacing(4)
@@ -202,10 +194,7 @@ def _make_reminder_chip(state_label: str, state, message: str) -> QFrame:
     chip_layout.addWidget(icon_label)
 
     text = QLabel(state_label)
-    text.setStyleSheet(
-        f"font-weight: bold; font-size: 11px;"
-        f"color: {tokens.get('sys_color_button_text', '#8db8fb')};"
-    )
+    text.setObjectName("goalStateText")
     chip_layout.addWidget(text)
     chip.setToolTip(message)
     return chip
@@ -247,10 +236,8 @@ class _ArrowComboBox(QComboBox):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        # Suppress Qt's own down-arrow painting so our chevron is the only one.
-        self.setStyleSheet(
-            "QComboBox::down-arrow { image: none; width: 0px; height: 0px; }"
-        )
+        # Qt's down-arrow is suppressed by the shared QSS so our chevron is
+        # the only one painted.
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -602,6 +589,7 @@ class _QuadrantPanel(QFrame):
         hdr_row.addWidget(self.accent_dot)
 
         title_lbl = QLabel(cfg["title"])
+        title_lbl.setObjectName("quadrantTitle")
         self.title_label = title_lbl
         hdr_row.addWidget(title_lbl)
 
@@ -620,6 +608,7 @@ class _QuadrantPanel(QFrame):
 
         # Task list inside the panel.
         self.list = _QuadrantList(quadrant_key, self)
+        self.list.setObjectName("quadrantList")
         self.list.setDragEnabled(True)
         self.list.setAcceptDrops(True)
         self.list.setDropIndicatorShown(True)
@@ -898,6 +887,7 @@ class _MatrixContainer(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("matrixRoot")
         self._panels: dict[str, _QuadrantPanel] = {}
         self._layout = QGridLayout(self)
         self._layout.setContentsMargins(8, 8, 8, 8)
@@ -910,10 +900,8 @@ class _MatrixContainer(QWidget):
         self.refresh_theme()
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
-        """Follow the app palette instead of a hardcoded black background."""
+        """Follow the app palette via shared QSS rules for ``matrixRoot``."""
         tokens = tokens or get_current_theme_tokens()
-        background = tokens.get("sys_color_background", "#0a0a0a")
-        self.setStyleSheet(f"QWidget {{ background-color: {background}; }}")
         for panel in self._panels.values():
             panel.refresh_theme(tokens)
 
@@ -1138,15 +1126,11 @@ class TasksWindow(QWidget):
         header_row.addWidget(self.review_suggested_button)
 
         self.low_energy_button = QPushButton()
+        self.low_energy_button.setObjectName("lowEnergyChip")
         self.low_energy_button.setIcon(get_icon("energy"))
         self.low_energy_button.setCheckable(True)
         self.low_energy_button.setCursor(Qt.PointingHandCursor)
         self.low_energy_button.clicked.connect(self._on_toggle_low_energy)
-        self.low_energy_button.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #333333; "
-            "color: #aaaaaa; padding: 2px 8px; font-size: 11px; }"
-            "QPushButton:checked { border-color: #ffd700; color: #ffd700; }"
-        )
         header_row.addWidget(self.low_energy_button)
         root.addLayout(header_row)
 
@@ -1444,14 +1428,7 @@ class TasksWindow(QWidget):
         tokens = tokens or get_current_theme_tokens()
         self.matrix.refresh_theme(tokens)
         self.matrix.relayout(self._active_quadrants, style=self._matrix_style)
-        self.low_energy_button.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid "
-            f"{tokens.get('sys_color_border', '#333333')}; "
-            f"color: {tokens.get('sys_color_text_secondary', '#aaaaaa')}; "
-            "padding: 2px 8px; font-size: 11px; }"
-            f"QPushButton:checked {{ border-color: {tokens.get('sys_color_primary', '#ffd700')};"
-            f" color: {tokens.get('sys_color_primary', '#ffd700')}; }}"
-        )
+        # low_energy_button is styled via the shared lowEnergyChip QSS.
         border = tokens.get("sys_color_border", "#333333")
         surface = tokens.get("sys_color_surface_raised", "#111111")
         self.suggestion_bar.setStyleSheet(
@@ -2891,6 +2868,7 @@ class GoalsManagerWindow(QWidget):
         root = QVBoxLayout(self)
 
         self.header_label = QLabel("Atomic Persona Goals")
+        self.header_label.setObjectName("goalsHeader")
         header_font = QFont(self.header_label.font())
         header_font.setBold(True)
         header_font.setPointSize(max(11, header_font.pointSize() + 1))
@@ -2900,6 +2878,7 @@ class GoalsManagerWindow(QWidget):
         self.subtitle_label = QLabel(
             "Define concrete goals (impact 1–5). Tasks automatically align to your goals."
         )
+        self.subtitle_label.setObjectName("goalsSubtitle")
         self.subtitle_label.setWordWrap(True)
         root.addWidget(self.subtitle_label)
 
@@ -3011,10 +2990,7 @@ class GoalsManagerWindow(QWidget):
     def refresh_theme(self, tokens=None):
         if tokens is None:
             tokens = get_current_theme_tokens()
-        primary = tokens.get("sys_color_primary", "#5b9bf8")
-        text_secondary = tokens.get("sys_color_text_secondary", "#9ba5b4")
-        self.header_label.setStyleSheet(f"font-size: 16px; font-weight: bold; color: {primary};")
-        self.subtitle_label.setStyleSheet(f"font-size: 12px; color: {text_secondary};")
+        self.setStyleSheet(get_dialog_stylesheet(tokens))
 
     def refresh_goals(self, *, today: date | None = None) -> None:
         gen = getattr(self, "_refresh_generation", 0) + 1
@@ -3585,6 +3561,7 @@ class BatchProposalDialog(QDialog):
 
         # Header label
         header = QLabel(f"Review {len(tasks)} task(s) extracted from document:")
+        header.setObjectName("batchHeader")
         self._header = header
         self._style_header(tokens)
         root.addWidget(header)
@@ -3685,10 +3662,8 @@ class BatchProposalDialog(QDialog):
         return tint
 
     def _style_header(self, tokens: dict) -> None:
-        self._header.setStyleSheet(
-            "font-weight: bold; font-size: 13px; "
-            f"color: {tokens.get('sys_color_text_main', '#edf0f5')};"
-        )
+        """Apply shared dialog QSS; ``batchHeader`` supplies the header style."""
+        self.setStyleSheet(get_dialog_stylesheet(tokens))
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
         """Recolour the header and the duplicate-row tint for a new palette."""
@@ -3816,6 +3791,7 @@ class GoalBatchProposalDialog(QDialog):
         root.setSpacing(8)
 
         self._header = QLabel(f"Review {len(goals)} goal(s) extracted from the document:")
+        self._header.setObjectName("batchHeader")
         self._style_header(tokens)
         root.addWidget(self._header)
 
@@ -3911,10 +3887,8 @@ class GoalBatchProposalDialog(QDialog):
         return tint
 
     def _style_header(self, tokens: dict) -> None:
-        self._header.setStyleSheet(
-            "font-weight: bold; font-size: 13px; "
-            f"color: {tokens.get('sys_color_text_main', '#edf0f5')};"
-        )
+        """Apply shared dialog QSS; ``batchHeader`` supplies the header style."""
+        self.setStyleSheet(get_dialog_stylesheet(tokens))
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
         tokens = tokens or get_current_theme_tokens()
