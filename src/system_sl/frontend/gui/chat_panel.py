@@ -1595,7 +1595,7 @@ class ChatPanel(QWidget):
         self._dots_start: int | None = None
         self._dots_frame: int = 0
         _initial_tokens = get_current_theme_tokens()
-        self._dots_bright: str = _initial_tokens.get("sys_color_primary", "#00d9ff")
+        self._dots_bright: str = _initial_tokens.get("sys_color_primary", "#5b9bf8")
         self._dots_dim: str = _initial_tokens.get("sys_color_text_secondary", "#9ab8e5")
         self._dots_timer = QTimer(self)
         self._dots_timer.setInterval(200)
@@ -3163,10 +3163,10 @@ class ChatPanel(QWidget):
     def _create_attachment_chip(self, path: Path) -> QWidget:
         """Create a chip widget for an attached file."""
         tokens = get_current_theme_tokens()
-        chip_background = tokens.get("sys_color_surface_raised", "#0e1626")
+        chip_background = tokens.get("sys_color_surface_raised", "#1a1f28")
         chip_hover = tokens.get("sys_color_primary_dim", "rgba(0, 217, 255, 0.08)")
-        chip_text = tokens.get("sys_color_text_main", "#d6e7ff")
-        alert = tokens.get("sys_color_alert", "#ff6b8a")
+        chip_text = tokens.get("sys_color_text_main", "#edf0f5")
+        alert = tokens.get("sys_color_alert", "#f87171")
 
         chip = QFrame()
         chip.setObjectName("attachmentChip")
@@ -3382,10 +3382,10 @@ class ChatPanel(QWidget):
     def _create_quote_chip(self, quote) -> QWidget:
         """Create a preview chip for one quoted excerpt."""
         tokens = get_current_theme_tokens()
-        chip_background = tokens.get("sys_color_surface_raised", "#0e1626")
+        chip_background = tokens.get("sys_color_surface_raised", "#1a1f28")
         chip_hover = tokens.get("sys_color_primary_dim", "rgba(0, 217, 255, 0.08)")
-        chip_text = tokens.get("sys_color_text_main", "#d6e7ff")
-        alert = tokens.get("sys_color_alert", "#ff6b8a")
+        chip_text = tokens.get("sys_color_text_main", "#edf0f5")
+        alert = tokens.get("sys_color_alert", "#f87171")
 
         chip = QFrame()
         chip.setObjectName("quoteChip")
@@ -3394,7 +3394,7 @@ class ChatPanel(QWidget):
             QFrame#quoteChip {{
                 background-color: {chip_background};
                 border-radius: 12px;
-                border-left: 3px solid {tokens.get("sys_color_primary", "#00d9ff")};
+                border-left: 3px solid {tokens.get("sys_color_primary", "#5b9bf8")};
                 padding: 2px 8px;
             }}
             QFrame#quoteChip:hover {{
@@ -3580,7 +3580,7 @@ class ChatPanel(QWidget):
             ):
                 for dialog in self.findChildren(cls):
                     dialog.refresh_theme(tokens)
-        self._dots_bright = tokens.get("sys_color_primary", "#00d9ff")
+        self._dots_bright = tokens.get("sys_color_primary", "#5b9bf8")
         self._dots_dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
         if self.reasoning_view.isVisible():
             dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
@@ -3624,8 +3624,8 @@ class ChatPanel(QWidget):
     def _append_player(self, message: "ChatMessage") -> None:
         """Append a user (PLAYER) message as a right-aligned bubble, no label."""
         tokens = self._get_live_tokens()
-        bg = tokens.get("sys_color_primary", "#00d9ff")
-        fg = tokens.get("sys_color_on_primary", "#04121a")
+        bg = tokens.get("sys_color_primary", "#5b9bf8")
+        fg = tokens.get("sys_color_on_primary", "#09111d")
         self._insert_bubble_html(
             self._player_html(message),
             align_right=True,
@@ -3688,7 +3688,7 @@ class ChatPanel(QWidget):
     def _append_bot(self, message: "ChatMessage") -> None:
         """Append a complete SYSTEM message as a left-aligned bubble, no label."""
         tokens = self._get_live_tokens() or self._stream_tokens
-        body_color = tokens.get("sys_color_text_main", "#d6e7ff")
+        body_color = tokens.get("sys_color_text_main", "#edf0f5")
         bg = tokens.get("sys_color_surface", "#2a2a40")
         self._append_markdown_bubble(
             message.text,
@@ -3831,7 +3831,7 @@ class ChatPanel(QWidget):
         def enhance_code_block(match):
             code_content = match.group(1)
             return (
-                f'<pre style="background:#1e1e2e; color:#d6e7ff; padding:8px 12px; '
+                f'<pre style="background:#1e1e2e; color:#edf0f5; padding:8px 12px; '
                 f'overflow-x:auto; font-family:\'JetBrains Mono\',\'Fira Code\',\'Consolas\',monospace; '
                 f'font-size:12px; line-height:1.5; margin:4px 0;">{code_content}</pre>'
             )
@@ -3882,7 +3882,7 @@ class ChatPanel(QWidget):
     def _append_alert_bubble(self, text: str, message_id: str | None = None, timestamp: str = "") -> None:
         safe = html.escape(text).replace("\n", "<br>")
         tokens = self._get_live_tokens()
-        alert_color = tokens.get("sys_color_alert", "#ff6b8a")
+        alert_color = tokens.get("sys_color_alert", "#f87171")
         alert_text = tokens.get("sys_color_on_alert", "#ffffff")
         self._append_bubble(
             safe,
@@ -3905,7 +3905,7 @@ class ChatPanel(QWidget):
         """Draw an alert whose raw error is kept on the message."""
         friendly = message.text
         tokens = self._get_live_tokens()
-        alert_color = tokens.get("sys_color_alert", "#ff6b8a")
+        alert_color = tokens.get("sys_color_alert", "#f87171")
         alert_text = tokens.get("sys_color_on_alert", "#ffffff")
         dim_text = tokens.get("sys_color_text_secondary", "#9ab8e5")
 
@@ -4070,7 +4070,7 @@ class ChatPanel(QWidget):
 
         fmt = self._stream_char_format(
             self._stream_tokens.get("sys_color_surface", "#2a2a40"),
-            self._stream_tokens.get("sys_color_text_main", "#d6e7ff"),
+            self._stream_tokens.get("sys_color_text_main", "#edf0f5"),
         )
 
         cursor = QTextCursor(doc)
@@ -4134,7 +4134,7 @@ class ChatPanel(QWidget):
         answer is always rendered from the complete markdown.
         """
         tokens = self._stream_tokens or self._get_live_tokens()
-        body_color = tokens.get("sys_color_text_main", "#d6e7ff")
+        body_color = tokens.get("sys_color_text_main", "#edf0f5")
         self._stream_tokens = tokens
         if final and self._answer_start is not None:
             self._stream_tail_start = self._answer_start
@@ -4167,7 +4167,7 @@ class ChatPanel(QWidget):
                     tail_html = _colorize_markdown_html(body, body_color)
 
         if self._answer_stopped:
-            alert = tokens.get("sys_color_alert", "#ff6b8a")
+            alert = tokens.get("sys_color_alert", "#f87171")
             on_alert = tokens.get("sys_color_on_alert", "#ffffff")
             tail_html += (
                 '<div style="margin-top:4px;">'
@@ -4219,13 +4219,13 @@ class ChatPanel(QWidget):
             ASSISTANT, "", streaming=True
         ).id
 
-        self._dots_bright = tokens.get("sys_color_primary", "#00d9ff")
+        self._dots_bright = tokens.get("sys_color_primary", "#5b9bf8")
         self._dots_dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
 
         # Loading dots live in the answer block until the first token arrives.
         cursor.setCharFormat(self._stream_char_format(
             tokens.get("sys_color_surface", "#2a2a40"),
-            tokens.get("sys_color_text_main", "#d6e7ff"),
+            tokens.get("sys_color_text_main", "#edf0f5"),
         ))
         cursor.insertText(" " + _DOT_CHAR * _DOT_COUNT)
 
@@ -5233,7 +5233,7 @@ class ChatPanel(QWidget):
             text,
             align_right=False,
             bg_color=tokens.get("sys_color_surface", "#2a2a40"),
-            text_color=tokens.get("sys_color_primary", "#00d9ff"),
+            text_color=tokens.get("sys_color_primary", "#5b9bf8"),
             message_id=message_id,
             timestamp=timestamp,
         )
@@ -5865,7 +5865,7 @@ class ChatPanel(QWidget):
         colour = tokens.get("sys_color_text_secondary", "#9ab8e5")
         if self._context_tokens and getattr(self, "_usage_context_ratio", 0) >= 0.8:
             # Nearly full: older turns are about to be trimmed or summarised.
-            colour = tokens.get("sys_color_alert", "#ff6b8a")
+            colour = tokens.get("sys_color_alert", "#f87171")
         self.usage_label.setStyleSheet(f"color: {colour}; font-size: 11px;")
         self.usage_label.setText("  ·  ".join(parts))
         self.usage_label.setVisible(True)
