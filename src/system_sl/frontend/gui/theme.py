@@ -1049,7 +1049,7 @@ QToolTip {{
     border-radius: {t['radius_sm']};
     padding: 5px 8px;
 }}
-"""
+""" + get_sidebar_stylesheet(t)
 
 
 # --- Shared QSS builders for widget-specific surfaces -------------------------
