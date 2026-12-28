@@ -140,6 +140,34 @@ def test_tasks_window_shutdown_ignores_late_result(qapp, monkeypatch):
     window.deleteLater()
 
 
+def test_tasks_window_close_calls_shutdown(qapp, monkeypatch):
+    from PySide6.QtGui import QCloseEvent
+
+    from system_sl.frontend.gui import popup_windows
+
+    gate = threading.Event()
+    monkeypatch.setattr(
+        popup_windows,
+        "run_prioritization",
+        lambda display=False: (gate.wait(10), {"all_tasks_ranked": []})[1],
+    )
+    rendered = []
+    monkeypatch.setattr(
+        popup_windows.TasksWindow, "_render_ranking", lambda self, r: rendered.append(r)
+    )
+
+    window = popup_windows.TasksWindow()
+    window._refresh_pending = True
+    window.closeEvent(QCloseEvent())
+    assert window._shut_down is True
+    assert window._refresh_pending is False
+    gate.set()
+    assert worker_threads.wait_for_workers(5000)
+    assert _pump(lambda: not window.is_ranking() and window._ranking_thread is None, 2.0)
+    assert rendered == []
+    window.deleteLater()
+
+
 def _patch_slow_notifier(monkeypatch, gate):
     from system_sl.services import background_service
 

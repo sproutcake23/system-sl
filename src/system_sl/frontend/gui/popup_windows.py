@@ -1719,7 +1719,7 @@ class TasksWindow(QWidget):
         return self._ranking_thread.wait(max(0, timeout_ms))
 
     def closeEvent(self, event):
-        self._refresh_pending = False
+        self.shutdown()
         super().closeEvent(event)
 
     def _render_ranking(self, result: dict) -> None:
