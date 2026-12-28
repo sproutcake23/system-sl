@@ -40,7 +40,7 @@ def run_web_fetch(
         logger.debug("[web_fetch] REQ rejected: empty URL")
         return "Web fetch failed: the URL was empty."
     if max_chars < 1:
-        max_chars = DEFAULT_MAX_CHARS
+        return f"Web fetch failed: max_chars must be at least 1 (got {max_chars})."
 
     logger.debug(
         "[web_fetch] REQ url=%s max_chars=%d timeout=%s", url, max_chars, timeout

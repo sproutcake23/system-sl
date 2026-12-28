@@ -1,5 +1,7 @@
 """Web fetch (Mode A): guarded fetch, extraction, formatting, failures."""
 
+import pytest
+
 from system_sl.chatbot.web_fetch import run_web_fetch
 from system_sl.intel.extraction import RobotsPolicy
 from system_sl.research.page_fetch import fetch_page
@@ -112,6 +114,20 @@ def test_run_web_fetch_formats_block():
 def test_run_web_fetch_never_raises_on_network_error():
     out = run_web_fetch("https://nonexistent.invalid.example/page", timeout=1)
     assert "Web fetch failed" in out
+
+@pytest.mark.parametrize("max_chars", [0, -1, -100])
+def test_run_web_fetch_rejects_non_positive_max_chars(max_chars, monkeypatch):
+    import system_sl.chatbot.web_fetch as wf
+
+    called = []
+    monkeypatch.setattr(
+        wf, "fetch_page", lambda *a, **kw: called.append((a, kw))
+    )
+    out = wf.run_web_fetch("https://example.com/article", max_chars=max_chars)
+    assert "Web fetch failed" in out
+    assert "max_chars" in out
+    assert called == []
+
 
 def test_hanging_dns_guard_times_out_instead_of_hanging():
     import time
