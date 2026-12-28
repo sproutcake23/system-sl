@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from system_sl.frontend.gui.icons import get_icon
+from system_sl.frontend.gui.motion import fade_in
 from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.utils.tab_session import load_tab_session, save_tab_session
 
@@ -914,6 +915,7 @@ class TabWorkspace(QWidget):
             if record is None:
                 return
         self.active_tab_changed.emit(record.kind, record.widget)
+        fade_in(record.widget)
         self.save_session()
 
     def _on_conversation_titled(self, record: TabRecord, title: str) -> None:
