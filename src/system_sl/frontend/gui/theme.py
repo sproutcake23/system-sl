@@ -1425,6 +1425,7 @@ QLabel#activityKpi, QLabel#activityKpiFocus {{
     border-radius: {t['radius_pill']};
     padding: 4px 12px;
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
 }}
 QLabel#activityKpiFocus {{
     color: {t['sys_color_text_highlight']};
