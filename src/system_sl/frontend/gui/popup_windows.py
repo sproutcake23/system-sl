@@ -3673,8 +3673,20 @@ class BatchProposalDialog(QDialog):
         return tint
 
     def _style_header(self, tokens: dict) -> None:
-        """Apply shared dialog QSS; ``batchHeader`` supplies the header style."""
+        """Apply shared dialog QSS and subtle elevation on the dialog layer."""
+        from PySide6.QtWidgets import QGraphicsDropShadowEffect
+
+        from system_sl.frontend.gui.theme import derive_tokens
+
         self.setStyleSheet(get_dialog_stylesheet(tokens))
+        effect = self.graphicsEffect()
+        if not isinstance(effect, QGraphicsDropShadowEffect):
+            effect = QGraphicsDropShadowEffect(self)
+            self.setGraphicsEffect(effect)
+        effect.setBlurRadius(18)
+        effect.setXOffset(0)
+        effect.setYOffset(6)
+        effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
         """Recolour the header and the duplicate-row tint for a new palette."""
@@ -3898,8 +3910,20 @@ class GoalBatchProposalDialog(QDialog):
         return tint
 
     def _style_header(self, tokens: dict) -> None:
-        """Apply shared dialog QSS; ``batchHeader`` supplies the header style."""
+        """Apply shared dialog QSS and subtle elevation on the dialog layer."""
+        from PySide6.QtWidgets import QGraphicsDropShadowEffect
+
+        from system_sl.frontend.gui.theme import derive_tokens
+
         self.setStyleSheet(get_dialog_stylesheet(tokens))
+        effect = self.graphicsEffect()
+        if not isinstance(effect, QGraphicsDropShadowEffect):
+            effect = QGraphicsDropShadowEffect(self)
+            self.setGraphicsEffect(effect)
+        effect.setBlurRadius(18)
+        effect.setXOffset(0)
+        effect.setYOffset(6)
+        effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
         tokens = tokens or get_current_theme_tokens()
