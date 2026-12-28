@@ -1061,18 +1061,35 @@ def get_chip_stylesheet(t=None) -> str:
     """Token-driven QSS for quote/attachment chips and status pills."""
     t = derive_tokens(t)
     return f"""
-QFrame#quoteChip, QFrame#attachChip, QPushButton#statusChip {{
+QFrame#quoteChip, QFrame#attachmentChip, QPushButton#statusChip {{
     background-color: {t['sys_color_surface_raised']};
     border: 1px solid {t['sys_color_border_subtle']};
     border-radius: {t['radius_pill']};
     color: {t['sys_color_text_secondary']};
-    padding: 3px 10px;
+    padding: 2px 8px;
     font-size: 11px;
 }}
-QFrame#quoteChip:hover, QFrame#attachChip:hover, QPushButton#statusChip:hover {{
+QFrame#quoteChip {{
+    border-left: 3px solid {t['sys_color_primary']};
+}}
+QFrame#quoteChip:hover, QFrame#attachmentChip:hover, QPushButton#statusChip:hover {{
     background-color: {t['sys_color_surface_hover']};
     border: 1px solid {t['sys_color_border_hairline']};
     color: {t['sys_color_text_main']};
+}}
+QLabel#chipText {{
+    color: {t['sys_color_text_main']};
+    background: transparent;
+    border: none;
+    font-size: 11px;
+}}
+QPushButton#chipRemove {{
+    background: transparent;
+    border: none;
+    border-radius: 9px;
+}}
+QPushButton#chipRemove:hover {{
+    background: {t['sys_color_alert']};
 }}
 QPushButton#statusChip:checked {{
     background-color: {t['sys_color_primary_soft']};
