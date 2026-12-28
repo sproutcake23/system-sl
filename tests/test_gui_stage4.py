@@ -333,3 +333,30 @@ def test_main_window_startup_reminders_and_snooze(gui_env):
     toast.dismiss()
     main_win._shutdown_for_quit()
     main_win.deleteLater()
+
+
+def test_motion_short_circuits_offscreen(gui_env, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+
+    from system_sl.frontend.gui import motion
+
+    assert motion.motion_enabled() is False
+    widget = QLabel("Sidebar")
+    finished = []
+    result = motion.animate_property(widget, b"maximumWidth", 64, on_finished=lambda: finished.append(True))
+    assert result is None
+    assert widget.maximumWidth() == 64
+    assert finished == [True]
+
+    width_finished = []
+    assert motion.animate_width(widget, 120, on_finished=lambda: width_finished.append(True)) is None
+    assert widget.minimumWidth() == 120 and widget.maximumWidth() == 120
+    assert width_finished == [True]
+
+    motion.fade_in(widget)
+    assert widget.graphicsEffect() is None
+
+    # Reduced-motion setting disables motion even outside offscreen CI.
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    monkeypatch.setenv("SYSTEM_SL_REDUCE_MOTION", "1")
+    assert motion.motion_enabled() is False
