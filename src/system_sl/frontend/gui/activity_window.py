@@ -376,6 +376,7 @@ class ActivityWindow(QWidget):
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
         body.setSizes([330, 700])
+        self._body_splitter = body
         root.addWidget(body, stretch=1)
 
         self.footer_label = _label("", "activityFooter")
@@ -383,6 +384,20 @@ class ActivityWindow(QWidget):
 
         self._update_date_controls()
         self._update_footer()
+
+    def resizeEvent(self, event) -> None:
+        """Collapse the two-column bento to a single column on narrow windows."""
+        super().resizeEvent(event)
+        splitter = getattr(self, "_body_splitter", None)
+        if splitter is None:
+            return
+        vertical = self.width() < 860
+        wanted = (
+            Qt.Orientation.Vertical if vertical else Qt.Orientation.Horizontal
+        )
+        if splitter.orientation() != wanted:
+            splitter.setOrientation(wanted)
+            self.timeline.setMinimumHeight(160 if vertical else 210)
 
     def _apply_styles(self) -> None:
         self.setStyleSheet(get_activity_stylesheet(self._tokens))
