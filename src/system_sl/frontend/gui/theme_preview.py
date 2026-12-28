@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from system_sl.frontend.gui.icons import get_icon
+from system_sl.frontend.gui.theme import get_theme_swatch_stylesheet
 
 # (token, label) for each swatch, in display order.
 SWATCHES = (
@@ -101,13 +102,14 @@ class ThemePreview(QWidget):
         self._update_controls()
 
     def _paint(self, tokens: dict) -> None:
-        border = tokens.get("sys_color_border_muted", "#24282f")
+        base = get_theme_swatch_stylesheet(tokens)
         for token, label in SWATCHES:
             value = tokens.get(token, "")
             swatch = self._swatches[token]
+            # Border/radius come from the shared builder; only the swatch's
+            # token colour is dynamic per widget.
             swatch.setStyleSheet(
-                f"QFrame#themeSwatch {{ background: {value};"
-                f" border: 1px solid {border}; border-radius: 4px; }}"
+                base + f"\nQFrame#themeSwatch {{ background: {value}; }}"
             )
             swatch.setToolTip(f"{label}: {value}")
 
