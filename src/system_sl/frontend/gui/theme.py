@@ -331,7 +331,7 @@ def build_palette(tokens: dict):
 
 
 def _render_tick_png(color: str) -> bytes | None:
-    """Paint the tick mark (#00d9ff-style polyline) and return PNG bytes."""
+    """Paint the tick mark (#5b9bf8-style polyline) and return PNG bytes."""
     try:
         from PySide6.QtCore import QBuffer, QIODevice, Qt
         from PySide6.QtGui import QColor, QImage, QPainter, QPen
