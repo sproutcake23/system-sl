@@ -49,7 +49,7 @@ def _color(tokens: dict, key: str, fallback: str) -> QColor:
 
 
 def _is_dark(tokens: dict) -> bool:
-    return _color(tokens, "sys_color_background", "#060912").lightness() < 128
+    return _color(tokens, "sys_color_background", "#0c0e12").lightness() < 128
 
 
 class DonutChart(QWidget):
@@ -184,7 +184,7 @@ class DonutChart(QWidget):
         self._ring_width = ring
         arc_rect = ring_rect.adjusted(ring / 2, ring / 2, -ring / 2, -ring / 2)
 
-        track = _color(tokens, "sys_color_border_muted", "#1a2638")
+        track = _color(tokens, "sys_color_border_muted", "#24282f")
         painter.setPen(QPen(track, ring, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawArc(arc_rect, 0, 360 * 16)
@@ -222,8 +222,8 @@ class DonutChart(QWidget):
     def _paint_centre(
         self, painter: QPainter, ring_rect: QRectF, ring: float
     ) -> None:
-        assets = _color(self._tokens, "sys_color_text_main", "#d6e7ff")
-        muted = _color(self._tokens, "sys_color_text_muted", "#3d4d68")
+        assets = _color(self._tokens, "sys_color_text_main", "#edf0f5")
+        muted = _color(self._tokens, "sys_color_text_muted", "#687385")
         centre = ring_rect.adjusted(
             ring + 6, ring + 6, -(ring + 6), -(ring + 6)
         )
@@ -526,7 +526,7 @@ class TimelineWidget(QWidget):
         self._break_regions = []
 
         if not self._lanes:
-            painter.setPen(_color(tokens, "sys_color_text_muted", "#3d4d68"))
+            painter.setPen(_color(tokens, "sys_color_text_muted", "#687385"))
             painter.drawText(
                 plot,
                 Qt.AlignmentFlag.AlignCenter,
@@ -543,7 +543,7 @@ class TimelineWidget(QWidget):
             clamped = max(start, min(end, value))
             return plot.left() + (clamped - start) / span * plot.width()
 
-        background = _color(tokens, "sys_color_surface", "#0b0f1a")
+        background = _color(tokens, "sys_color_surface", "#151920")
         background.setAlpha(80)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(background)
@@ -570,8 +570,8 @@ class TimelineWidget(QWidget):
         x_of,
     ) -> None:
         tokens = self._tokens
-        grid = _color(tokens, "sys_color_border_muted", "#1a2638")
-        muted = _color(tokens, "sys_color_text_muted", "#3d4d68")
+        grid = _color(tokens, "sys_color_border_muted", "#24282f")
+        muted = _color(tokens, "sys_color_text_muted", "#687385")
         span_hours = (end - start) / 3600.0
         label_step = 1 if span_hours <= 6 else 2 if span_hours <= 12 else 3
 
@@ -614,7 +614,7 @@ class TimelineWidget(QWidget):
         x_of,
     ) -> None:
         """A quiet neutral wash for breaks, never a hatched fence."""
-        wash = _color(self._tokens, "sys_color_text_muted", "#3d4d68")
+        wash = _color(self._tokens, "sys_color_text_muted", "#687385")
         wash.setAlpha(16)
         for break_entry in self._breaks:
             break_start = max(start, float(break_entry.get("start_utc") or start))
@@ -698,7 +698,7 @@ class TimelineWidget(QWidget):
         x_of,
     ) -> None:
         tokens = self._tokens
-        track = _color(tokens, "sys_color_border_muted", "#1a2638")
+        track = _color(tokens, "sys_color_border_muted", "#24282f")
         track.setAlpha(120)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(track)
@@ -743,9 +743,9 @@ class TimelineWidget(QWidget):
         x_of,
     ) -> None:
         tokens = self._tokens
-        text_main = _color(tokens, "sys_color_text_main", "#d6e7ff")
-        text_muted = _color(tokens, "sys_color_text_muted", "#3d4d68")
-        track = _color(tokens, "sys_color_border_muted", "#1a2638")
+        text_main = _color(tokens, "sys_color_text_main", "#edf0f5")
+        text_muted = _color(tokens, "sys_color_text_muted", "#687385")
+        track = _color(tokens, "sys_color_border_muted", "#24282f")
         label_font = QFont(self.font())
         label_font.setPointSizeF(9.0)
 
@@ -845,7 +845,7 @@ class TimelineWidget(QWidget):
         end: float,
         x_of,
     ) -> None:
-        label_color = _color(self._tokens, "sys_color_text_muted", "#3d4d68")
+        label_color = _color(self._tokens, "sys_color_text_muted", "#687385")
         label_font = QFont(self.font())
         label_font.setPointSizeF(7.5)
         painter.setFont(label_font)
@@ -875,7 +875,7 @@ class TimelineWidget(QWidget):
     ) -> None:
         if self._now is None or not (start <= self._now <= end):
             return
-        primary = _color(self._tokens, "sys_color_primary", "#00d9ff")
+        primary = _color(self._tokens, "sys_color_primary", "#5b9bf8")
         painter.setPen(QPen(primary, 1.5, Qt.PenStyle.DashLine))
         x = x_of(self._now)
         painter.drawLine(
@@ -1031,7 +1031,7 @@ class SessionRibbon(QWidget):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        track = _color(self._tokens, "sys_color_border_muted", "#1a2638")
+        track = _color(self._tokens, "sys_color_border_muted", "#24282f")
         track.setAlpha(120)
         width = float(self.width()) - 2
         painter.setPen(Qt.PenStyle.NoPen)
@@ -1042,7 +1042,7 @@ class SessionRibbon(QWidget):
             # One calm bar for the session, with quiet ticks at title changes.
             painter.setBrush(self._color)
             painter.drawRoundedRect(QRectF(1, 2, width, 5), 2.5, 2.5)
-            tick = _color(self._tokens, "sys_color_surface", "#0b0f1a")
+            tick = _color(self._tokens, "sys_color_surface", "#151920")
             tick.setAlpha(150)
             painter.setPen(QPen(tick, 1))
             for session in self._sessions[1:]:
