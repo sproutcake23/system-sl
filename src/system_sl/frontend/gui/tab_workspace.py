@@ -80,6 +80,7 @@ class _TabCloseButton(QToolButton):
         self.setFixedSize(16, 16)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip("Close tab")
+        self.setAccessibleName("Close tab")
         self.setAutoRaise(True)
         self._workspace = workspace
         self._page = page
@@ -140,18 +141,18 @@ class TabBar(QTabBar):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         background = tokens.get(
-            "sys_color_primary_hover" if self._hover_add else "sys_color_surface_raised",
-            "#16324f" if self._hover_add else "#0e1626",
+            "sys_color_primary_soft" if self._hover_add else "sys_color_surface",
+            "#5b9bf8" if self._hover_add else "#0c0e12",
         )
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(background))
-        painter.drawRoundedRect(rect, 4, 4)
+        painter.drawRoundedRect(rect, 8, 8)
         painter.setPen(
             QPen(
                 QColor(
                     tokens.get(
-                        "sys_color_button_text" if self._hover_add else "sys_color_text_secondary",
-                        "#ffffff" if self._hover_add else "#9ab8e5",
+                        "sys_color_text_highlight" if self._hover_add else "sys_color_text_muted",
+                        "#8db8fb" if self._hover_add else "#687385",
                     )
                 )
             )
