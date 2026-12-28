@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from system_sl.frontend.gui.icons import get_icon
-from system_sl.frontend.gui.theme import get_theme_swatch_stylesheet
+from system_sl.frontend.gui.theme import THEME_MODE_LABELS, THEME_MODES, get_theme_swatch_stylesheet
 
 # (token, label) for each swatch, in display order.
 SWATCHES = (
@@ -39,6 +40,98 @@ SWATCHES = (
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.jxl *.avif *.heic *.heif)"
 SWATCH_SIZE = 22
+
+# Mini palette previews for the 4 mode cards (Dynamic uses live tokens).
+_MODE_PREVIEWS = {
+    "system": ("#0f1319", "#171d27", "#6ea8e5"),
+    "light": ("#f6f7f9", "#ffffff", "#2563eb"),
+    "dark": ("#0c0e12", "#151920", "#5b9bf8"),
+}
+_MODE_SUBTITLES = {
+    "system": "Follows your desktop",
+    "light": "Crisp daylight",
+    "dark": "Calm graphite",
+    "dynamic": "Colours from your wallpaper",
+}
+
+
+class _ThemeSwatchStrip(QWidget):
+    """Paints a tiny three-tone palette strip without inline QSS."""
+
+    def __init__(self, colors: tuple[str, str, str], parent=None):
+        super().__init__(parent)
+        self._colors = colors
+        self.setFixedHeight(28)
+
+    def set_colors(self, colors: tuple[str, str, str]) -> None:
+        self._colors = colors
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        rect = self.rect().adjusted(0, 0, -1, -1)
+        painter.setBrush(QColor(self._colors[0]))
+        painter.drawRoundedRect(rect, 6, 6)
+        painter.setBrush(QColor(self._colors[1]))
+        painter.drawRoundedRect(rect.adjusted(6, 5, -34, -5), 4, 4)
+        painter.setBrush(QColor(self._colors[2]))
+        painter.drawRoundedRect(rect.adjusted(rect.width() - 30, 8, -8, -8), 4, 4)
+
+
+class ThemeModeCards(QWidget):
+    """Four selectable theme cards, including a live Dynamic (wallust) card."""
+
+    def __init__(self, manager, parent=None):
+        super().__init__(parent)
+        self._manager = manager
+        self._cards: dict[str, QPushButton] = {}
+        self._strips: dict[str, _ThemeSwatchStrip] = {}
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+
+        for mode in THEME_MODES:
+            card = QPushButton()
+            card.setObjectName("themeModeCard")
+            card.setCheckable(True)
+            card.setCursor(Qt.PointingHandCursor)
+            card.setToolTip(f"Switch to {THEME_MODE_LABELS[mode]} theme")
+
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(8, 8, 8, 8)
+            card_layout.setSpacing(4)
+            strip = _ThemeSwatchStrip(_MODE_PREVIEWS.get(mode, ("#0c0e12", "#151920", "#5b9bf8")))
+            title = QLabel(THEME_MODE_LABELS[mode])
+            title.setObjectName("themeModeCardTitle")
+            subtitle = QLabel(_MODE_SUBTITLES[mode])
+            subtitle.setObjectName("themeModeCardSubtitle")
+            subtitle.setWordWrap(True)
+            card_layout.addWidget(strip)
+            card_layout.addWidget(title)
+            card_layout.addWidget(subtitle)
+
+            card.clicked.connect(lambda _checked=False, m=mode: manager.set_mode(m))
+            row.addWidget(card, stretch=1)
+            self._cards[mode] = card
+            self._strips[mode] = strip
+
+        manager.themeChanged.connect(self._sync)
+        manager.modeChanged.connect(self._sync)
+        self._sync(manager.tokens)
+
+    def _sync(self, *_args) -> None:
+        tokens = self._manager.tokens
+        for mode, card in self._cards.items():
+            card.setChecked(self._manager.mode == mode)
+        dynamic = (
+            tokens.get("sys_color_background", "#0c0e12"),
+            tokens.get("sys_color_surface", "#151920"),
+            tokens.get("sys_color_primary", "#5b9bf8"),
+        )
+        self._strips["dynamic"].set_colors(dynamic)
 
 
 class ThemePreview(QWidget):
