@@ -10,7 +10,6 @@ from PySide6.QtCore import (
     QMimeData,
     QObject,
     QRect,
-    QRegularExpression,
     QSize,
     Qt,
     QSettings,
@@ -67,6 +66,7 @@ from system_sl.core.goals import (
 
 from system_sl.core.priority_engine_new import run_prioritization
 from system_sl.core.tasks import (
+    clean_deadline_value,
     confirm_task_goal,
     create_task_with_goal_match,
     edit_task,
@@ -3592,7 +3592,7 @@ class BatchProposalDialog(QDialog):
         # Table widget
         self.table = QTableWidget()
         self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(["", "Task Title", "Category", "Deadline (YYYY-MM-DD)"])
+        self.table.setHorizontalHeaderLabels(["", "Task Title", "Category", "Deadline (YYYY-MM-DD[ HH:MM])"])
         self.table.setRowCount(len(tasks))
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.SelectedClicked)
@@ -3723,8 +3723,11 @@ class BatchProposalDialog(QDialog):
             deadline_item = self.table.item(row, 3)
             deadline = deadline_item.text().strip() if deadline_item else ""
             if deadline:
-                # Basic format validation: date, or datetime with a time.
-                if not QRegularExpression(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$").match(deadline).hasMatch():
+                # Use the same ISO date/datetime parser as stored tasks and the
+                # chatbot: accepts T or space separators and real calendar dates.
+                try:
+                    clean_deadline_value(deadline)
+                except ValueError:
                     invalid_deadlines.append(f"Row {row + 1}: invalid date format '{deadline}' (expected YYYY-MM-DD or YYYY-MM-DDTHH:MM)")
 
         if invalid_deadlines:
