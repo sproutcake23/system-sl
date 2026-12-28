@@ -101,7 +101,7 @@ class ThemePreview(QWidget):
         self._update_controls()
 
     def _paint(self, tokens: dict) -> None:
-        border = tokens.get("sys_color_border_muted", "#1a2638")
+        border = tokens.get("sys_color_border_muted", "#24282f")
         for token, label in SWATCHES:
             value = tokens.get(token, "")
             swatch = self._swatches[token]
