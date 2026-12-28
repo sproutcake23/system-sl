@@ -561,18 +561,36 @@ QTabBar::tab:disabled {{
     color: {t['sys_color_text_muted']};
 }}
 
-/* --- Main tab workspace: compact browser-like tab bar --- */
+/* --- Main tab workspace: calm segmented pill tab bar --- */
 QTabWidget#mainTabs::pane {{
     border: none;
 }}
 
+QTabWidget#mainTabs > QTabBar {{
+    background-color: {t['sys_color_surface']};
+    border-bottom: 1px solid {t['sys_color_border_subtle']};
+    padding: 4px 6px;
+}}
+
 QTabWidget#mainTabs > QTabBar::tab {{
-    padding: 6px 12px;
-    border-top: 2px solid transparent;
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: {t['radius_sm']};
+    color: {t['sys_color_text_secondary']};
+    padding: 5px 12px;
+    margin-right: 4px;
+}}
+
+QTabWidget#mainTabs > QTabBar::tab:hover {{
+    background-color: {t['sys_color_surface_hover']};
+    color: {t['sys_color_text_main']};
 }}
 
 QTabWidget#mainTabs > QTabBar::tab:selected {{
-    border-top: 2px solid {t['sys_color_primary']};
+    background-color: {t['sys_color_surface_raised']};
+    border: 1px solid {t['sys_color_border_hairline']};
+    color: {t['sys_color_text_main']};
+    font-weight: 600;
 }}
 
 /* Themed close button supplied by the tab workspace (qtawesome xmark). */
@@ -583,13 +601,25 @@ QToolButton#tabClose {{
 }}
 
 QToolButton#tabClose:hover {{
-    background-color: {t['sys_color_primary_hover']};
-    border-radius: 3px;
+    background-color: {t['sys_color_primary_soft']};
+    border-radius: 4px;
 }}
 
 QToolButton#tabClose:pressed {{
-    background-color: {t['sys_color_primary_pressed']};
-    border-radius: 3px;
+    background-color: {t['sys_color_primary_hover']};
+    border-radius: 4px;
+}}
+
+QToolButton#tabAdd {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: {t['radius_sm']};
+    padding: 2px;
+}}
+
+QToolButton#tabAdd:hover {{
+    background-color: {t['sys_color_surface_hover']};
+    border: 1px solid {t['sys_color_border_subtle']};
 }}
 
 QLabel#detachedTitle {{
@@ -1049,7 +1079,7 @@ QToolTip {{
     border-radius: {t['radius_sm']};
     padding: 5px 8px;
 }}
-""" + get_sidebar_stylesheet(t) + get_chip_stylesheet(t) + get_dialog_stylesheet(t)
+""" + get_sidebar_stylesheet(t) + get_chip_stylesheet(t) + get_dialog_stylesheet(t) + get_composer_stylesheet(t)
 
 
 # --- Shared QSS builders for widget-specific surfaces -------------------------
@@ -1184,6 +1214,67 @@ QLabel#themeModeCardSubtitle {{
 """
 
 
+def get_composer_stylesheet(t=None) -> str:
+    """Token-driven QSS for the unified command header and elevated composer."""
+    t = derive_tokens(t)
+    return f"""
+QFrame#chatCommandBar {{
+    background-color: {t['sys_color_surface']};
+    border-bottom: 1px solid {t['sys_color_border_subtle']};
+}}
+QFrame#composerCard {{
+    background-color: {t['sys_color_surface_raised']};
+    border: 1px solid {t['sys_color_border_hairline']};
+    border-radius: 18px;
+}}
+QFrame#composerCard[focused="true"] {{
+    border: 1px solid {t['sys_color_primary']};
+}}
+QTextEdit#composerInput {{
+    background-color: transparent;
+    border: none;
+    color: {t['sys_color_text_main']};
+    padding: 2px 4px;
+    font-size: 13px;
+}}
+QPushButton#composerToggle {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: {t['radius_pill']};
+    color: {t['sys_color_text_secondary']};
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 500;
+}}
+QPushButton#composerToggle:hover {{
+    background-color: {t['sys_color_surface_hover']};
+    color: {t['sys_color_text_main']};
+}}
+QPushButton#composerToggle:checked {{
+    background-color: {t['sys_color_primary_soft']};
+    border: 1px solid {t['sys_color_border_subtle']};
+    color: {t['sys_color_text_highlight']};
+}}
+QPushButton#composerSend, QPushButton#composerStop {{
+    background-color: {t['sys_color_primary']};
+    border: none;
+    border-radius: 18px;
+    color: {t['sys_color_on_primary']};
+}}
+QPushButton#composerSend:hover {{
+    background-color: {t['sys_color_primary_light']};
+}}
+QPushButton#composerSend:disabled {{
+    background-color: {t['sys_color_disabled_surface']};
+    color: {t['sys_color_text_muted']};
+}}
+QPushButton#composerStop {{
+    background-color: {t['sys_color_alert']};
+    color: {t['sys_color_on_alert']};
+}}
+"""
+
+
 def get_reasoning_stylesheet(t=None) -> str:
     """Token-driven QSS for the collapsible Thinking disclosure."""
     t = derive_tokens(t)
@@ -1233,9 +1324,24 @@ QPushButton#sidebarNav:hover {{
     background-color: {t['sys_color_surface_hover']};
     color: {t['sys_color_text_main']};
 }}
-QPushButton#sidebarNav:checked, QPushButton#sidebarNav:focus {{
+QPushButton#sidebarNav:checked {{
     background-color: {t['sys_color_primary_soft']};
     border: 1px solid {t['sys_color_border_subtle']};
+    border-left: 3px solid {t['sys_color_primary']};
+    border-radius: 0px {t['radius_sm']} {t['radius_sm']} 0px;
+    color: {t['sys_color_text_main']};
+}}
+QPushButton#sidebarNav:focus {{
+    border: 1px solid {t['sys_color_primary']};
+}}
+QPushButton#themeQuick {{
+    background-color: transparent;
+    border: 1px solid {t['sys_color_border_subtle']};
+    border-radius: {t['radius_sm']};
+    color: {t['sys_color_text_secondary']};
+}}
+QPushButton#themeQuick:hover {{
+    background-color: {t['sys_color_surface_hover']};
     color: {t['sys_color_text_main']};
 }}
 """
