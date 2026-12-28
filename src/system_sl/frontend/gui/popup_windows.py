@@ -2530,6 +2530,15 @@ class GoalsManagerWindow(QWidget):
             )
         root.addWidget(self.goals_table, stretch=1)
 
+        self.goals_empty = QLabel(
+            "No atomic goals yet. Add one above to align your tasks automatically."
+        )
+        self.goals_empty.setObjectName("goalsEmpty")
+        self.goals_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.goals_empty.setWordWrap(True)
+        self.goals_empty.setVisible(False)
+        root.addWidget(self.goals_empty, stretch=1)
+
         # Actions row
         actions_row = QHBoxLayout()
         self.edit_impact_button = QPushButton()
@@ -2600,6 +2609,8 @@ class GoalsManagerWindow(QWidget):
         all_tasks = load_all_goal_tasks(default_date=current_day)
 
         self.goals_table.setRowCount(len(goals))
+        self.goals_table.setVisible(bool(goals))
+        self.goals_empty.setVisible(not goals)
         for row, goal in enumerate(goals):
             status = evaluate_goal(goal, all_tasks, current_day, settings)
             state_label, state_color = _goal_state_display().get(
