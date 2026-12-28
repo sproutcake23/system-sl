@@ -49,6 +49,7 @@ from system_sl.frontend.gui.tab_workspace import (
     TASKS,
     TabWorkspace,
 )
+from system_sl.frontend.gui.motion import animate_width, show_toast
 from system_sl.frontend.gui.theme import THEME_MODE_LABELS, THEME_MODES
 from system_sl.frontend.gui.theme_manager import get_theme_manager
 from system_sl.frontend.gui.icons import get_icon, initialize_icons
@@ -1101,6 +1102,16 @@ class MainWindow(QMainWindow):
             self.theme_manager, button_height=SIDEBAR_BUTTON_SIZE
         )
 
+        self.reduce_motion_check = QCheckBox("Reduce motion")
+        self.reduce_motion_check.setChecked(
+            self.settings.value("reduce_motion", False, type=bool)
+        )
+        self.reduce_motion_check.setToolTip(
+            "Turn off interface animations. Automatically enabled in "
+            "reduced-motion desktop environments."
+        )
+        self.reduce_motion_check.toggled.connect(self._toggle_reduce_motion)
+
         self.profile_button = QPushButton("Manage Goals")
         self.profile_button.setIcon(get_icon("goals"))
         self.profile_button.clicked.connect(self._edit_goals_from_settings)
@@ -1179,6 +1190,7 @@ class MainWindow(QMainWindow):
                     self.theme_mode_cards,
                     self.theme_combo,
                     self.theme_preview,
+                    self.reduce_motion_check,
                     self.theme_status,
                 ),
             ),
@@ -1774,10 +1786,15 @@ class MainWindow(QMainWindow):
         for button, label in self._sidebar_labels.items():
             self._set_sidebar_button_label(button, label)
 
+        from system_sl.frontend.gui.motion import motion_enabled
+
         if collapsed:
             left_margin = (
                 SIDEBAR_RAIL_RIGHT_MARGIN
                 + self.tab_workspace.layout().contentsMargins().left()
+            )
+            collapsed_width = (
+                left_margin + SIDEBAR_BUTTON_SIZE + SIDEBAR_RAIL_RIGHT_MARGIN
             )
             self._sidebar_layout.setContentsMargins(
                 left_margin,
@@ -1785,19 +1802,37 @@ class MainWindow(QMainWindow):
                 SIDEBAR_RAIL_RIGHT_MARGIN,
                 SIDEBAR_VERTICAL_MARGIN,
             )
-            self._sidebar.setFixedWidth(
-                left_margin + SIDEBAR_BUTTON_SIZE + SIDEBAR_RAIL_RIGHT_MARGIN
-            )
             self._main_layout.setStretch(0, 0)
             self._main_layout.setStretch(1, 1)
+
+            def _finish() -> None:
+                self._sidebar.setFixedWidth(collapsed_width)
+
+            if self.isVisible() and motion_enabled(self.settings):
+                start = self._sidebar.width()
+                self._sidebar.setMinimumWidth(start)
+                self._sidebar.setMaximumWidth(start)
+                animate_width(self._sidebar, collapsed_width, _finish)
+            else:
+                _finish()
         else:
             self._sidebar_layout.setContentsMargins(
                 16, SIDEBAR_VERTICAL_MARGIN, 12, SIDEBAR_VERTICAL_MARGIN
             )
-            self._sidebar.setMinimumWidth(0)
-            self._sidebar.setMaximumWidth(UNCONSTRAINED_WIDTH)
             self._main_layout.setStretch(0, 1)
             self._main_layout.setStretch(1, 3)
+
+            def _finish() -> None:
+                self._sidebar.setMinimumWidth(0)
+                self._sidebar.setMaximumWidth(UNCONSTRAINED_WIDTH)
+
+            if self.isVisible() and motion_enabled(self.settings):
+                expanded_width = max(220, self._sidebar.width())
+                self._sidebar.setMinimumWidth(self._sidebar.width())
+                self._sidebar.setMaximumWidth(expanded_width)
+                animate_width(self._sidebar, expanded_width, _finish)
+            else:
+                _finish()
 
         action = "Expand" if collapsed else "Collapse"
         self.sidebar_toggle.setIcon(
@@ -2573,6 +2608,14 @@ class MainWindow(QMainWindow):
             self.theme_quick_btn.setToolTip(
                 f"Theme: {label} — click to cycle to the next mode"
             )
+
+    def _toggle_reduce_motion(self, enabled: bool) -> None:
+        self.settings.setValue("reduce_motion", bool(enabled))
+        self.settings.sync()
+
+    def notify(self, message: str, duration_ms: int = 2200) -> None:
+        """Show a lightweight non-blocking toast over the main window."""
+        show_toast(self, message, duration_ms=duration_ms)
 
     def _cycle_theme_mode(self) -> None:
         current = self.theme_manager.mode
