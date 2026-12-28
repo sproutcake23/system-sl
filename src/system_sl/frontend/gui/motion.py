@@ -56,7 +56,12 @@ def animate_property(
 ) -> QPropertyAnimation | None:
     """Animate a Qt property, or set it immediately when motion is disabled."""
     if not motion_enabled():
-        target.setProperty(property_name, end_value)
+        name = (
+            property_name.decode("utf-8")
+            if isinstance(property_name, bytes)
+            else property_name
+        )
+        target.setProperty(name, end_value)
         if on_finished is not None:
             on_finished()
         return None
@@ -75,6 +80,8 @@ def animate_width(
 ) -> None:
     """Smoothly resize a sidebar-like widget, or apply immediately."""
     if not motion_enabled():
+        widget.setMinimumWidth(end_width)
+        widget.setMaximumWidth(end_width)
         if on_finished is not None:
             on_finished()
         return
