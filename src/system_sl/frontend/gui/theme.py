@@ -1157,6 +1157,30 @@ QLabel#batchHeader {{
     font-size: 13px;
     font-weight: 600;
 }}
+QPushButton#themeModeCard {{
+    background-color: {t['sys_color_surface']};
+    border: 1px solid {t['sys_color_border_subtle']};
+    border-radius: {t['radius_md']};
+    text-align: left;
+    padding: 0px;
+}}
+QPushButton#themeModeCard:hover {{
+    background-color: {t['sys_color_surface_hover']};
+    border: 1px solid {t['sys_color_border_hairline']};
+}}
+QPushButton#themeModeCard:checked {{
+    background-color: {t['sys_color_primary_soft']};
+    border: 1px solid {t['sys_color_primary']};
+}}
+QLabel#themeModeCardTitle {{
+    color: {t['sys_color_text_main']};
+    font-size: 12px;
+    font-weight: 600;
+}}
+QLabel#themeModeCardSubtitle {{
+    color: {t['sys_color_text_muted']};
+    font-size: 10px;
+}}
 """
 
 
