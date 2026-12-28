@@ -1024,8 +1024,23 @@ QLabel#intelSuggestionText {{
 }}
 
 QLabel#intelState {{
-    color: {t['sys_color_text_secondary']};
-    font-size: 13px;
+    color: {t['sys_color_text_main']};
+    font-size: 14px;
+    font-weight: 600;
+}}
+QFrame#intelStateCard {{
+    background-color: {t['sys_color_surface_raised']};
+    border: 1px solid {t['sys_color_border_subtle']};
+    border-radius: {t['radius_lg']};
+}}
+QPushButton#intelEnablePrimary {{
+    background-color: {t['sys_color_primary']};
+    border: none;
+    color: {t['sys_color_on_primary']};
+    font-weight: 600;
+}}
+QPushButton#intelEnablePrimary:hover {{
+    background-color: {t['sys_color_primary_light']};
 }}
 
 QPushButton#intelChip {{
