@@ -2926,6 +2926,15 @@ class GoalsManagerWindow(QWidget):
             )
         root.addWidget(self.goals_table, stretch=1)
 
+        self.goals_empty = QLabel(
+            "No atomic goals yet. Add one above to align your tasks automatically."
+        )
+        self.goals_empty.setObjectName("goalsEmpty")
+        self.goals_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.goals_empty.setWordWrap(True)
+        self.goals_empty.setVisible(False)
+        root.addWidget(self.goals_empty, stretch=1)
+
         # Actions row
         actions_row = QHBoxLayout()
         self.edit_impact_button = QPushButton()
@@ -3020,6 +3029,8 @@ class GoalsManagerWindow(QWidget):
             self._goals_refreshing = False
             settings, rows = payload
             self.goals_table.setRowCount(len(rows))
+            self.goals_table.setVisible(bool(rows))
+            self.goals_empty.setVisible(not rows)
             for row, (goal, status, snoozed) in enumerate(rows):
                 state_label, state_color = _goal_state_display().get(
                     status.state, (status.state.value.upper(), "#edf0f5")
