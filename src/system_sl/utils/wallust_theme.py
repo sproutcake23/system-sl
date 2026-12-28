@@ -706,7 +706,7 @@ def palette_to_tokens(palette: Dict[str, str]) -> Dict[str, str]:
     hue, lightness, saturation = _hls(palette.get("background", DEFAULT_TOKENS["sys_color_background"]))
     background = _rgb_to_hex(
         component * 255
-        for component in colorsys.hls_to_rgb(hue, min(lightness, 0.075), min(saturation, 0.55))
+        for component in colorsys.hls_to_rgb(hue, min(lightness, 0.065), min(saturation, 0.32))
     )
 
     hue, lightness, saturation = _hls(accent)
@@ -719,10 +719,12 @@ def palette_to_tokens(palette: Dict[str, str]) -> Dict[str, str]:
         )
     )
 
-    surface = _mix(background, accent, 0.07)
-    surface_raised = _mix(background, accent, 0.12)
-    border = _mix(background, accent, 0.55)
-    border_muted = _mix(background, accent, 0.22)
+    # Calm neutral surfaces and hairline borders; the wallust accent drives
+    # only the primary/tint/contrast tokens below (never overridden).
+    surface = _mix(background, "#ffffff", 0.055)
+    surface_raised = _mix(background, "#ffffff", 0.085)
+    border = _mix(background, "#ffffff", 0.16)
+    border_muted = _mix(background, "#ffffff", 0.09)
 
     primary = _ensure_contrast(accent, background, 3.0)
     primary_light = _ensure_contrast(
@@ -740,8 +742,8 @@ def palette_to_tokens(palette: Dict[str, str]) -> Dict[str, str]:
     # Translucent fills, flattened onto the surface they are drawn over, so
     # the text on them can be checked: button text sits on primary_dim, and
     # highlighted or selected text sits on primary_hover.
-    dim_fill = _mix(surface, primary, 0.10)
-    hover_fill = _mix(surface, primary, 0.20)
+    dim_fill = _mix(surface, primary, 0.12)
+    hover_fill = _mix(surface, primary, 0.18)
     primary_light = _ensure_contrast(primary_light, dim_fill, 4.5)
     text_highlight = _ensure_contrast(text_highlight, hover_fill, 4.5)
     selection_text = _ensure_contrast(_text_on(border), hover_fill, 4.5)
@@ -759,9 +761,9 @@ def palette_to_tokens(palette: Dict[str, str]) -> Dict[str, str]:
         "sys_color_border_muted": border_muted,
         "sys_color_primary": primary,
         "sys_color_primary_light": primary_light,
-        "sys_color_primary_dim": _rgba(primary, 0.10),
-        "sys_color_primary_hover": _rgba(primary, 0.20),
-        "sys_color_primary_pressed": _rgba(primary, 0.30),
+        "sys_color_primary_dim": _rgba(primary, 0.12),
+        "sys_color_primary_hover": _rgba(primary, 0.18),
+        "sys_color_primary_pressed": _rgba(primary, 0.28),
         "sys_color_text_main": text_main,
         "sys_color_text_secondary": text_secondary,
         "sys_color_text_highlight": text_highlight,
