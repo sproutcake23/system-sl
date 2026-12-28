@@ -230,3 +230,21 @@ def test_palette_matches_the_tokens():
         role.Highlight
     ).isValid()
 
+
+def test_qcolor_parses_css_rgba_instead_of_falling_back():
+    from system_sl.frontend.gui.theme import DARK_TOKENS, _qcolor
+
+    composited = _qcolor(DARK_TOKENS, "sys_color_primary_dim")
+    assert composited.isValid()
+    assert composited.alpha() == 255
+    assert composited.name().lower() != DARK_TOKENS["sys_color_border"].lower()
+
+    # Explicit key via a custom dict: parse float and 0..255 alpha forms.
+    assert _qcolor(
+        {"sys_color_surface": "#151920", "key": "rgba(255, 255, 255, 0.105)"}, "key"
+    ).isValid()
+    assert _qcolor(
+        {"sys_color_surface": "#151920", "key": "rgba(255, 255, 255, 27)"}, "key"
+    ).isValid()
+    assert _qcolor({"sys_color_surface": "#151920", "key": "rgb(91, 155, 248)"}, "key").name().lower() == "#5b9bf8"
+
