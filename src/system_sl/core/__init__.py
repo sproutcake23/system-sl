@@ -14,6 +14,7 @@ _EXPORTS = {
     "add_tasks": "system_sl.core.tasks",
     "remove_tasks": "system_sl.core.tasks",
     "get_random_task": "system_sl.core.tasks",
+    "get_topn_tasks": "system_sl.core.tasks",
     "load_completed_tasks": "system_sl.core.tasks",
     "save_completed_tasks": "system_sl.core.tasks",
     "mark_task_completed": "system_sl.core.tasks",

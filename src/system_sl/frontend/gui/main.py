@@ -1151,8 +1151,19 @@ class MainWindow(QMainWindow):
             return
         self.notifier_view = SystemNotification()
         self.notifier_controller = BackgroundServiceController(self.notifier_view)
+        self.notifier_controller.task_completed.connect(
+            self._on_notification_task_completed
+        )
         if notify_now:
             self.notifier_controller.poll_and_render_task()
+
+    def _on_notification_task_completed(
+        self, _task_key: str = "", _title: str = ""
+    ) -> None:
+        """Keep the Tasks tab in step after completing a task from a reminder."""
+        tasks_page = self.tab_workspace.get_page(TASKS)
+        if tasks_page is not None and hasattr(tasks_page, "_refresh_list"):
+            tasks_page._refresh_list()
 
     def _stop_notifier(self):
         """Stop reminding and tear down the HUD window."""

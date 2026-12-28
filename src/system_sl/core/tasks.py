@@ -583,40 +583,51 @@ def get_random_task():
     return random.choice(tasks)["title"]
 
 
-def get_topn_task():
-    """Return up to 3 active task titles in the current ranked order."""
+def get_topn_tasks():
+    """Return up to 3 active task dicts in the current ranked order."""
     with file_lock(TASKS_LOCK_PATH):
-        active_tasks = load_tasks()
-        by_id = {
-            t["id"]: t["title"]
-            for t in active_tasks
-            if isinstance(t, dict) and t.get("id")
-        }
-        by_title = {
-            t["title"]
-            for t in active_tasks
+        active_tasks = [
+            t
+            for t in load_tasks()
             if isinstance(t, dict) and t.get("title")
-        }
-
+        ]
         order_data = load_data(TASK_ORDER_FILE_PATH)
         if (
             not isinstance(order_data, dict)
             or "order" not in order_data
             or len(order_data["order"]) == 0
         ):
-            entries = [t["title"] for t in active_tasks if isinstance(t, dict)]
+            entries = [t["title"] for t in active_tasks]
         else:
             entries = order_data["order"]
 
+    by_id = {t["id"]: t for t in active_tasks if t.get("id")}
+    by_title = {}
+    for task in active_tasks:
+        by_title.setdefault(task["title"], task)
+
     resolved = []
+    seen_titles = set()
     for entry in entries:
         if not isinstance(entry, str) or not entry.strip():
             continue
-        title = by_id.get(entry) or (entry if entry in by_title else None)
-        if title and title not in resolved:
-            resolved.append(title)
+        task = by_id.get(entry) or by_title.get(entry)
+        if task is None:
+            continue
+        title = task["title"]
+        if title in seen_titles:
+            continue
+        seen_titles.add(title)
+        resolved.append(dict(task))
+        if len(resolved) == 3:
+            break
 
-    return resolved[:3]
+    return resolved
+
+
+def get_topn_task():
+    """Return up to 3 active task titles in the current ranked order."""
+    return [task["title"] for task in get_topn_tasks()]
 
 
 def load_completed_tasks():

@@ -43,3 +43,22 @@ def test_existing_order_is_used_and_ghosts_are_filtered(tmp_path, monkeypatch):
     )
 
     assert tasks.get_topn_task() == ["Third", "First"]
+
+
+def test_topn_tasks_include_ids_for_notification_actions(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    tasks.save_tasks(
+        [
+            {"id": "one", "title": "First", "category": "general"},
+            {"id": "two", "title": "Second", "category": "general"},
+        ]
+    )
+    (tmp_path / "task_order.json").write_text(
+        json.dumps({"order": ["two", "one"]}), encoding="utf-8"
+    )
+
+    top = tasks.get_topn_tasks()
+    assert [(t["id"], t["title"]) for t in top] == [
+        ("two", "Second"),
+        ("one", "First"),
+    ]

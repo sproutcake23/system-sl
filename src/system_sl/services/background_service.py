@@ -10,6 +10,8 @@ from system_sl.utils import SystemNotification
 # into GUI start-up, although ranking only happens on the notification timer.
 # Module attributes stay patchable for tests.
 get_topn_task = None
+get_topn_tasks = None
+mark_task_completed = None
 run_prioritization = None
 
 from system_sl.utils.data_health import combine_messages, pop_issues
@@ -21,6 +23,19 @@ from system_sl.utils.worker_threads import new_worker_thread
 log = logging.getLogger(__name__)
 
 
+def _fetch_topn_tasks() -> list:
+    """Return the top tasks, preferring ids but accepting title-only overrides."""
+    if get_topn_tasks is not None:
+        tasks = get_topn_tasks()
+    elif get_topn_task is not None:
+        tasks = [{"title": title} for title in get_topn_task()]
+    else:
+        from system_sl.core.tasks import get_topn_tasks as _get_topn_tasks
+
+        tasks = _get_topn_tasks()
+    return list(tasks or [])
+
+
 class _NotificationWorker(QObject):
     """Ranks tasks off the event loop, then reports what to show."""
 
@@ -28,28 +43,26 @@ class _NotificationWorker(QObject):
     failed = Signal(str)
 
     def run(self) -> None:
-        global get_topn_task, run_prioritization
+        global run_prioritization
         if run_prioritization is None:
             from system_sl.core.priority_engine_new import (
                 run_prioritization as _run_prioritization,
             )
 
             run_prioritization = _run_prioritization
-        if get_topn_task is None:
-            from system_sl.core.tasks import get_topn_task as _get_topn_task
-
-            get_topn_task = _get_topn_task
         try:
             run_prioritization(display=False)
-            titles = get_topn_task()
+            tasks = _fetch_topn_tasks()
         except Exception as e:
             self.failed.emit(f"{type(e).__name__}: {e}")
             return
-        self.finished.emit(titles)
+        self.finished.emit(tasks)
 
 
 class BackgroundServiceController(QObject):
     """Orchestrates the background monitoring lifecycle and links business logic to the view layer."""
+
+    task_completed = Signal(str, str)
 
     def __init__(self, view: SystemNotification) -> None:
         """Configures the automation timer loop and stores the targeted view window interface.
@@ -72,6 +85,13 @@ class BackgroundServiceController(QObject):
         self._worker_thread: QThread | None = None
         self._worker: _NotificationWorker | None = None
         self._stopped = False
+
+        if hasattr(view, "set_completion_callback"):
+            view.set_completion_callback(self._on_task_completed)
+        else:
+            completed_signal = getattr(view, "task_completed", None)
+            if completed_signal is not None:
+                completed_signal.connect(self._on_task_completed)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll_and_render_task)
@@ -109,7 +129,7 @@ class BackgroundServiceController(QObject):
         self._worker_thread.finished.connect(self._cleanup_worker)
         self._worker_thread.start()
 
-    def _on_tasks_ready(self, titles: list) -> None:
+    def _on_tasks_ready(self, tasks: list) -> None:
         if self._stopped:
             return  # stopped mid-pass: the result is no longer wanted
         # A --bg process has no window to explain a damaged file, but silently
@@ -119,8 +139,36 @@ class BackgroundServiceController(QObject):
         if issues:
             summary = combine_messages(issues)
             log.warning("Data file problems: %s", summary)
-        if len(titles) > 0:
-            self.view.display_message(titles)
+        if len(tasks) > 0:
+            self.view.display_message(tasks)
+        else:
+            hide = getattr(self.view, "hide", None)
+            if hide is not None:
+                hide()
+
+    def _on_task_completed(self, task_key: str, title: str = "") -> None:
+        """Mark a task completed from the reminder and refresh what is shown."""
+        if self._stopped:
+            return
+        mark = mark_task_completed
+        if mark is None:
+            from system_sl.core.tasks import mark_task_completed as mark
+        try:
+            if task_key:
+                mark(task_id=task_key)
+            else:
+                mark(task_title=title)
+        except (ValueError, OSError) as e:
+            log.warning(
+                "Could not complete task %r from notification: %s",
+                title or task_key,
+                e,
+            )
+            self.poll_and_render_task()
+            return
+        log.info("Completed task from notification: %s", title or task_key)
+        self.task_completed.emit(task_key, title)
+        self.poll_and_render_task()
 
     def _on_ranking_failed(self, message: str) -> None:
         # The next tick retries. A notifier must not crash over a bad read.
