@@ -1075,8 +1075,9 @@ class MainWindow(QMainWindow):
         )
         self.theme_status.setVisible(bool(self._theme_status_text))
 
-        from system_sl.frontend.gui.theme_preview import ThemePreview
+        from system_sl.frontend.gui.theme_preview import ThemeModeCards, ThemePreview
 
+        self.theme_mode_cards = ThemeModeCards(self.theme_manager)
         self.theme_preview = ThemePreview(
             self.theme_manager, button_height=SIDEBAR_BUTTON_SIZE
         )
@@ -1153,7 +1154,15 @@ class MainWindow(QMainWindow):
                     self.knowledge_folder_toggle,
                 ),
             ),
-            ("Appearance", (self.theme_combo, self.theme_preview, self.theme_status)),
+            (
+                "Appearance",
+                (
+                    self.theme_mode_cards,
+                    self.theme_combo,
+                    self.theme_preview,
+                    self.theme_status,
+                ),
+            ),
             ("Player", (self.profile_button,)),
             (
                 "App",
