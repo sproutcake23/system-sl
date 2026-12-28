@@ -1182,3 +1182,159 @@ QLabel#statusChipWarning {{
 }}
 """
 
+
+def get_activity_stylesheet(t=None) -> str:
+    """Token-driven QSS for the Activity dashboard hierarchy and selection."""
+    t = derive_tokens(t)
+    return f"""
+QWidget#activityRoot {{
+    background-color: {t['sys_color_background']};
+}}
+QLabel#activityHeading {{
+    color: {t['sys_color_text_main']};
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+}}
+QLabel#activitySub, QLabel#activityFooter {{
+    color: {t['sys_color_text_muted']};
+    font-size: 11px;
+}}
+QLabel#activityPrivacy {{
+    color: {t['sys_color_success']};
+    font-size: 11px;
+}}
+QLabel#activityDate {{
+    color: {t['sys_color_text_main']};
+    font-size: 13px;
+    font-weight: 600;
+    padding: 0 4px;
+}}
+QLabel#activityKpi, QLabel#activityKpiFocus {{
+    color: {t['sys_color_text_secondary']};
+    background-color: {t['sys_color_surface_raised']};
+    border: 1px solid {t['sys_color_border_subtle']};
+    border-radius: {t['radius_pill']};
+    padding: 4px 12px;
+    font-size: 12px;
+}}
+QLabel#activityKpiFocus {{
+    color: {t['sys_color_text_highlight']};
+    background-color: {t['sys_color_primary_soft']};
+    border: 1px solid {t['sys_color_border_subtle']};
+    font-weight: 600;
+}}
+QLabel#activityMeta {{
+    color: {t['sys_color_text_muted']};
+    font-size: 11px;
+}}
+QLabel#activitySection {{
+    color: {t['sys_color_text_secondary']};
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 1px;
+}}
+QFrame#activityPanel {{
+    background-color: {t['sys_color_surface']};
+    border: 1px solid {t['sys_color_border_subtle']};
+    border-radius: {t['radius_md']};
+}}
+QFrame#activityBanner {{
+    background-color: {t['sys_color_primary_soft']};
+    border: 1px solid {t['sys_color_border_subtle']};
+    border-radius: {t['radius_sm']};
+}}
+QLabel#activityBannerText {{
+    color: {t['sys_color_text_main']};
+    font-size: 12px;
+}}
+QLabel#activityEmpty {{
+    color: {t['sys_color_text_muted']};
+    font-size: 12px;
+    padding: 18px;
+}}
+QLabel#activityTitleName {{
+    color: {t['sys_color_text_main']};
+    font-size: 12px;
+}}
+QLabel#activityTitleTime {{
+    color: {t['sys_color_text_secondary']};
+    font-size: 12px;
+    font-weight: 600;
+}}
+QLabel#activityTitleMeta {{
+    color: {t['sys_color_text_muted']};
+    font-size: 10px;
+}}
+QLabel#activityShort {{
+    color: {t['sys_color_text_muted']};
+    font-size: 11px;
+}}
+QToolButton#activityExpander {{
+    color: {t['sys_color_text_secondary']};
+    background: transparent;
+    border: none;
+    padding: 1px 0;
+    font-size: 11px;
+}}
+QToolButton#activityExpander:hover {{
+    color: {t['sys_color_text_highlight']};
+}}
+QToolButton#activityExpander:checked,
+QToolButton#activityExpander:pressed {{
+    background: transparent;
+    border: none;
+}}
+QLabel#activitySpan {{
+    color: {t['sys_color_text_secondary']};
+    font-size: 11px;
+    padding: 1px 0;
+}}
+QFrame#activityCard {{
+    background-color: {t['sys_color_surface_raised']};
+    border: 1px solid {t['sys_color_border_subtle']};
+    border-radius: {t['radius_sm']};
+}}
+QFrame#activityCardActive {{
+    background-color: {t['sys_color_primary_soft']};
+    border: 1px solid {t['sys_color_border_hairline']};
+    border-radius: {t['radius_sm']};
+}}
+QTableWidget {{
+    background: transparent;
+    color: {t['sys_color_text_main']};
+    border: none;
+    gridline-color: transparent;
+}}
+QHeaderView {{
+    background-color: {t['sys_color_surface']};
+    border: none;
+}}
+QHeaderView::section {{
+    background-color: {t['sys_color_surface']};
+    color: {t['sys_color_text_muted']};
+    border: none;
+    padding: 2px 4px;
+    font-size: 10px;
+    letter-spacing: 1px;
+}}
+QTableCornerButton::section {{
+    background-color: {t['sys_color_surface']};
+    border: none;
+}}
+QTableWidget::item:selected {{
+    background-color: {t['sys_color_primary_soft']};
+    color: {t['sys_color_text_highlight']};
+}}
+QProgressBar#activityBar {{
+    background-color: {t['sys_color_disabled_surface']};
+    border: none;
+    border-radius: {t['radius_pill']};
+    max-height: 5px;
+}}
+QProgressBar#activityBar::chunk {{
+    background-color: {t['sys_color_primary']};
+    border-radius: {t['radius_pill']};
+}}
+"""
+
