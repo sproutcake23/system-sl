@@ -504,3 +504,31 @@ def test_web_search_setting_lives_in_general_settings(main_win, monkeypatch):
     assert config.web_search_enabled is False
     assert saved and saved[-1].web_search_enabled is False
     assert panel._session is None
+
+
+def test_llm_saved_always_resets_global_agent_cache(main_win, monkeypatch):
+    import system_sl.chatbot as chatbot
+
+    calls = []
+    monkeypatch.setattr(chatbot, "reload_agent", lambda: calls.append("global"))
+    workspace = main_win.tab_workspace
+    for window in list(workspace._detached):
+        workspace.attach_window(window)
+    while workspace.count():
+        workspace.close_tab(0)
+    assert workspace.chat_panels() == []
+
+    # No Agent tabs open: the process-wide cache must still be reset.
+    main_win._on_llm_saved()
+    assert calls == ["global"]
+
+    panel = workspace.new_agent_tab()
+    seen = []
+    monkeypatch.setattr(
+        type(panel),
+        "reload_llm_settings",
+        lambda self, *, reload_global=True: seen.append(reload_global),
+    )
+    main_win._on_llm_saved()
+    assert calls == ["global", "global"]
+    assert seen == [False]

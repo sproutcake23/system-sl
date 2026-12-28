@@ -834,11 +834,14 @@ class MainWindow(QMainWindow):
 
     def _on_llm_saved(self) -> None:
         """Settings changed the provider/model; refresh every Agent tab."""
-        panels = self.tab_workspace.chat_panels()
-        for index, panel in enumerate(panels):
-            # One global agent reload is enough; the other panels only need to
-            # drop their local session and repopulate their model dropdowns.
-            panel.reload_llm_settings(reload_global=index == 0)
+        # Reset the process-wide agent/LLM caches even when no Agent tab is
+        # open: save_config() refreshes config time, so stale caches would
+        # otherwise survive for the next panel that gets opened.
+        from system_sl.chatbot import reload_agent
+
+        reload_agent()
+        for panel in self.tab_workspace.chat_panels():
+            panel.reload_llm_settings(reload_global=False)
 
     def _close_settings_tab(self) -> None:
         """Close the embedded Settings tab when the LLM form's OK/Cancel is hit."""
