@@ -232,9 +232,9 @@ def _qcolor(tokens: dict, key: str):
         )
         ratio = parsed.alphaF()
         return QColor(
-            round(parsed.redF() * ratio + surface.redF() * (1.0 - ratio)),
-            round(parsed.greenF() * ratio + surface.greenF() * (1.0 - ratio)),
-            round(parsed.blueF() * ratio + surface.blueF() * (1.0 - ratio)),
+            int(round(parsed.red() * ratio + surface.red() * (1.0 - ratio))),
+            int(round(parsed.green() * ratio + surface.green() * (1.0 - ratio))),
+            int(round(parsed.blue() * ratio + surface.blue() * (1.0 - ratio))),
         )
     return _parse_css_color(_default_tokens().get(key, "")) or QColor()
 
