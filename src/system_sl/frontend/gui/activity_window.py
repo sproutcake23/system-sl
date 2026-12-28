@@ -45,7 +45,7 @@ from system_sl.frontend.gui.activity_charts import (
     app_color,
 )
 from system_sl.frontend.gui.icons import get_icon
-from system_sl.frontend.gui.theme import get_current_theme_tokens
+from system_sl.frontend.gui.theme import get_activity_stylesheet, get_current_theme_tokens
 from system_sl.frontend.gui.toast import show_toast
 from system_sl.services import activity_store
 from system_sl.services.background_tasks import get_background_task_manager
@@ -386,158 +386,7 @@ class ActivityWindow(QWidget):
         self._update_footer()
 
     def _apply_styles(self) -> None:
-        tokens = self._tokens
-        self.setStyleSheet(
-            f"""
-            QWidget#activityRoot {{
-                background-color: {tokens.get("sys_color_background", "#0c0e12")};
-            }}
-            QLabel#activityHeading {{
-                color: {tokens.get("sys_color_primary", "#5b9bf8")};
-                font-size: 15px;
-                font-weight: 700;
-                letter-spacing: 2px;
-            }}
-            QLabel#activitySub, QLabel#activityFooter {{
-                color: {tokens.get("sys_color_text_muted", "#687385")};
-                font-size: 11px;
-            }}
-            QLabel#activityPrivacy {{
-                color: {tokens.get("sys_color_success", "#4ade80")};
-                font-size: 11px;
-            }}
-            QLabel#activityDate {{
-                color: {tokens.get("sys_color_text_main", "#edf0f5")};
-                font-size: 13px;
-                font-weight: 600;
-                padding: 0 4px;
-            }}
-            QLabel#activityKpi, QLabel#activityKpiFocus {{
-                color: {tokens.get("sys_color_text_secondary", "#9ba5b4")};
-                background-color: {tokens.get("sys_color_surface_raised", "#1a1f28")};
-                border: 1px solid {tokens.get("sys_color_border_muted", "#24282f")};
-                border-radius: 6px;
-                padding: 4px 10px;
-                font-size: 12px;
-            }}
-            QLabel#activityKpiFocus {{
-                color: {tokens.get("sys_color_primary", "#5b9bf8")};
-                font-weight: 700;
-            }}
-            QLabel#activityMeta {{
-                color: {tokens.get("sys_color_text_muted", "#687385")};
-                font-size: 11px;
-            }}
-            QLabel#activitySection {{
-                color: {tokens.get("sys_color_primary", "#5b9bf8")};
-                font-size: 10px;
-                font-weight: 700;
-                letter-spacing: 1px;
-            }}
-            QFrame#activityPanel {{
-                background-color: {tokens.get("sys_color_surface", "#151920")};
-                border: 1px solid {tokens.get("sys_color_border_muted", "#24282f")};
-                border-radius: 8px;
-            }}
-            QFrame#activityBanner {{
-                background-color: {tokens.get("sys_color_primary_dim", "rgba(0,217,255,0.08)")};
-                border: 1px solid {tokens.get("sys_color_border", "#2e3137")};
-                border-radius: 6px;
-            }}
-            QLabel#activityBannerText {{
-                color: {tokens.get("sys_color_text_main", "#edf0f5")};
-                font-size: 12px;
-            }}
-            QLabel#activityEmpty {{
-                color: {tokens.get("sys_color_text_muted", "#687385")};
-                font-size: 12px;
-                padding: 18px;
-            }}
-            QLabel#activityTitleName {{
-                color: {tokens.get("sys_color_text_main", "#edf0f5")};
-                font-size: 12px;
-            }}
-            QLabel#activityTitleTime {{
-                color: {tokens.get("sys_color_text_secondary", "#9ba5b4")};
-                font-size: 12px;
-                font-weight: 600;
-            }}
-            QLabel#activityTitleMeta {{
-                color: {tokens.get("sys_color_text_muted", "#687385")};
-                font-size: 10px;
-            }}
-            QLabel#activityShort {{
-                color: {tokens.get("sys_color_text_muted", "#687385")};
-                font-size: 11px;
-            }}
-            QToolButton#activityExpander {{
-                color: {tokens.get("sys_color_text_secondary", "#9ba5b4")};
-                background: transparent;
-                border: none;
-                padding: 1px 0;
-                font-size: 11px;
-            }}
-            QToolButton#activityExpander:hover {{
-                color: {tokens.get("sys_color_primary", "#5b9bf8")};
-            }}
-            QToolButton#activityExpander:checked,
-            QToolButton#activityExpander:pressed {{
-                background: transparent;
-                border: none;
-            }}
-            QLabel#activitySpan {{
-                color: {tokens.get("sys_color_text_secondary", "#9ba5b4")};
-                font-size: 11px;
-                padding: 1px 0;
-            }}
-            QFrame#activityCard {{
-                background-color: {tokens.get("sys_color_surface_raised", "#1a1f28")};
-                border: 1px solid {tokens.get("sys_color_border_muted", "#24282f")};
-                border-radius: 7px;
-            }}
-            QFrame#activityCardActive {{
-                background-color: {tokens.get("sys_color_surface_raised", "#1a1f28")};
-                border: 1px solid {tokens.get("sys_color_primary", "#5b9bf8")};
-                border-radius: 7px;
-            }}
-            QTableWidget {{
-                background: transparent;
-                color: {tokens.get("sys_color_text_main", "#edf0f5")};
-                border: none;
-                gridline-color: transparent;
-            }}
-            QHeaderView {{
-                background-color: {tokens.get("sys_color_surface", "#151920")};
-                border: none;
-            }}
-            QHeaderView::section {{
-                background-color: {tokens.get("sys_color_surface", "#151920")};
-                color: {tokens.get("sys_color_text_muted", "#687385")};
-                border: none;
-                padding: 2px 4px;
-                font-size: 10px;
-                letter-spacing: 1px;
-            }}
-            QTableCornerButton::section {{
-                background-color: {tokens.get("sys_color_surface", "#151920")};
-                border: none;
-            }}
-            QTableWidget::item:selected {{
-                background-color: {tokens.get("sys_color_primary_dim", "rgba(0,217,255,0.10)")};
-                color: {tokens.get("sys_color_text_main", "#edf0f5")};
-            }}
-            QProgressBar {{
-                background-color: {tokens.get("sys_color_disabled_surface", "rgba(255,255,255,0.02)")};
-                border: none;
-                border-radius: 2px;
-                max-height: 4px;
-            }}
-            QProgressBar::chunk {{
-                background-color: {tokens.get("sys_color_primary", "#5b9bf8")};
-                border-radius: 2px;
-            }}
-            """
-        )
+        self.setStyleSheet(get_activity_stylesheet(self._tokens))
 
     def _update_footer(self) -> None:
         self.footer_label.setText(
@@ -793,7 +642,7 @@ class ActivityWindow(QWidget):
             )
             bar.setStyleSheet(
                 f"QProgressBar::chunk {{ background-color: {color.name()}; "
-                "border-radius: 2px; }"
+                "border-radius: 5px; }"
             )
             bar.setToolTip(
                 f"{float(entry.get('share') or 0.0) * 100:.0f}% of focus time"
