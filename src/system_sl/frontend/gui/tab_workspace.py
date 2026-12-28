@@ -499,6 +499,13 @@ class TabWorkspace(QWidget):
         record.widget = widget
         record.placeholder = False
         record.wired = False
+        # insertTab() regenerates Qt's default close button; put the themed
+        # one back so a materialized tab matches every other tab.
+        self._tab_bar.setTabButton(
+            index,
+            QTabBar.ButtonPosition.RightSide,
+            _TabCloseButton(self, widget),
+        )
         self._tab_bar.setTabData(index, record)
         self._wire_page(record)
         self.tabs.setTabText(index, self._tab_text(record))

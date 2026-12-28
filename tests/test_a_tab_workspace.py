@@ -331,6 +331,24 @@ def _check_test_tab_close_buttons_use_theme_icon(main_win):
         assert not button.icon().isNull()
 
 
+def _check_test_materialized_tab_keeps_theme_close_button(main_win):
+    """A lazy restored tab keeps the themed close button once materialized."""
+    from PySide6.QtWidgets import QTabBar, QToolButton, QWidget
+
+    from system_sl.frontend.gui.tab_workspace import TabRecord
+
+    workspace = _workspace(main_win)
+    record = TabRecord(TASKS, QWidget())
+    index = workspace._add_page(record, select=False, lazy=True)
+    assert record.placeholder
+    record = workspace._materialize(index)
+    assert record is not None and not record.placeholder
+    button = workspace._tab_bar.tabButton(index, QTabBar.ButtonPosition.RightSide)
+    assert isinstance(button, QToolButton)
+    assert button.objectName() == "tabClose"
+    assert not button.icon().isNull()
+
+
 def _check_test_tab_close_button_closes_its_page(main_win):
     from PySide6.QtWidgets import QTabBar, QToolButton
 
@@ -362,6 +380,7 @@ def test_tab_basics(main_win, monkeypatch):
     _check_test_session_round_trip_and_restore(main_win)
     _check_test_activity_tab_survives_session_round_trip(main_win)
     _check_test_tab_close_buttons_use_theme_icon(main_win)
+    _check_test_materialized_tab_keeps_theme_close_button(main_win)
     _check_test_tab_close_button_closes_its_page(main_win)
     _check_test_settings_tabs_are_scrollable(main_win)
 
