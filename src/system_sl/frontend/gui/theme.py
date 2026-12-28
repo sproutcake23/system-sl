@@ -14,6 +14,7 @@ a wallpaper change in Dynamic mode) restyles the whole app, not one window.
 
 import base64
 import logging
+import re
 
 # --- Light theme ---
 LIGHT_TOKENS = {
@@ -180,14 +181,62 @@ def apply_theme(app, tokens=None):
     app.setStyleSheet(get_stylesheet(tokens))
 
 
-def _qcolor(tokens: dict, key: str):
-    """Return the token as a QColor, falling back to the built-in palette."""
+_RGB_CSS_RE = re.compile(
+    r"^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})"
+    r"(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)$",
+    re.IGNORECASE,
+)
+
+
+def _parse_css_color(value: str):
+    """Parse a hex or CSS ``rgb()``/``rgba()`` token into a valid ``QColor``."""
     from PySide6.QtGui import QColor
 
-    color = QColor(str(tokens.get(key, "")))
-    if not color.isValid():
-        color = QColor(_default_tokens()[key])
-    return color
+    text = str(value or "").strip()
+    color = QColor(text)
+    if color.isValid():
+        return color
+    match = _RGB_CSS_RE.match(text)
+    if not match:
+        return None
+    red, green, blue = (min(255, int(match.group(i))) for i in (1, 2, 3))
+    alpha_text = match.group(4)
+    if alpha_text is None:
+        alpha = 255
+    elif "." in alpha_text:
+        # CSS float alpha: 0.0..1.0 (also tolerate >1 by treating as /255).
+        parsed = float(alpha_text)
+        alpha = round(parsed * 255) if parsed <= 1.0 else round(parsed)
+    else:
+        parsed = int(alpha_text)
+        # Integer alpha may be 0/1 fraction or 0..255 byte value.
+        alpha = round(parsed * 255) if parsed <= 1 else parsed
+    return QColor(red, green, blue, max(0, min(255, alpha)))
+
+
+def _qcolor(tokens: dict, key: str):
+    """Return the token as a valid solid QColor for QPalette roles.
+
+    Qt's ``QColor`` cannot parse CSS ``rgba(...)`` strings, so translucent
+    tokens are composited over the active surface instead of silently
+    falling back to the legacy built-in palette.
+    """
+    from PySide6.QtGui import QColor
+
+    parsed = _parse_css_color(tokens.get(key, ""))
+    if parsed is not None:
+        if parsed.alpha() == 255:
+            return parsed
+        surface = _parse_css_color(tokens.get("sys_color_surface", "")) or QColor(
+            _default_tokens()["sys_color_surface"]
+        )
+        ratio = parsed.alphaF()
+        return QColor(
+            round(parsed.redF() * ratio + surface.redF() * (1.0 - ratio)),
+            round(parsed.greenF() * ratio + surface.greenF() * (1.0 - ratio)),
+            round(parsed.blueF() * ratio + surface.blueF() * (1.0 - ratio)),
+        )
+    return _parse_css_color(_default_tokens().get(key, "")) or QColor()
 
 
 def build_palette(tokens: dict):
