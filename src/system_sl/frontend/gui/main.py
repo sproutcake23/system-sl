@@ -343,6 +343,7 @@ class MainWindow(QMainWindow):
 
         # left box (collapsible sidebar)
         self._sidebar = QWidget()
+        self._sidebar.setObjectName("sidebarRail")
         self._sidebar_layout = QVBoxLayout(self._sidebar)
         left_layout = self._sidebar_layout
         left_layout.setSpacing(SIDEBAR_SPACING)
@@ -390,6 +391,7 @@ class MainWindow(QMainWindow):
             self.google_button,
             self.settings_button,
         ):
+            btn.setObjectName("sidebarNav")
             btn.setFixedHeight(SIDEBAR_BUTTON_SIZE)
             btn.setCursor(Qt.PointingHandCursor)
             self._sidebar_labels[btn] = btn.text()
@@ -1743,7 +1745,6 @@ class MainWindow(QMainWindow):
 
         for button, label in self._sidebar_labels.items():
             self._set_sidebar_button_label(button, label)
-            button.setStyleSheet("padding: 0px;" if collapsed else "")
 
         if collapsed:
             left_margin = (
