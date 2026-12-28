@@ -2624,6 +2624,7 @@ class MainWindow(QMainWindow):
         next_mode = order[(order.index(current) + 1) % len(order)] if current in order else order[0]
         self.theme_manager.set_mode(next_mode, persist=True)
         self._sync_theme_mode_controls(next_mode)
+        self.notify(f"Theme: {THEME_MODE_LABELS.get(next_mode, next_mode)}")
 
     def _sync_sidebar_active(self, _index: int = -1) -> None:
         """Highlight the sidebar pill matching the active feature tab."""
