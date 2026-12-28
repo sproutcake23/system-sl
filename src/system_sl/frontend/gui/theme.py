@@ -1049,7 +1049,7 @@ QToolTip {{
     border-radius: {t['radius_sm']};
     padding: 5px 8px;
 }}
-""" + get_sidebar_stylesheet(t)
+""" + get_sidebar_stylesheet(t) + get_chip_stylesheet(t) + get_dialog_stylesheet(t)
 
 
 # --- Shared QSS builders for widget-specific surfaces -------------------------
@@ -1095,6 +1095,67 @@ QPushButton#statusChip:checked {{
     background-color: {t['sys_color_primary_soft']};
     border: 1px solid {t['sys_color_primary']};
     color: {t['sys_color_text_highlight']};
+}}
+QFrame#goalStateChip {{
+    background-color: {t['sys_color_primary_soft']};
+    border: 1px solid {t['sys_color_border_hairline']};
+    border-radius: {t['radius_pill']};
+    padding: 2px 8px;
+}}
+QLabel#goalStateText {{
+    color: {t['sys_color_text_highlight']};
+    font-weight: 600;
+    font-size: 11px;
+}}
+QLabel#quadrantTitle {{
+    color: {t['sys_color_text_secondary']};
+    font-weight: 600;
+    font-size: 11px;
+    letter-spacing: 1px;
+}}
+QListWidget#quadrantList {{
+    background: transparent;
+    border: none;
+    outline: none;
+}}
+QListWidget#quadrantList::item {{
+    background: transparent;
+    border: none;
+    padding: 2px 4px;
+}}
+QListWidget#quadrantList::item:selected {{
+    background-color: {t['sys_color_primary_soft']};
+    color: {t['sys_color_text_highlight']};
+}}
+QWidget#matrixRoot {{
+    background-color: {t['sys_color_background']};
+}}
+QPushButton#lowEnergyChip {{
+    background: transparent;
+    border: 1px solid {t['sys_color_border_hairline']};
+    border-radius: {t['radius_pill']};
+    color: {t['sys_color_text_secondary']};
+    padding: 2px 8px;
+    font-size: 11px;
+}}
+QPushButton#lowEnergyChip:checked {{
+    background-color: {t['sys_color_primary_soft']};
+    border-color: {t['sys_color_primary']};
+    color: {t['sys_color_text_highlight']};
+}}
+QLabel#goalsHeader {{
+    color: {t['sys_color_text_main']};
+    font-size: 16px;
+    font-weight: 600;
+}}
+QLabel#goalsSubtitle {{
+    color: {t['sys_color_text_secondary']};
+    font-size: 12px;
+}}
+QLabel#batchHeader {{
+    color: {t['sys_color_text_main']};
+    font-size: 13px;
+    font-weight: 600;
 }}
 """
 
