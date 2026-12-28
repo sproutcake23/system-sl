@@ -2610,9 +2610,9 @@ class ChatPanel(QWidget):
             active_key = self._override_preset or "custom"
             self.model_combo.insertItem(
                 0,
-                f"✦ {model_name}",
+                model_name,
                 ModelChoice(
-                    f"✦ {model_name}",
+                    model_name,
                     model_name,
                     preset=active_key,
                     use_active_config=True,
@@ -3698,12 +3698,12 @@ class ChatPanel(QWidget):
 
     @staticmethod
     def _attachment_summary_html(paths: list[str], documents: list[str] = ()) -> str:
-        """The "📎 Attached:" preview shown inside a Player message.
+        """The "Attached:" preview shown inside a Player message.
 
         ``documents`` are names only (a message reopened from history: the
         text was read when it was sent).
         """
-        attach_lines = ["📎 Attached:"]
+        attach_lines = ["Attached:"]
         for path_str in paths:
             path = Path(path_str)
             try:
