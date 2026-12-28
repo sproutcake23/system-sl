@@ -334,6 +334,7 @@ class MainWindow(QMainWindow):
         secure_storage.register_fallback_warning_callback(self._show_fallback_warning)
         self.theme_manager.themeChanged.connect(self._on_theme_changed)
         self.theme_manager.statusChanged.connect(self._on_theme_status)
+        self.theme_manager.modeChanged.connect(self._sync_theme_mode_controls)
 
         main_container = QWidget()
         self.setCentralWidget(main_container)
@@ -351,6 +352,8 @@ class MainWindow(QMainWindow):
         self.sidebar_toggle = QPushButton()
         self.sidebar_toggle.setObjectName("sidebarToggle")
         self.sidebar_toggle.setFixedSize(SIDEBAR_BUTTON_SIZE, SIDEBAR_BUTTON_SIZE)
+        self.sidebar_toggle.setToolTip("Collapse or expand the sidebar (Ctrl+Shift+S)")
+        self.sidebar_toggle.setAccessibleName("Toggle sidebar")
         self.sidebar_toggle.setCursor(Qt.PointingHandCursor)
         self.sidebar_toggle.clicked.connect(self._toggle_sidebar)
         left_layout.addWidget(self.sidebar_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -392,6 +395,7 @@ class MainWindow(QMainWindow):
             self.settings_button,
         ):
             btn.setObjectName("sidebarNav")
+            btn.setCheckable(True)
             btn.setFixedHeight(SIDEBAR_BUTTON_SIZE)
             btn.setCursor(Qt.PointingHandCursor)
             self._sidebar_labels[btn] = btn.text()
@@ -427,12 +431,27 @@ class MainWindow(QMainWindow):
         self._goals_missing = False
         self._goals_checked = False
 
+        self.theme_quick_btn = QPushButton("Theme")
+        self.theme_quick_btn.setObjectName("themeQuick")
+        self.theme_quick_btn.setIcon(get_icon("theme"))
+        self.theme_quick_btn.setFixedHeight(SIDEBAR_BUTTON_SIZE)
+        self.theme_quick_btn.setCursor(Qt.PointingHandCursor)
+        self.theme_quick_btn.setToolTip("Cycle theme: System / Light / Dark / Dynamic")
+        self.theme_quick_btn.setAccessibleName("Cycle theme mode")
+        self.theme_quick_btn.clicked.connect(self._cycle_theme_mode)
+        self._sidebar_labels[self.theme_quick_btn] = "Theme"
+        self._set_sidebar_button_label(self.theme_quick_btn, "Theme")
+        self._sync_theme_mode_controls(self.theme_manager.mode)
+
         left_layout.addStretch(1)
+        left_layout.addWidget(self.theme_quick_btn)
         left_layout.addWidget(self.settings_button)
 
         # right box — browser-style tab workspace
         self._general_settings_page = self._build_general_settings_page()
         self.tab_workspace = TabWorkspace(self._create_tab_page, self)
+        self.tab_workspace.tabs.currentChanged.connect(self._sync_sidebar_active)
+        self._sync_sidebar_active()
         layout.addWidget(self._sidebar, stretch=1)
         layout.addWidget(self.tab_workspace, stretch=3)
         self._main_layout = layout
@@ -2540,6 +2559,41 @@ class MainWindow(QMainWindow):
         mode = self.theme_combo.itemData(index)
         if isinstance(mode, str) and mode != self.theme_manager.mode:
             self.theme_manager.set_mode(mode, persist=True)
+
+    def _sync_theme_mode_controls(self, mode: str) -> None:
+        """Keep the sidebar quick-cycle button and Settings combo in sync."""
+        if hasattr(self, "theme_combo"):
+            index = self.theme_combo.findData(mode)
+            if index >= 0 and self.theme_combo.currentIndex() != index:
+                self.theme_combo.blockSignals(True)
+                self.theme_combo.setCurrentIndex(index)
+                self.theme_combo.blockSignals(False)
+        if hasattr(self, "theme_quick_btn"):
+            label = THEME_MODE_LABELS.get(mode, mode)
+            self.theme_quick_btn.setToolTip(
+                f"Theme: {label} — click to cycle to the next mode"
+            )
+
+    def _cycle_theme_mode(self) -> None:
+        current = self.theme_manager.mode
+        order = THEME_MODES
+        next_mode = order[(order.index(current) + 1) % len(order)] if current in order else order[0]
+        self.theme_manager.set_mode(next_mode, persist=True)
+        self._sync_theme_mode_controls(next_mode)
+
+    def _sync_sidebar_active(self, _index: int = -1) -> None:
+        """Highlight the sidebar pill matching the active feature tab."""
+        record = self.tab_workspace._record_at(self.tab_workspace.tabs.currentIndex())
+        kind = record.kind if record is not None else None
+        mapping = {
+            TASKS: self.task_button,
+            INTEL: self.intel_button,
+            ACTIVITY: self.activity_button,
+            GOALS: self.goals_button,
+            SETTINGS: self.settings_button,
+        }
+        for tab_kind, button in mapping.items():
+            button.setChecked(kind == tab_kind)
 
     def _toggle_auto_update(self):
         enabled = self.auto_update_check.isChecked()
