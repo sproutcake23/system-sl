@@ -1197,6 +1197,11 @@ QLabel#goalsSubtitle {{
     color: {t['sys_color_text_secondary']};
     font-size: 12px;
 }}
+QLabel#goalsEmpty {{
+    color: {t['sys_color_text_muted']};
+    font-size: 12px;
+    padding: 24px;
+}}
 QLabel#batchHeader {{
     color: {t['sys_color_text_main']};
     font-size: 13px;
