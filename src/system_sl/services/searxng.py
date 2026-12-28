@@ -29,6 +29,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -98,14 +99,36 @@ class SetupStatus:
 
 
 def normalize_url(value: object) -> str:
-    """Return a clean http(s) base URL, or "" when it is not usable."""
+    """Return a clean http(s) base URL, or "" when it is not usable.
+
+    Userinfo, queries, fragments and embedded whitespace are rejected (they
+    are never part of a base URL and would be fed back into API paths).
+    A pasted ``/search`` suffix is stripped so ``search()`` does not append a
+    second one.
+    """
     if not isinstance(value, str):
         return ""
-    url = value.strip().rstrip("/")
-    parsed = urlparse(url)
+    raw = value.strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return ""
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return ""
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         return ""
-    return url
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return ""
+    if parsed.query or parsed.fragment or "?" in raw or "#" in raw:
+        return ""
+    try:
+        parsed.port  # raises ValueError for a malformed port
+    except ValueError:
+        return ""
+    path = parsed.path.rstrip("/")
+    if path.endswith("/search"):
+        path = path[: -len("/search")].rstrip("/")
+    return f"{parsed.scheme.lower()}://{parsed.netloc}{path}"
 
 
 def data_dir() -> Path:
@@ -162,10 +185,10 @@ def _read_env_port(text: str, default: int = DEFAULT_PORT) -> int:
     for line in text.splitlines():
         key, _, value = line.partition("=")
         if key.strip() == "SEARXNG_PORT":
-            try:
-                port = int(value.strip())
-            except ValueError:
+            raw = value.strip()
+            if not re.fullmatch(r"[0-9]+", raw):
                 return default
+            port = int(raw)
             return port if 0 < port < 65536 else default
     return default
 
@@ -192,21 +215,33 @@ def _existing_secret() -> str:
 
 def _write_atomic(path: Path, text: str, mode: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    fd, staging = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
     try:
-        tmp.write_text(text, encoding="utf-8")
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    finally:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(staging, mode)
+        os.replace(staging, path)
+    except BaseException:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
-            tmp.unlink()
-        except FileNotFoundError:
+            os.unlink(staging)
+        except OSError:
             pass
+        raise
 
 
 def write_managed_files(port: int = DEFAULT_PORT) -> Path:
     """Write compose, env and settings files for the managed stack."""
-    if not isinstance(port, int) or not 0 < port < 65536:
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
         raise SearxngError(f"Invalid SearXNG port: {port!r}")
     if not sys.platform.startswith("linux"):
         raise SearxngError("SearXNG installation is only supported on Linux.")
@@ -335,7 +370,13 @@ def probe_instance(url: str, timeout: float = PROBE_TIMEOUT_SECONDS) -> ProbeRes
     except SearxngSearchError as exc:
         if exc.connection_error:
             return ProbeResult(base, "unreachable", str(exc))
-        if _root_looks_like_searxng(base, timeout):
+        # Only an actual JSON-disabled response (403) from a SearXNG page is
+        # "json_disabled". A foreign service that happens to mention SearXNG
+        # in its error page is still just occupying the port.
+        json_disabled = exc.status_code == 403 or (
+            exc.status_code == 200 and "did not return JSON" in str(exc)
+        )
+        if json_disabled and _root_looks_like_searxng(base, timeout):
             return ProbeResult(
                 base,
                 "json_disabled",
@@ -586,7 +627,10 @@ def install_searxng(
         _healthy_url(url, progress_cb=progress_cb, cancel_event=cancel_event)
         return url
     except Exception:
-        if started_here or is_installed():
+        # A pre-existing stack that this run never started (cancelled during
+        # the pull) must not be torn down; a fresh install directory that this
+        # run created is cleaned up completely.
+        if started_here or not existed:
             _compose_down(root)
         if not existed:
             shutil.rmtree(root, ignore_errors=True)
@@ -606,9 +650,11 @@ def start_managed(
             "Install Docker and try again."
         )
     root = data_dir()
+    started_here = False
     try:
         _check_cancelled(cancel_event)
         _emit(progress_cb, "Starting SearXNG in the background...")
+        started_here = True
         _run_command(
             ["up", "-d"],
             root,
@@ -621,7 +667,8 @@ def start_managed(
         _healthy_url(url, progress_cb=progress_cb, cancel_event=cancel_event)
         return url
     except Exception:
-        _compose_down(root)
+        if started_here:
+            _compose_down(root)
         raise
 
 

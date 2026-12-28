@@ -97,7 +97,7 @@ def _result_page(result: object, max_chars: int) -> dict | None:
     if getattr(result, "success", True) is False:
         return None
     url = str(getattr(result, "url", "") or "")
-    if not url:
+    if not url or not is_public_url_bounded(url):
         return None
     title = ""
     metadata = getattr(result, "metadata", None)
@@ -105,6 +105,23 @@ def _result_page(result: object, max_chars: int) -> dict | None:
         title = str(metadata.get("title") or "")
     text = _clean_text(getattr(result, "markdown", "")).strip()
     return {"url": url, "title": title[:200], "text": text[:max_chars]}
+
+
+def _build_crawl4ai_filter_chain():
+    """Return a Crawl4AI FilterChain that blocks non-public URLs pre-fetch."""
+    try:
+        from crawl4ai.deep_crawling.filters import FilterChain, URLFilter
+    except Exception:
+        return None
+
+    class _PublicURLFilter(URLFilter):
+        def apply(self, url: str) -> bool:
+            return is_public_url_bounded(str(url or ""))
+
+    try:
+        return FilterChain([_PublicURLFilter()])
+    except Exception:
+        return None
 
 
 async def _crawl_crawl4ai(job: dict, deadline: float, progress) -> list[dict]:
@@ -128,11 +145,15 @@ async def _crawl_crawl4ai(job: dict, deadline: float, progress) -> list[dict]:
     elif browser.kind == "bundled":
         browser_kwargs["chrome_channel"] = "chromium"
 
-    strategy = BFSDeepCrawlStrategy(
-        max_depth=max_depth,
-        include_external=False,
-        max_pages=max_pages,
-    )
+    strategy_kwargs: dict = {
+        "max_depth": max_depth,
+        "include_external": False,
+        "max_pages": max_pages,
+    }
+    filter_chain = _build_crawl4ai_filter_chain()
+    if filter_chain is not None:
+        strategy_kwargs["filter_chain"] = filter_chain
+    strategy = BFSDeepCrawlStrategy(**strategy_kwargs)
     run_config = CrawlerRunConfig(deep_crawl_strategy=strategy)
 
     pages: list[dict] = []
@@ -149,7 +170,11 @@ async def _crawl_crawl4ai(job: dict, deadline: float, progress) -> list[dict]:
                 results = [results]
             for result in results:
                 page = _result_page(result, max_chars)
-                if page is None or page["url"] in seen:
+                if page is None:
+                    continue
+                # Deep-crawl results include discovered and redirected URLs;
+                # _result_page rejects non-public ones before they surface.
+                if page["url"] in seen:
                     continue
                 seen.add(page["url"])
                 pages.append(page)
@@ -181,9 +206,12 @@ async def _bfs(job: dict, deadline: float, progress, fetch_one) -> list[dict]:
         page: FetchedPage = await fetch_one(url)
         if page.error or not page.text:
             continue
+        final_url = page.final_url or url
+        if not is_public_url_bounded(final_url):
+            continue
         pages.append(
             {
-                "url": page.final_url or url,
+                "url": final_url,
                 "title": page.title[:200],
                 "text": page.text[:max_chars],
             }
@@ -216,6 +244,17 @@ async def _crawl_playwright(job: dict, deadline: float, progress) -> list[dict]:
         browser_obj = await pw.chromium.launch(**launch_kwargs)
         try:
             page = await browser_obj.new_page()
+            if hasattr(page, "route"):
+
+                async def _guard_route(route) -> None:
+                    req_url = str(getattr(route.request, "url", "") or "")
+                    scheme = urlsplit(req_url).scheme.lower()
+                    if scheme in ("http", "https") and not is_public_url_bounded(req_url):
+                        await route.abort()
+                        return
+                    await route.continue_()
+
+                await page.route("**/*", _guard_route)
 
             async def fetch_one(url: str) -> FetchedPage:
                 result = FetchedPage(url=url)
@@ -247,10 +286,15 @@ async def _crawl_static(job: dict, deadline: float, progress) -> list[dict]:
     return await _bfs(job, deadline, progress, fetch_one)
 
 
+_ENGINES = ("auto", "crawl4ai", "playwright", "static")
+
+
 def select_engine(job: dict) -> str:
-    requested = str(job.get("engine") or "auto")
-    if requested != "auto":
+    requested = str(job.get("engine") or "auto").strip().lower()
+    if requested in _ENGINES and requested != "auto":
         return requested
+    if requested not in _ENGINES:
+        requested = "auto"
     browser = BrowserChoice.from_dict(job.get("browser"))
     if browser.kind == "executable":
         # Crawl4AI cannot launch by executable path; drive Playwright directly.
@@ -283,7 +327,7 @@ async def run_job(job: dict, progress=None) -> dict:
         if engine != "static":
             engine = "static"
             try:
-                pages = await _crawl_static(job, time.monotonic() + 60, progress)
+                pages = await _crawl_static(job, deadline, progress)
             except Exception as exc2:
                 errors.append(f"static: {type(exc2).__name__}: {exc2}"[:300])
     return {

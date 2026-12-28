@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import platform
+import secrets
 import shutil
 import stat
 import sys
@@ -231,10 +232,27 @@ def _sha256_file(path: Path) -> str:
 
 
 def _safe_join(dest: Path, name: str) -> Path:
-    parts = [part for part in Path(name).parts if part not in ("", ".", "..")]
+    """Resolve an archive member under *dest*, rejecting any traversal."""
+    if not isinstance(name, str) or not name or "\x00" in name:
+        raise ResearchInstallError(f"Unsafe archive entry: {name!r}")
+    # Inspect both POSIX and Windows separators: a zip made on Windows may
+    # carry backslashes even when extracted on Linux.
+    normalized = name.replace("\\", "/")
+    path = Path(normalized)
+    if path.is_absolute() or normalized.startswith("/") or (len(normalized) > 1 and normalized[1] == ":"):
+        raise ResearchInstallError(f"Unsafe archive entry: {name}")
+    if any(part == ".." for part in path.parts):
+        raise ResearchInstallError(f"Unsafe archive entry: {name}")
+    parts = [part for part in path.parts if part not in ("", ".")]
+    if not parts:
+        raise ResearchInstallError(f"Unsafe archive entry: {name}")
     target = dest.joinpath(*parts)
-    resolved_dest = dest.resolve()
-    if resolved_dest not in target.resolve().parents and target.resolve() != resolved_dest:
+    resolved_dest = dest.resolve(strict=False)
+    resolved_target = target.resolve(strict=False)
+    if (
+        resolved_target != resolved_dest
+        and resolved_dest not in resolved_target.parents
+    ):
         raise ResearchInstallError(f"Unsafe archive entry: {name}")
     return target
 
@@ -255,7 +273,11 @@ def _safe_extract(archive: Path, dest: Path) -> None:
             for info in zf.infolist():
                 if info.is_dir():
                     continue
-                target = _safe_join(dest, info.filename)
+                try:
+                    target = _safe_join(dest, info.filename)
+                except ResearchInstallError:
+                    log.warning("skipping unsafe archive entry %r", info.filename)
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info) as source, open(target, "wb") as out:
                     shutil.copyfileobj(source, out)
@@ -265,7 +287,11 @@ def _safe_extract(archive: Path, dest: Path) -> None:
             for member in tar.getmembers():
                 if not member.isfile():
                     continue
-                target = _safe_join(dest, member.name)
+                try:
+                    target = _safe_join(dest, member.name)
+                except ResearchInstallError:
+                    log.warning("skipping unsafe archive entry %r", member.name)
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 source = tar.extractfile(member)
                 if source is None:
@@ -320,9 +346,33 @@ def ensure_installed(
             raise ResearchInstallError("Research worker archive does not contain the worker binary")
 
         destination = version_dir(version)
-        if destination.exists():
-            shutil.rmtree(destination)
-        os.replace(extract_dir, destination)
+        backup: Path | None = None
+        if destination.exists() or destination.is_symlink():
+            backup = root / f".backup-{version}-{os.getpid()}-{secrets.token_hex(4)}"
+            os.replace(destination, backup)
+        try:
+            os.replace(extract_dir, destination)
+        except Exception:
+            if (
+                backup is not None
+                and (backup.exists() or backup.is_symlink())
+                and not destination.exists()
+                and not destination.is_symlink()
+            ):
+                try:
+                    os.replace(backup, destination)
+                except OSError:
+                    log.warning("could not restore previous research worker", exc_info=True)
+            raise
+        else:
+            if backup is not None:
+                if backup.is_dir() and not backup.is_symlink():
+                    shutil.rmtree(backup, ignore_errors=True)
+                else:
+                    try:
+                        backup.unlink()
+                    except OSError:
+                        pass
         return destination / worker_binary_name()
     finally:
         shutil.rmtree(staging, ignore_errors=True)

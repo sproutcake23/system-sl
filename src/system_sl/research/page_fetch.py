@@ -96,6 +96,8 @@ def _page_title(raw_text: str) -> str:
 
 def extract_links(raw_text: str, base_url: str, max_links: int = DEFAULT_MAX_LINKS) -> tuple[str, ...]:
     """Outbound links as absolute, canonical, de-duplicated URLs."""
+    if max_links <= 0:
+        return ()
     links: list[str] = []
     seen: set[str] = set()
     for href in _HREF_RE.findall(raw_text or ""):
@@ -138,7 +140,19 @@ def fetch_page(
         page.error = "URL is not a public address (or DNS lookup timed out)"
         return page
 
-    policy = robots if robots is not None else _DEFAULT_ROBOTS
+    if robots is not None:
+        policy = robots
+    elif session is not None or url_guard is not is_public_url:
+        # A custom guard/session must also cover the robots.txt fetch; the
+        # process-wide cached policy would use the default guard and the real
+        # requests module instead.
+        guard = url_guard
+        policy = RobotsPolicy(
+            session=session,
+            url_guard=lambda target, guard=guard: _bounded_guard(guard, target),
+        )
+    else:
+        policy = _DEFAULT_ROBOTS
     deadline = time.monotonic() + max(1.0, float(timeout))
     headers = {
         "User-Agent": "System-SL-Research/1.0",

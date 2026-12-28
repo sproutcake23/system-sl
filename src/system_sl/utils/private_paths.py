@@ -29,18 +29,54 @@ def _resolved(path: str | os.PathLike[str]) -> Path:
     return Path(path).expanduser().resolve(strict=False)
 
 
+def _custom_database_paths() -> list[Path]:
+    """The configured ActivityWatch database and SQLite sidecar files.
+
+    ``aw_daemon`` stores a custom ``db_path`` in its settings file. It is read
+    lazily and defensively so this module stays dependency-free (it is imported
+    by the chat attachment guard before the services stack exists).
+    """
+    try:
+        from system_sl.services import aw_daemon
+
+        settings = aw_daemon.load_aw_settings()
+        if not isinstance(settings, dict):
+            return []
+        raw = settings.get("db_path")
+        if not raw:
+            return []
+        database = Path(str(raw)).expanduser()
+    except Exception:
+        return []
+    return [
+        database,
+        database.with_name(database.name + "-wal"),
+        database.with_name(database.name + "-shm"),
+        database.with_name(database.name + "-journal"),
+    ]
+
+
 def is_activity_path(path: str | os.PathLike[str]) -> bool:
     """True when *path* points into the ActivityWatch data directory.
 
     Resolves symlinks and ``..`` segments first, so a link from elsewhere
-    cannot be used to attach the database to a chat message.
+    cannot be used to attach the database to a chat message. A custom
+    ``db_path`` (and its SQLite WAL/SHM sidecars) is protected as well.
     """
     try:
         candidate = _resolved(path)
         base = _resolved(activitywatch_dir())
     except (OSError, RuntimeError):
         return False
-    return candidate == base or base in candidate.parents
+    if candidate == base or base in candidate.parents:
+        return True
+    for custom in _custom_database_paths():
+        try:
+            if candidate == _resolved(custom):
+                return True
+        except (OSError, RuntimeError):
+            continue
+    return False
 
 
 def harden_permissions() -> None:
@@ -66,3 +102,9 @@ def harden_permissions() -> None:
                     os.chmod(path, 0o600)
             except OSError:
                 pass
+    for path in _custom_database_paths():
+        try:
+            if path.is_file():
+                os.chmod(path, 0o600)
+        except OSError:
+            pass

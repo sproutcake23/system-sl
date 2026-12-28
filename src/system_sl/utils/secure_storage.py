@@ -33,6 +33,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 import os
+import tempfile
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
@@ -155,51 +156,88 @@ def _fallback_fernet() -> "Fernet":
     return Fernet(_fernet_key())
 
 
+_fallback_lock = threading.Lock()
+
+
 def _fallback_get(name: str) -> Optional[str]:
     try:
-        if not _FALLBACK_FILE.is_file():
-            return None
-        fernet = _fallback_fernet()
-        blob = _FALLBACK_FILE.read_bytes()
-        plaintext = fernet.decrypt(blob)
+        with _fallback_lock:
+            if not _FALLBACK_FILE.is_file():
+                return None
+            blob = _FALLBACK_FILE.read_bytes()
+        plaintext = _fallback_fernet().decrypt(blob)
         data = json.loads(plaintext.decode("utf-8"))
-        return data.get(name)
+        return data.get(name) if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def _read_fallback_data() -> dict:
+    """Read the decrypted fallback map (caller holds ``_fallback_lock``)."""
+    if not _FALLBACK_FILE.is_file():
+        return {}
+    try:
+        decrypted = _fallback_fernet().decrypt(_FALLBACK_FILE.read_bytes())
+        data = json.loads(decrypted.decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        logger.debug("could not read the encrypted fallback", exc_info=True)
+        return {}
+
+
+def _write_fallback_data(data: dict) -> None:
+    """Atomically write the encrypted fallback map (caller holds lock)."""
+    payload = _fallback_fernet().encrypt(json.dumps(data).encode("utf-8"))
+    parent = _FALLBACK_FILE.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    fd, staging = tempfile.mkstemp(
+        prefix=f".{_FALLBACK_FILE.name}.", suffix=".tmp", dir=str(parent)
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(staging, 0o600)
+        os.replace(staging, _FALLBACK_FILE)
+    except BaseException:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(staging)
+        except OSError:
+            pass
+        raise
 
 
 def _fallback_set(name: str, value: str) -> None:
     _notify_fallback_used()
     try:
-        fernet = _fallback_fernet()
-        data: dict = {}
-        if _FALLBACK_FILE.is_file():
-            try:
-                data = json.loads(
-                    _fallback_fernet().decrypt(_FALLBACK_FILE.read_bytes()).decode("utf-8")
-                )
-            except Exception:
-                logger.debug("could not read the encrypted fallback", exc_info=True)
-                data = {}
-        data[name] = value
-        _FALLBACK_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _FALLBACK_FILE.write_bytes(fernet.encrypt(json.dumps(data).encode("utf-8")))
-        _FALLBACK_FILE.chmod(0o600)
+        with _fallback_lock:
+            data = _read_fallback_data()
+            data[name] = value
+            _write_fallback_data(data)
     except Exception:
-        logger.debug("could not write the encrypted fallback", exc_info=True)
+        logger.error("could not write the encrypted fallback", exc_info=True)
+        raise
 
 
 def _fallback_delete(name: str) -> None:
     try:
-        if not _FALLBACK_FILE.is_file():
-            return
-        _notify_fallback_used()
-        fernet = _fallback_fernet()
-        data = json.loads(fernet.decrypt(_FALLBACK_FILE.read_bytes()).decode("utf-8"))
-        data.pop(name, None)
-        _FALLBACK_FILE.write_bytes(fernet.encrypt(json.dumps(data).encode("utf-8")))
+        with _fallback_lock:
+            if not _FALLBACK_FILE.is_file():
+                return
+            _notify_fallback_used()
+            data = _read_fallback_data()
+            data.pop(name, None)
+            _write_fallback_data(data)
     except Exception:
-        logger.debug("could not delete the encrypted fallback", exc_info=True)
+        logger.error("could not delete the encrypted fallback", exc_info=True)
+        raise
 
 
 # ---------------------------------------------------------------------------

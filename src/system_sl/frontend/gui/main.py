@@ -419,7 +419,6 @@ class MainWindow(QMainWindow):
         # right box — browser-style tab workspace
         self._general_settings_page = self._build_general_settings_page()
         self.tab_workspace = TabWorkspace(self._create_tab_page, self)
-        QApplication.instance().aboutToQuit.connect(self.tab_workspace.shutdown_all)
         layout.addWidget(self._sidebar, stretch=1)
         layout.addWidget(self.tab_workspace, stretch=3)
         self._main_layout = layout

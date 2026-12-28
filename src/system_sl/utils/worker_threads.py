@@ -120,10 +120,12 @@ def shutdown_workers(grace_ms: int = 1500, hard_ms: int = 750) -> None:
     window hang for as long as those timeouts, which felt like a freeze.
 
     After ``grace_ms`` interruption is requested and a short ``hard_ms`` wait
-    is given; if the worker is still inside a call that ignores interruption,
-    its thread is terminated. Destroying a running QThread aborts the whole
-    process, so terminating it is the only way to leave without hanging — and
-    this only runs while the app is already exiting.
+    is given. If a worker is still inside a call that ignores interruption,
+    its thread is deliberately left alive and tracked rather than terminated:
+    terminating a QThread from another thread can leave Qt/Python state
+    corrupted and later destroy the live thread. The process is exiting
+    anyway, and keeping the reference prevents a "QThread: Destroyed while
+    thread is still running" abort.
     """
     if wait_for_workers(grace_ms):
         return
@@ -137,11 +139,6 @@ def shutdown_workers(grace_ms: int = 1500, hard_ms: int = 750) -> None:
     if wait_for_workers(hard_ms):
         return
     log.warning(
-        "Terminating %d unresponsive background task(s)",
+        "Leaving %d background task(s) running during exit",
         running_count(),
     )
-    for thread in list(_live):
-        if thread.isRunning():
-            thread.terminate()
-    for thread in list(_live):
-        thread.wait(200)

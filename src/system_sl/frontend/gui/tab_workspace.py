@@ -342,6 +342,7 @@ class TabWorkspace(QWidget):
         self._factory = page_factory
         self._pages: dict[str, QWidget] = {}
         self._detached: dict[DetachedTabWindow, TabRecord] = {}
+        self._retired_widgets: list[QWidget] = []
         self._recently_closed: list[dict] = []
         self._restoring = False
 
@@ -610,7 +611,23 @@ class TabWorkspace(QWidget):
         if remember:
             self._remember_closed(record)
         if record.kind == AGENT:
-            widget.deleteLater()
+            stopped = True
+            if hasattr(widget, "worker_stopped"):
+                try:
+                    stopped = bool(widget.worker_stopped())
+                except Exception:
+                    stopped = False
+            if stopped:
+                widget.deleteLater()
+            else:
+                # A reply worker outlived shutdown and may still touch the
+                # panel; reparent (so a closing DetachedTabWindow cannot
+                # destroy it) and retain a Python reference until exit.
+                if widget.parent() is not self.tabs:
+                    widget.setParent(self.tabs)
+                widget.hide()
+                if widget not in self._retired_widgets:
+                    self._retired_widgets.append(widget)
         self.tab_closed.emit(record.kind, widget)
 
     def _remember_closed(self, record: TabRecord) -> None:
@@ -792,10 +809,13 @@ class TabWorkspace(QWidget):
         """Stop all page work and save the layout for the next launch."""
         records = [record for _, record in self._iter_records()]
         records.extend(self._detached.values())
-        for record in records:
-            if hasattr(record.widget, "shutdown"):
-                record.widget.shutdown()
-        for widget in self._pages.values():
+        widgets = [record.widget for record in records]
+        widgets.extend(self._pages.values())
+        seen: set[int] = set()
+        for widget in widgets:
+            if widget is None or id(widget) in seen:
+                continue
+            seen.add(id(widget))
             if hasattr(widget, "shutdown"):
                 widget.shutdown()
             if hasattr(widget, "shutdown_threads"):

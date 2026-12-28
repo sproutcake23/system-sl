@@ -149,6 +149,7 @@ class ActivityWindow(QWidget):
         self._title_rows: dict[str, QWidget] = {}
         self._show_titles = False
         self._sync_thread = None
+        self._shutting_down = False
         self._last_error = ""
         # Environment probes (session support, daemon liveness, settings
         # files) are cheap-looking but some shell out to loginctl/systemctl
@@ -566,7 +567,9 @@ class ActivityWindow(QWidget):
     def refresh(self, *, allow_sync: bool = True) -> None:
         """Reload the index; optionally request a fresh sync in the background."""
         self._update_date_controls()
-        self._break_minutes = self._probe("break_minutes", _read_break_minutes, ttl=30)
+        # The threshold is a cheap settings-file read; caching it left the
+        # footer stale after the user changed it in Settings.
+        self._break_minutes = _read_break_minutes()
         self._update_footer()
         self._load_data()
         self._update_banner()
@@ -596,14 +599,11 @@ class ActivityWindow(QWidget):
         return value
 
     def _tracking_enabled(self) -> bool:
-        def read() -> bool:
-            try:
-                return activity_store.is_tracking_enabled()
-            except Exception:
-                log.debug("could not read the tracking preference", exc_info=True)
-                return True
-
-        return bool(self._probe("tracking", read, ttl=30))
+        try:
+            return bool(activity_store.is_tracking_enabled())
+        except Exception:
+            log.debug("could not read the tracking preference", exc_info=True)
+            return False
 
     def _load_data(self) -> None:
         try:
@@ -630,6 +630,8 @@ class ActivityWindow(QWidget):
         self._render_summary()
 
     def _start_sync(self, *, force: bool = False) -> None:
+        if self._shutting_down:
+            return
         if self._sync_thread is not None and self._sync_thread.isRunning():
             return
         worker = _SyncWorker([self._day], force=force)
@@ -638,6 +640,8 @@ class ActivityWindow(QWidget):
         self._sync_thread.start()
 
     def _on_sync_finished(self, ok: bool, message: str) -> None:
+        if self._shutting_down:
+            return
         self._sync_thread = None
         self._last_error = "" if ok else message
         self._load_data()
@@ -653,12 +657,10 @@ class ActivityWindow(QWidget):
             support = self._probe("support", support_status, ttl=60)
             if not support.supported:
                 text = "ActivityWatch is not available on this machine."
-            elif not self._probe(
-                "enabled", aw_daemon.is_aw_user_enabled, ttl=5
-            ):
+            elif not self._tracking_enabled():
                 text = "ActivityWatch tracking is off. Turn it on in Settings to record activity."
                 action = True
-            elif not self._probe("running", aw_daemon.is_daemon_running, ttl=5):
+            elif not aw_daemon.is_daemon_running():
                 text = "The tracker is not running right now. Showing saved activity."
                 action = True
             elif self._last_error:
@@ -1220,4 +1222,5 @@ class ActivityWindow(QWidget):
 
     def shutdown(self) -> None:
         """Stop the refresh timer when the app is quitting."""
+        self._shutting_down = True
         self._timer.stop()

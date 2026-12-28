@@ -190,7 +190,11 @@ def run_deep_research(
             "crawl could not run."
         )
 
+    if cancel_event is not None and cancel_event.is_set():
+        return "Deep research was cancelled before it finished."
     seeds = seeds_from_target(target)
+    if cancel_event is not None and cancel_event.is_set():
+        return "Deep research was cancelled before it finished."
     if not seeds:
         return (
             f"Deep research found no starting pages for '{html.escape(target)}'. "
@@ -232,8 +236,45 @@ def run_deep_research(
 
             deadline = time.monotonic() + float(timeout_s) + 15.0
             offset = 0
+            pending = bytearray()
             cancelled = False
             timed_out = False
+
+            def _read_progress(*, final: bool = False) -> None:
+                nonlocal offset
+                try:
+                    with open(log_path, "rb") as log_file:
+                        log_file.seek(offset)
+                        data = log_file.read()
+                except OSError:
+                    data = b""
+                if data:
+                    offset += len(data)
+                    pending.extend(data)
+                while True:
+                    newline = pending.find(b"\n")
+                    if newline < 0:
+                        break
+                    raw_line = bytes(pending[:newline])
+                    del pending[: newline + 1]
+                    _emit_progress_line(raw_line)
+                if final and pending:
+                    raw_line = bytes(pending)
+                    pending.clear()
+                    _emit_progress_line(raw_line)
+
+            def _emit_progress_line(raw_line: bytes) -> None:
+                if progress_cb is None:
+                    return
+                try:
+                    payload = json.loads(
+                        raw_line.decode("utf-8", "replace")
+                    ).get("progress")
+                except Exception:
+                    return
+                if isinstance(payload, dict):
+                    progress_cb(payload)
+
             while process.poll() is None:
                 if cancel_event is not None and cancel_event.is_set():
                     cancelled = True
@@ -242,23 +283,13 @@ def run_deep_research(
                     timed_out = True
                     break
                 if progress_cb is not None:
-                    try:
-                        data = log_path.read_bytes()[offset:]
-                    except OSError:
-                        data = b""
-                    if data:
-                        offset += len(data)
-                        for line in data.decode("utf-8", "replace").splitlines():
-                            try:
-                                payload = json.loads(line).get("progress")
-                            except Exception:
-                                continue
-                            if isinstance(payload, dict):
-                                progress_cb(payload)
+                    _read_progress()
                 time.sleep(0.2)
 
             if process.poll() is None:
                 _terminate(process)
+            if progress_cb is not None:
+                _read_progress(final=True)
             if cancelled:
                 return "Deep research was cancelled before it finished."
             if timed_out:

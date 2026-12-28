@@ -4,6 +4,7 @@ Supports multiple LLM providers via a unified OpenAI-compatible interface
 plus native Google Gemini support.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -33,45 +34,81 @@ WEB_SEARCH_BACKENDS = ("ddgs", "searxng")
 
 
 def _normalize_searxng_url(value: object) -> str:
-    """Return a clean http(s) URL, falling back to the local default."""
+    """Return a clean http(s) base URL, falling back to the local default.
+
+    Mirrors ``services.searxng.normalize_url``: userinfo, queries, fragments,
+    embedded whitespace and malformed ports are rejected, and a pasted
+    ``/search`` path suffix is stripped.
+    """
     if not isinstance(value, str):
         return DEFAULT_SEARXNG_URL
-    url = value.strip().rstrip("/")
-    parsed = urlparse(url)
-    if (
-        parsed.scheme.lower() not in ("http", "https")
-        or not parsed.netloc
-        or any(ch.isspace() for ch in url)
-    ):
+    raw = value.strip()
+    if not raw or any(ch.isspace() for ch in raw):
         return DEFAULT_SEARXNG_URL
-    return url
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return DEFAULT_SEARXNG_URL
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return DEFAULT_SEARXNG_URL
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return DEFAULT_SEARXNG_URL
+    if parsed.query or parsed.fragment or "?" in raw or "#" in raw:
+        return DEFAULT_SEARXNG_URL
+    try:
+        parsed.port
+    except ValueError:
+        return DEFAULT_SEARXNG_URL
+    path = parsed.path.rstrip("/")
+    if path.endswith("/search"):
+        path = path[: -len("/search")].rstrip("/")
+    return f"{parsed.scheme.lower()}://{parsed.netloc}{path}"
 
-# Track the config file's mtime to detect external changes.
+# Track the config file's stat signature and content hash to detect external
+# changes. mtime alone is not enough: two writes in the same timestamp tick
+# (or a same-mtime edit) were missed.
 _config_mtime: float = 0.0
+_config_signature: tuple[int, int, str] | None = None
+
+
+def _config_signature_for(path: str) -> tuple[int, int, str] | None:
+    try:
+        with open(path, "rb") as handle:
+            stat_result = os.fstat(handle.fileno())
+            digest = hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+    return (stat_result.st_mtime_ns, stat_result.st_size, digest)
 
 
 def _check_config_mtime() -> bool:
     """Return True if the config file has been modified since last check."""
-    global _config_mtime
+    global _config_mtime, _config_signature
     path = get_tasks_file_path(CONFIG_FILENAME)
-    try:
-        current_mtime = os.path.getmtime(path)
-    except OSError:
+    signature = _config_signature_for(path)
+    if signature is None:
+        if _config_signature is not None:
+            _config_signature = None
+            _config_mtime = 0.0
+            return True
         return False
-    if current_mtime != _config_mtime:
-        _config_mtime = current_mtime
+    if signature != _config_signature:
+        _config_signature = signature
+        _config_mtime = signature[0] / 1_000_000_000
         return True
     return False
 
 
 def reset_config_mtime() -> None:
-    """Reset the tracked config mtime (call after saving config locally)."""
-    global _config_mtime
+    """Reset the tracked config signature (call after saving config locally)."""
+    global _config_mtime, _config_signature
     path = get_tasks_file_path(CONFIG_FILENAME)
-    try:
-        _config_mtime = os.path.getmtime(path)
-    except OSError:
+    signature = _config_signature_for(path)
+    _config_signature = signature
+    if signature is None:
         _config_mtime = 0.0
+    else:
+        _config_mtime = signature[0] / 1_000_000_000
 
 
 @dataclass
@@ -196,17 +233,17 @@ def load_config(*, include_secret: bool = True) -> ChatConfig:
     # that matches the configured provider is consulted, so a leftover
     # GOOGLE_API_KEY cannot replace an OpenRouter key.
     provider_key_var = "GOOGLE_API_KEY" if provider == "google" else "OPENAI_API_KEY"
-    api_key = (
-        os.environ.get("LLM_API_KEY")
-        or (
-            secure_storage.get_secret(secure_storage.SECRET_LLM_API_KEY)
-            if include_secret
-            else None
+    if include_secret:
+        api_key = (
+            os.environ.get("LLM_API_KEY")
+            or secure_storage.get_secret(secure_storage.SECRET_LLM_API_KEY)
+            or os.environ.get(provider_key_var)
+            or data.get("api_key", "")  # backward compat with existing installs
+            or ""
         )
-        or os.environ.get(provider_key_var)
-        or data.get("api_key", "")  # backward compat with existing installs
-        or ""
-    )
+    else:
+        # Display-only reads must not expose the legacy plaintext key either.
+        api_key = ""
 
     # A local server's dummy key must not be presented as a real key for a
     # remote endpoint. Treat it as unset so the settings dialog asks for the

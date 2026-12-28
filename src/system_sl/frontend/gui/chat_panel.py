@@ -157,6 +157,16 @@ _TEMPERATURE_DEFAULT = -0.1
 _retired_threads: set = set()
 
 
+def _delete_later_safely(obj: "QObject | None") -> None:
+    """Schedule deleteLater unless the C++ object was already destroyed."""
+    if obj is None:
+        return
+    try:
+        obj.deleteLater()
+    except RuntimeError:
+        pass
+
+
 def _retire_thread(thread: "QThread | None", worker: "QObject | None", wait_ms: int = 200) -> None:
     """Stop using a worker thread without blocking the GUI or crashing.
 
@@ -168,8 +178,7 @@ def _retire_thread(thread: "QThread | None", worker: "QObject | None", wait_ms: 
     thread.requestInterruption()
     thread.quit()
     if thread.wait(wait_ms):
-        if worker is not None:
-            worker.deleteLater()
+        _delete_later_safely(worker)
         thread.deleteLater()
         return
 
@@ -179,8 +188,7 @@ def _retire_thread(thread: "QThread | None", worker: "QObject | None", wait_ms: 
 
     def _finished() -> None:
         _retired_threads.discard(thread)
-        if worker is not None:
-            worker.deleteLater()
+        _delete_later_safely(worker)
         thread.deleteLater()
 
     thread.finished.connect(_finished)
@@ -1929,9 +1937,16 @@ class ChatPanel(QWidget):
         logger.warning("could not load conversation history: %s", error)
 
     def _on_history_thread_finished(self) -> None:
-        thread = self._history_thread
-        if thread is not None:
-            thread.deleteLater()
+        sender = self.sender()
+        current = self._history_thread
+        if sender is not None and sender is not current:
+            # A retired read from an earlier conversation finished late; do
+            # not let it clear the refs of the current one.
+            if isinstance(sender, QThread):
+                sender.deleteLater()
+            return
+        if current is not None:
+            current.deleteLater()
         self._history_thread = None
         self._history_worker = None
 
@@ -1943,13 +1958,15 @@ class ChatPanel(QWidget):
         if thread is not None:
             # A read is in flight. Let it finish, then discard its result and
             # read here so this turn sees the messages immediately.
-            thread.quit()
-            if thread.wait(5000):
-                thread.deleteLater()
-            else:
-                _retire_thread(thread, None)
+            worker = self._history_worker
             self._history_thread = None
             self._history_worker = None
+            thread.quit()
+            if thread.wait(5000):
+                _delete_later_safely(worker)
+                thread.deleteLater()
+            else:
+                _retire_thread(thread, worker)
             self._history_generation += 1
         self._history_pending = False
         messages = self._messages_for_thread(self._thread_id)
@@ -2207,6 +2224,7 @@ class ChatPanel(QWidget):
             self._estimate_context(messages)
         else:
             self._history_pending = True
+        self.thread_changed.emit(self._thread_id)
 
     def _conversation_label(self, entry: dict) -> str:
         """Display name for a conversation in the history dropdown."""
@@ -5555,13 +5573,29 @@ class ChatPanel(QWidget):
         # short, but neither may outlive the panel while holding references to
         # it through their slots.
         history_thread, self._history_thread = self._history_thread, None
+        history_worker, self._history_worker = self._history_worker, None
         if history_thread is not None:
-            _retire_thread(history_thread, None)
-            self._history_worker = None
+            _retire_thread(history_thread, history_worker)
+        else:
+            _delete_later_safely(history_worker)
         prewarm_thread, self._prewarm_thread = self._prewarm_thread, None
+        prewarm_worker, self._prewarm_worker = self._prewarm_worker, None
         if prewarm_thread is not None:
-            _retire_thread(prewarm_thread, None)
-            self._prewarm_worker = None
+            _retire_thread(prewarm_thread, prewarm_worker)
+        else:
+            _delete_later_safely(prewarm_worker)
+        research_worker, self._research_worker = self._research_worker, None
+        research_thread, self._research_thread = self._research_thread, None
+        if research_worker is not None:
+            try:
+                research_worker.cancel()
+            except Exception:
+                logger.debug("could not cancel the research worker download", exc_info=True)
+        self._close_research_dialog()
+        if research_thread is not None:
+            _retire_thread(research_thread, research_worker)
+        else:
+            _delete_later_safely(research_worker)
         self._redraw_timer.stop()
 
         goal_thread = self._goal_write_thread

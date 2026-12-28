@@ -41,13 +41,20 @@ def load_tab_session() -> dict[str, Any]:
     if not isinstance(data, dict) or data.get("version") != SESSION_VERSION:
         return {"version": SESSION_VERSION, "tabs": [], "active": 0}
 
+    raw_tabs = data.get("tabs")
+    if not isinstance(raw_tabs, list):
+        return {"version": SESSION_VERSION, "tabs": [], "active": 0}
     tabs = [
         entry
-        for entry in data.get("tabs") or []
+        for entry in raw_tabs
         if isinstance(entry, dict) and entry.get("kind") in VALID_KINDS
     ]
     active = data.get("active")
-    if not isinstance(active, int) or not 0 <= active < len(tabs):
+    if (
+        isinstance(active, bool)
+        or not isinstance(active, int)
+        or not 0 <= active < len(tabs)
+    ):
         active = 0
     return {"version": SESSION_VERSION, "tabs": tabs, "active": active}
 

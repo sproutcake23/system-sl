@@ -26,8 +26,11 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 from system_sl.services import aw_binaries, aw_env
@@ -59,6 +62,7 @@ PID_FILE = CONFIG_DIR / "aw_daemon.pid"
 LOCK_FILE = CONFIG_DIR / "aw_daemon.lock"
 
 _lock_handle = None
+_settings_lock = threading.Lock()
 
 
 def dprint(msg: str, *args) -> None:
@@ -83,11 +87,77 @@ def _read_settings() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+@contextmanager
+def _settings_file_lock():
+    """Serialize settings read-modify-write across processes (and threads)."""
+    lock_path = SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(lock_path, "a+b")
+    locked = False
+    try:
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            locked = "fcntl"
+        except ImportError:
+            try:
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                locked = "msvcrt"
+            except Exception:
+                locked = ""
+        yield
+    finally:
+        try:
+            if locked == "fcntl":
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            elif locked == "msvcrt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        except Exception:
+            pass
+        handle.close()
+
+
 def _write_settings(values: dict) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    data = _read_settings()
-    data.update(values)
-    SETTINGS_FILE.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    with _settings_lock:
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        with _settings_file_lock():
+            data = _read_settings()
+            data.update(values)
+            text = json.dumps(data, indent=2) + "\n"
+            fd, staging = tempfile.mkstemp(
+                prefix=f".{SETTINGS_FILE.name}.",
+                suffix=".tmp",
+                dir=str(SETTINGS_FILE.parent),
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    fd = -1
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(staging, 0o600)
+                os.replace(staging, SETTINGS_FILE)
+            except BaseException:
+                if fd != -1:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                try:
+                    os.unlink(staging)
+                except OSError:
+                    pass
+                raise
 
 
 def load_aw_settings() -> dict:

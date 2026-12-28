@@ -251,32 +251,70 @@ def _render_tick_png(color: str) -> bytes | None:
         return None
 
 
+def _write_checkbox_cache_file(data: bytes, extension: str) -> str:
+    """Write a checkbox asset to a per-user, locked-down cache file."""
+    import hashlib
+    import os
+    import stat
+    import tempfile
+    from pathlib import Path
+
+    digest = hashlib.sha256(data).hexdigest()[:16]
+    uid = os.getuid() if hasattr(os, "getuid") else "user"
+    cache_dir = Path(tempfile.gettempdir()) / f"system-sl-checkboxes-{uid}"
+    if cache_dir.is_symlink():
+        raise OSError("checkbox cache directory is a symlink")
+    cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = os.lstat(cache_dir)
+    if not stat.S_ISDIR(info.st_mode):
+        raise OSError("checkbox cache path is not a directory")
+    if hasattr(os, "getuid"):
+        if info.st_uid != os.getuid():
+            raise OSError("checkbox cache directory belongs to another user")
+        os.chmod(cache_dir, 0o700)
+    target = cache_dir / f"check-{digest}{extension}"
+    if target.is_symlink():
+        raise OSError("checkbox cache entry is a symlink")
+    if not target.is_file():
+        fd, staging = tempfile.mkstemp(
+            prefix=f".check-{digest}.", suffix=".tmp", dir=str(cache_dir)
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                fd = -1
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(staging, 0o600)
+            os.replace(staging, target)
+        except Exception:
+            if fd != -1:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                os.unlink(staging)
+            except OSError:
+                pass
+            raise
+    return f"url({target.as_posix()})"
+
+
 def _checkmark_uri(color: str) -> str:
     """Stylesheet image URL for checkbox ticks.
 
     ``data:`` URIs (SVG or PNG) silently fail to render as indicator
     images in Qt stylesheets — verified by pixel-diffing renders — so
     the painted tick is written to a content-addressed cache file and
-    referenced by path. Falls back to an SVG data URI if painting or
-    writing fails.
+    referenced by path. If PNG rendering is unavailable, an SVG asset is
+    written to the same cache directory; a data URI is returned only if
+    writing the cache file itself fails.
     """
     png = _render_tick_png(color)
     if png is not None:
         try:
-            import hashlib
-            import os
-            import tempfile
-            from pathlib import Path
-
-            digest = hashlib.sha256(png).hexdigest()[:16]
-            cache_dir = Path(tempfile.gettempdir()) / "system-sl-checkboxes"
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            target = cache_dir / f"check-{digest}.png"
-            if not target.is_file():
-                staging = cache_dir / f".check-{digest}.{os.getpid()}.tmp"
-                staging.write_bytes(png)
-                os.replace(staging, target)
-            return f"url({target.as_posix()})"
+            return _write_checkbox_cache_file(png, ".png")
         except Exception:
             pass
     svg = (
@@ -285,8 +323,12 @@ def _checkmark_uri(color: str) -> str:
         '<path d="M1 4.5L4.5 8L11 1" stroke="' + color + '" stroke-width="2.5" '
         'stroke-linecap="round" stroke-linejoin="round"/></svg>'
     )
-    encoded = base64.b64encode(svg.encode("utf-8")).decode("ascii")
-    return f"url(data:image/svg+xml;base64,{encoded})"
+    svg_bytes = svg.encode("utf-8")
+    try:
+        return _write_checkbox_cache_file(svg_bytes, ".svg")
+    except Exception:
+        encoded = base64.b64encode(svg_bytes).decode("ascii")
+        return f"url(data:image/svg+xml;base64,{encoded})"
 
 
 def _tick_points():

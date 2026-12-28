@@ -738,22 +738,88 @@ def build_sessions(
 # ---------------------------------------------------------------------------
 
 
+def _aw_settings() -> dict:
+    try:
+        from system_sl.services import aw_daemon
+
+        settings = aw_daemon.load_aw_settings()
+        return settings if isinstance(settings, dict) else {}
+    except Exception:
+        return {}
+
+
+def _external_base_url(settings: dict | None = None) -> str:
+    """Return the configured external server's base URL, or ``""``.
+
+    Only an http(s) URL is accepted: the settings file is user-editable and
+    this value is fed straight to ``urllib``.
+    """
+    settings = _aw_settings() if settings is None else settings
+    try:
+        from system_sl.services import aw_provider
+
+        mode = aw_provider.resolve_mode(settings)
+    except Exception:
+        mode = settings.get("mode")
+    if mode != "external":
+        return ""
+    raw = str(settings.get("external_url") or "http://127.0.0.1:5600").strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return ""
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return ""
+    if parsed.query or parsed.fragment or "?" in raw or "#" in raw:
+        return ""
+    try:
+        parsed.port  # raises ValueError for malformed port
+    except ValueError:
+        return ""
+    return raw.rstrip("/")
+
+
 def server_port() -> int:
-    """The port the bundled server is configured to use."""
+    """The port the configured ActivityWatch server listens on."""
+    external = _external_base_url()
+    if external:
+        try:
+            parsed = urllib.parse.urlsplit(external)
+            port = parsed.port
+        except ValueError:
+            parsed = None
+            port = None
+        if port:
+            return int(port)
+        if parsed is not None:
+            return 443 if parsed.scheme.lower() == "https" else 80
     from system_sl.services import aw_daemon
 
     return aw_daemon.configured_port() or aw_daemon.default_port()
 
 
-def _http_json(port: int, path: str, timeout: float = 1.5):
-    url = f"http://127.0.0.1:{port}{path}"
+def _server_base_url(port: int | None = None) -> str:
+    if port is not None:
+        return f"http://127.0.0.1:{int(port)}"
+    external = _external_base_url()
+    if external:
+        return external
+    return f"http://127.0.0.1:{server_port()}"
+
+
+def _http_json(port: int | None, path: str, timeout: float = 1.5):
+    url = f"{_server_base_url(port)}{path}"
     with urllib.request.urlopen(url, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
 def server_available(port: int | None = None) -> bool:
     try:
-        _http_json(port or server_port(), "/api/0/info", timeout=1.5)
+        _http_json(port, "/api/0/info", timeout=1.5)
     except (OSError, ValueError, urllib.error.URLError):
         return False
     return True
@@ -775,7 +841,7 @@ def fetch_events(
     Raises :class:`ActivityUnavailable` when the server cannot be reached, so
     callers keep the last good index instead of wiping it.
     """
-    active_port = port or server_port()
+    active_port = port
     try:
         buckets = _http_json(active_port, "/api/0/buckets")
     except (OSError, ValueError, urllib.error.URLError) as exc:
@@ -1238,11 +1304,30 @@ def delete_all_data() -> None:
         except Exception:
             pass
     base = activitywatch_dir()
-    for name in ("sqlite.db", "sqlite.db-wal", "sqlite.db-shm"):
+    for name in ("sqlite.db", "sqlite.db-wal", "sqlite.db-shm", "sqlite.db-journal"):
         try:
             (base / name).unlink()
         except OSError:
             pass
+    # A custom ``db_path`` points at the same raw ActivityWatch database
+    # somewhere else; deleting history must not leave it behind.
+    custom_db = _aw_settings().get("db_path")
+    if custom_db:
+        try:
+            custom_path = Path(str(custom_db)).expanduser()
+        except (OSError, ValueError):
+            custom_path = None
+        if custom_path is not None:
+            for path in (
+                custom_path,
+                custom_path.with_name(custom_path.name + "-wal"),
+                custom_path.with_name(custom_path.name + "-shm"),
+                custom_path.with_name(custom_path.name + "-journal"),
+            ):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
     derived = derived_dir()
     try:
         for path in derived.iterdir():
