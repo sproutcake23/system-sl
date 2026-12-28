@@ -1642,19 +1642,25 @@ class ChatPanel(QWidget):
 
         root = QVBoxLayout(self)
 
-        # --- Header with Model Selector ---
-        header = QHBoxLayout()
-        header.addWidget(QLabel("Model:"))
+        # --- Unified command bar: model on the left, conversation on the right ---
+        command_bar_frame = QFrame()
+        command_bar_frame.setObjectName("chatCommandBar")
+        header = QHBoxLayout(command_bar_frame)
+        header.setContentsMargins(12, 6, 12, 6)
+        header.setSpacing(6)
 
         self.model_combo = QComboBox()
-        self.model_combo.setMinimumWidth(250)
+        self.model_combo.setMinimumWidth(140)
+        self.model_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.model_combo.setToolTip("Model for this conversation")
+        self.model_combo.setAccessibleName("Model for this conversation")
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
         header.addWidget(self.model_combo, stretch=1)
 
         # Refresh button
         self.refresh_btn = QPushButton()
         self.refresh_btn.setIcon(get_icon("refresh"))
-        self.refresh_btn.setFixedWidth(36)
+        self.refresh_btn.setFixedWidth(32)
         self.refresh_btn.setToolTip("Refresh model list")
         self.refresh_btn.setAccessibleName("Refresh model list")
         self.refresh_btn.setAccessibleDescription("Fetch the latest available models from the configured provider")
@@ -1664,7 +1670,7 @@ class ChatPanel(QWidget):
         # Settings button
         self.settings_btn = QPushButton()
         self.settings_btn.setIcon(get_icon("settings"))
-        self.settings_btn.setFixedWidth(36)
+        self.settings_btn.setFixedWidth(32)
         self.settings_btn.setToolTip("LLM Settings")
         self.settings_btn.setAccessibleName("LLM Settings")
         self.settings_btn.setAccessibleDescription("Open the LLM provider and model configuration dialog")
@@ -1673,7 +1679,7 @@ class ChatPanel(QWidget):
 
         # Model choice is per-conversation. Saving it as the default is an
         # explicit action, never a side effect of browsing the dropdown.
-        self.default_model_btn = QPushButton("Set as default")
+        self.default_model_btn = QPushButton("Set default")
         self.default_model_btn.setToolTip(
             "Use this model for new conversations from now on"
         )
@@ -1683,39 +1689,35 @@ class ChatPanel(QWidget):
         self.default_model_btn.clicked.connect(self._set_model_as_default)
         header.addWidget(self.default_model_btn)
 
-        root.addLayout(header)
-
-        # --- Conversation row: reopen a past chat, or start a new one ---
-        chat_row = QHBoxLayout()
-        chat_row.addWidget(QLabel("Chat:"))
         self.history_combo = QComboBox()
-        self.history_combo.setMinimumWidth(220)
+        self.history_combo.setMinimumWidth(120)
+        self.history_combo.setMaximumWidth(220)
         self.history_combo.setToolTip("Reopen a past conversation")
         self.history_combo.setAccessibleName("Conversation history")
         self.history_combo.setAccessibleDescription("Select a previous conversation to reopen")
         self.history_combo.currentIndexChanged.connect(self._on_history_changed)
-        chat_row.addWidget(self.history_combo, stretch=1)
+        header.addWidget(self.history_combo)
 
         self.new_chat_btn = QPushButton()
-        self.new_chat_btn.setIcon(get_icon("add"))
-        self.new_chat_btn.setFixedWidth(36)
+        self.new_chat_btn.setIcon(get_icon("new_chat"))
+        self.new_chat_btn.setFixedWidth(32)
         self.new_chat_btn.setToolTip("Start a new conversation")
         self.new_chat_btn.setAccessibleName("New conversation")
         self.new_chat_btn.setAccessibleDescription("Start a fresh conversation with a new thread ID")
         self.new_chat_btn.clicked.connect(self._on_new_chat)
-        chat_row.addWidget(self.new_chat_btn)
+        header.addWidget(self.new_chat_btn)
 
         self.delete_chat_btn = QPushButton()
         self.delete_chat_btn.setIcon(get_icon("delete_chat"))
-        self.delete_chat_btn.setFixedWidth(36)
+        self.delete_chat_btn.setFixedWidth(32)
         self.delete_chat_btn.setToolTip("Delete this conversation")
         self.delete_chat_btn.setAccessibleName("Delete conversation")
         self.delete_chat_btn.setAccessibleDescription(
             "Permanently delete the open conversation and its history"
         )
         self.delete_chat_btn.clicked.connect(self._on_delete_chat)
-        chat_row.addWidget(self.delete_chat_btn)
-        root.addLayout(chat_row)
+        header.addWidget(self.delete_chat_btn)
+        root.addWidget(command_bar_frame)
 
         # --- Transcript ---
         self.transcript = QTextBrowser()
@@ -1855,12 +1857,17 @@ class ChatPanel(QWidget):
         root.addWidget(self.attach_chips_container)
         self.attach_chips_container.setVisible(False)
 
-        # --- Input Row ---
-        input_row = QHBoxLayout()
+        # --- Elevated Composer Card ---
+        self.composer_card = QFrame()
+        self.composer_card.setObjectName("composerCard")
+        input_row = QHBoxLayout(self.composer_card)
+        input_row.setContentsMargins(8, 8, 8, 8)
+        input_row.setSpacing(6)
         self.input_box = QTextEdit()
-        self.input_box.setPlaceholderText("Speak, Player...")
-        self.input_box.setMaximumHeight(100)
-        self.input_box.setMinimumHeight(44)
+        self.input_box.setObjectName("composerInput")
+        self.input_box.setPlaceholderText("Ask anything...")
+        self.input_box.setMaximumHeight(120)
+        self.input_box.setMinimumHeight(36)
         self.input_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.input_box.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.input_box.installEventFilter(self)
@@ -1868,6 +1875,7 @@ class ChatPanel(QWidget):
         self.input_box.setAccessibleDescription("Type your message here. Press Enter to send, Shift+Enter for a new line")
         # Paperclip button for attachments
         self.attach_btn = QPushButton()
+        self.attach_btn.setObjectName("composerToggle")
         self.attach_btn.setIcon(get_icon("attach"))
         self.attach_btn.setFixedWidth(36)
         self.attach_btn.setFixedHeight(36)
@@ -1882,6 +1890,7 @@ class ChatPanel(QWidget):
         self._browser_worker: _ResearchBrowserInstallWorker | None = None
         self._browser_thread: QThread | None = None
         self.research_btn = QPushButton()
+        self.research_btn.setObjectName("composerToggle")
         self.research_btn.setIcon(get_icon("research"))
         self.research_btn.setFixedWidth(36)
         self.research_btn.setFixedHeight(36)
@@ -1893,7 +1902,8 @@ class ChatPanel(QWidget):
         self._sync_research_button_from_config()
         self.research_btn.toggled.connect(self._on_deep_research_toggled)
         self.send_button = QPushButton()
-        self.send_button.setIcon(get_icon("send"))
+        self.send_button.setObjectName("composerSend")
+        self.send_button.setIcon(get_icon("send_up"))
         self.send_button.setFixedWidth(36)
         self.send_button.setFixedHeight(36)
         self.send_button.setToolTip("Send message (Enter)")
@@ -1901,10 +1911,11 @@ class ChatPanel(QWidget):
         self.send_button.setAccessibleDescription("Send the typed message to the assistant")
         self.send_button.clicked.connect(self._on_send)
         self.stop_button = QPushButton()
+        self.stop_button.setObjectName("composerStop")
         self.stop_button.setIcon(get_icon("stop"))
         self.stop_button.setFixedWidth(36)
         self.stop_button.setFixedHeight(36)
-        self.stop_button.setEnabled(False)
+        self.stop_button.setVisible(False)
         self.stop_button.setToolTip("Interrupt the reply")
         self.stop_button.setAccessibleName("Stop reply")
         self.stop_button.setAccessibleDescription("Interrupt the currently streaming assistant reply")
@@ -1915,7 +1926,8 @@ class ChatPanel(QWidget):
         input_row.addWidget(self.send_button)
         input_row.addWidget(self.stop_button)
         input_row.setAlignment(Qt.AlignmentFlag.AlignBottom)
-        root.addLayout(input_row)
+        self._apply_composer_shadow(get_current_theme_tokens())
+        root.addWidget(self.composer_card)
 
         # Queue badge: shows how many messages are waiting to be sent.
         # Placed under the input row so it never competes with the input
@@ -3078,7 +3090,15 @@ class ChatPanel(QWidget):
         )
 
     def eventFilter(self, obj: QObject, event) -> bool:
-        """Handle Enter/Shift+Enter in the input box."""
+        """Handle Enter/Shift+Enter and composer focus styling in the input box."""
+        if obj is self.input_box and event.type() == event.Type.FocusIn:
+            self.composer_card.setProperty("focused", True)
+            self.composer_card.style().unpolish(self.composer_card)
+            self.composer_card.style().polish(self.composer_card)
+        elif obj is self.input_box and event.type() == event.Type.FocusOut:
+            self.composer_card.setProperty("focused", False)
+            self.composer_card.style().unpolish(self.composer_card)
+            self.composer_card.style().polish(self.composer_card)
         if obj is self.input_box and event.type() == event.Type.KeyPress:
             from PySide6.QtCore import Qt
             from PySide6.QtGui import QKeyEvent
@@ -3499,6 +3519,21 @@ class ChatPanel(QWidget):
             widget = widget.parentWidget()
         return False
 
+    def _apply_composer_shadow(self, tokens: dict) -> None:
+        """Subtle elevation on the Tier-2 composer card only."""
+        from PySide6.QtWidgets import QGraphicsDropShadowEffect
+
+        from system_sl.frontend.gui.theme import derive_tokens
+
+        effect = self.composer_card.graphicsEffect()
+        if not isinstance(effect, QGraphicsDropShadowEffect):
+            effect = QGraphicsDropShadowEffect(self.composer_card)
+            self.composer_card.setGraphicsEffect(effect)
+        effect.setBlurRadius(18)
+        effect.setXOffset(0)
+        effect.setYOffset(4)
+        effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
+
     def refresh_theme(self, tokens: dict | None = None) -> None:
         """Recolour the panel and the transcript for a new palette.
 
@@ -3541,6 +3576,7 @@ class ChatPanel(QWidget):
             + get_reasoning_stylesheet(tokens)
             + get_usage_label_stylesheet(tokens)
         )
+        self._apply_composer_shadow(tokens)
 
     def _is_at_bottom(self, threshold: int = 48) -> bool:
         """Return True when the transcript is scrolled to (or near) the bottom.
@@ -5364,6 +5400,8 @@ class ChatPanel(QWidget):
     # ----- Input Flow -----
 
     def _set_busy(self, busy: bool) -> None:
+        self.send_button.setVisible(not busy)
+        self.stop_button.setVisible(busy)
         self.send_button.setEnabled(not busy)
         # Toggling mid-turn would rebuild the agent under the running worker.
         self.research_btn.setEnabled(not busy and self._research_thread is None)
