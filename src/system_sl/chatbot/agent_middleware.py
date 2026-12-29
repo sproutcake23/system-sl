@@ -13,6 +13,7 @@ checkpoint:
 from __future__ import annotations
 
 import logging
+import time
 
 from langchain.agents.middleware import wrap_model_call
 from langchain_core.messages import SystemMessage
@@ -57,11 +58,24 @@ def make_context_middleware():
         if summary:
             system_text = f"{system_text}\n\n{summary}"
 
-        return handler(
+        started = time.monotonic()
+        logger.debug(
+            "[context] model=%s system_chars=%d context_chars=%d budget=%d "
+            "history_messages=%d summary=%s",
+            getattr(getattr(request, "model", None), "model_name", "unknown"),
+            len(static_prompt),
+            len(context_block),
+            budget,
+            len(kept),
+            bool(summary),
+        )
+        response = handler(
             request.override(
                 system_message=SystemMessage(content=system_text),
                 messages=kept,
             )
         )
+        logger.debug("[context] model call after %.0f ms", (time.monotonic() - started) * 1000)
+        return response
 
     return context_middleware

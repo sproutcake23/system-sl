@@ -6,6 +6,7 @@ using a configurable LLM backend (Google Gemini or OpenAI-compatible).
 
 import logging
 import threading
+import time
 from dataclasses import replace
 from datetime import date
 from typing import Any, Callable, Optional
@@ -48,6 +49,7 @@ from system_sl.chatbot.agent_middleware import make_context_middleware
 from system_sl.chatbot.config import load_config, validate_config
 from system_sl.chatbot.llm_factory import create_llm_from_config, LLMFactoryError
 from system_sl.chatbot.memory import get_checkpointer
+from system_sl.utils.logging_setup import bound_payload
 
 
 # =============================================================================
@@ -857,6 +859,46 @@ SYSTEM_TOOLS = [
 ]
 
 
+def _logged_tool(tool):
+    """Wrap a StructuredTool so every model tool call is visible in verbose mode.
+
+    Keeps the tool's name, description and argument schema intact; only the
+    callable is traced. Logging stays at DEBUG so it is silent unless verbose
+    logging is enabled.
+    """
+    original = getattr(tool, "func", None)
+    if original is None or not hasattr(tool, "model_copy"):
+        return tool
+    name = tool.name
+
+    def traced(*args, **kwargs):
+        started = time.monotonic()
+        logger.debug(
+            "[tool] CALL %s args=%s",
+            name,
+            bound_payload(kwargs if kwargs else args),
+        )
+        try:
+            result = original(*args, **kwargs)
+        except Exception:
+            logger.debug(
+                "[tool] ERROR %s after %.0f ms",
+                name,
+                (time.monotonic() - started) * 1000,
+                exc_info=True,
+            )
+            raise
+        logger.debug(
+            "[tool] RETURN %s after %.0f ms result=%s",
+            name,
+            (time.monotonic() - started) * 1000,
+            bound_payload(result),
+        )
+        return result
+
+    return tool.model_copy(update={"func": traced})
+
+
 # =============================================================================
 # LAZY INITIALIZATION
 # =============================================================================
@@ -941,6 +983,7 @@ def build_agent_for_model(model_name: str, session_id: str = ""):
         tools.append(web_fetch)
     if research_enabled:
         tools.append(deep_research)
+    tools = [_logged_tool(item) for item in tools]
     # Only describe the tools that are actually bound for this session.
     system_prompt = build_system_prompt(
         web_search_enabled=web_enabled,

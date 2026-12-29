@@ -279,4 +279,8 @@ def build_context_block(
         lines.append("Open tasks: none.")
 
     lines.append("[/CONTEXT]")
-    return "\n".join(lines)
+    block = "\n".join(lines)
+    from system_sl.utils.logging_setup import bound_payload
+
+    logger.debug("[context] block chars=%d\n%s", len(block), bound_payload(block))
+    return block

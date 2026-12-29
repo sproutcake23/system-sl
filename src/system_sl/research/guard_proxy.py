@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from urllib.parse import urlsplit
 
+logger = logging.getLogger(__name__)
 _MAX_HEAD_BYTES = 64 * 1024
 
 
@@ -41,6 +43,7 @@ class GuardProxy:
         self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
         socket = self._server.sockets[0]
         self.port = int(socket.getsockname()[1])
+        logger.debug("[guard_proxy] listening on %s", self.url)
         return self
 
     async def __aexit__(self, *exc) -> None:
@@ -62,7 +65,8 @@ class GuardProxy:
     async def _allowed(self, url: str) -> bool:
         try:
             return bool(await asyncio.to_thread(self._guard, url))
-        except Exception:
+        except Exception as exc:
+            logger.debug("[guard_proxy] guard error for %s: %s", url, exc, exc_info=True)
             return False
 
     def _schedule(self, coro) -> None:
@@ -138,6 +142,7 @@ class GuardProxy:
         if not await self._allowed(url):
             await self._reply_blocked(writer, url)
             return
+        logger.debug("[guard_proxy] ALLOW %s", url)
 
         try:
             upstream_reader, upstream_writer = await asyncio.open_connection(
@@ -177,6 +182,7 @@ class GuardProxy:
         if not await self._allowed(url):
             await self._reply_blocked(writer, url)
             return
+        logger.debug("[guard_proxy] ALLOW %s", url)
         try:
             upstream_reader, upstream_writer = await asyncio.open_connection(host, port)
         except Exception:
@@ -194,6 +200,7 @@ class GuardProxy:
 
     async def _reply_blocked(self, writer, url: str) -> None:
         self.blocked.append(url)
+        logger.debug("[guard_proxy] BLOCKED %s", url)
         await _respond(writer, 403, b"Blocked by research URL guard")
 
 

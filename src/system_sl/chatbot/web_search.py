@@ -113,6 +113,9 @@ def _run_searxng_search(
             timeout=_TIMEOUT_SECONDS,
         )
     except Exception as exc:  # network, HTTP 403, bad JSON, timeout
+        logger.debug(
+            "[web_search] SearXNG error query=%r url=%s", query, searxng_url, exc_info=True
+        )
         logger.warning("SearXNG search failed for %r: %s", query, exc)
         return (
             f"Web search is unavailable ({html.escape(str(exc))}). Answer from "
@@ -120,6 +123,7 @@ def _run_searxng_search(
         )
 
     if not raw_results:
+        logger.debug("[web_search] SearXNG returned no results for %r", query)
         return f"No web results found for '{html.escape(query)}'."
     normalized = [
         {
@@ -130,7 +134,14 @@ def _run_searxng_search(
         for item in raw_results
         if isinstance(item, dict)
     ]
-    return _format_results(query, normalized)
+    rendered = _format_results(query, normalized)
+    logger.debug(
+        "[web_search] RESP backend=searxng query=%r results=%d\n%s",
+        query,
+        len(normalized),
+        rendered,
+    )
+    return rendered
 
 
 def run_web_search(
@@ -147,6 +158,7 @@ def run_web_search(
     """
     query = " ".join((query or "").split())
     if not query:
+        logger.debug("[web_search] REQ rejected: empty query")
         return "Web search failed: the query was empty."
     if max_results < 1:
         max_results = DEFAULT_MAX_RESULTS
@@ -158,6 +170,13 @@ def run_web_search(
         if not searxng_url:
             searxng_url = configured_url
 
+    logger.debug(
+        "[web_search] REQ backend=%s max_results=%d query=%r url=%s",
+        backend,
+        max_results,
+        query,
+        searxng_url or "",
+    )
     if backend == "searxng":
         return _run_searxng_search(query, max_results, str(searxng_url or ""))
 
@@ -182,11 +201,21 @@ def run_web_search(
                 break
         except Exception as exc:  # network, parsing, rate limit, engine change
             last_error = exc
+            logger.debug(
+                "[web_search] ddgs (%s) error query=%r", ddgs_backend, query, exc_info=True
+            )
             logger.warning(
                 "web search (%s) failed for %r: %s", ddgs_backend, query, exc
             )
+        logger.debug(
+            "[web_search] ddgs (%s) results=%d query=%r",
+            ddgs_backend,
+            len(results),
+            query,
+        )
 
     if not results:
+        logger.debug("[web_search] ddgs returned no results for %r", query)
         if last_error is not None:
             return (
                 f"Web search is unavailable right now "
@@ -195,4 +224,11 @@ def run_web_search(
             )
         return f"No web results found for '{html.escape(query)}'."
 
-    return _format_results(query, results)
+    rendered = _format_results(query, results)
+    logger.debug(
+        "[web_search] RESP backend=ddgs query=%r results=%d\n%s",
+        query,
+        len(results),
+        rendered,
+    )
+    return rendered

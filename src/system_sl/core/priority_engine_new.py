@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
@@ -220,7 +221,9 @@ def run_prioritization(
     low_energy_since: datetime | None | object = _UNSET,
 ) -> dict:
     """Rank every pending task with ``goal_signals()`` + ``rank_tasks()`` and save ``prioritize.json``."""
+    started = time.monotonic()
     current_now = now or datetime.now()
+    log.debug("[priority] start now=%s", current_now.isoformat())
     try:
         active_tasks = [t for t in load_tasks() if isinstance(t, dict)]
         if not active_tasks:
@@ -325,6 +328,16 @@ def run_prioritization(
         _write_prioritization(result)
     except Exception as exc:
         log.warning("Could not write prioritize.json: %s", exc, exc_info=True)
+
+    log.debug(
+        "[priority] done after %.0f ms context=%s tasks=%s quadrants=%s low_energy=%s reason=%r",
+        (time.monotonic() - started) * 1000,
+        result.get("context"),
+        result.get("task_count"),
+        result.get("quadrant_counts"),
+        result.get("low_energy"),
+        result.get("reason", ""),
+    )
 
     if display:
         display_prioritized_tasks(result)
