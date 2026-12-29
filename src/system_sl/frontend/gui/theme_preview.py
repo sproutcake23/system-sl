@@ -26,7 +26,12 @@ from PySide6.QtWidgets import (
 )
 
 from system_sl.frontend.gui.icons import get_icon
-from system_sl.frontend.gui.theme import THEME_MODE_LABELS, THEME_MODES, get_theme_swatch_stylesheet
+from system_sl.frontend.gui.theme import (
+    THEME_MODE_LABELS,
+    THEME_MODES,
+    derive_tokens,
+    get_theme_swatch_stylesheet,
+)
 
 # (token, label) for each swatch, in display order.
 SWATCHES = (
@@ -36,6 +41,8 @@ SWATCHES = (
     ("sys_color_text_main", "Text"),
     ("sys_color_success", "Success"),
     ("sys_color_alert", "Alert"),
+    ("sys_color_accent_cta", "CTA accent"),
+    ("sys_color_accent_data", "Data accent"),
 )
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.jxl *.avif *.heic *.heif)"
@@ -196,8 +203,9 @@ class ThemePreview(QWidget):
 
     def _paint(self, tokens: dict) -> None:
         base = get_theme_swatch_stylesheet(tokens)
+        derived = derive_tokens(tokens)
         for token, label in SWATCHES:
-            value = tokens.get(token, "")
+            value = derived.get(token, "")
             swatch = self._swatches[token]
             # Border/radius come from the shared builder; only the swatch's
             # token colour is dynamic per widget.
