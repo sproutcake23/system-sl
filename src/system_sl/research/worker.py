@@ -4,39 +4,40 @@ Protocol (deliberately boring, subprocess-friendly):
 
 - Input: a JSON job file (``--job``) with ``seeds``, ``max_depth``,
   ``max_pages``, ``timeout_s``, ``browser`` (a ``BrowserChoice`` dict) and
-  ``engine`` (``auto`` | ``crawl4ai`` | ``playwright`` | ``static``).
+  ``engine`` (``auto`` | ``spider`` | ``static``).
 - Output: one JSON result file (``--out``) with ``engine``, ``pages``
   (``{url, title, text}``) and ``errors``. Progress is JSON lines on
   stderr. The process exit code is 0 whenever a result file was written.
 
 Engines, in preference order for ``auto``:
 
-- ``crawl4ai`` — branded-channel or bundled browsers. Native deep crawl
-  (BFS, same-domain) with LLM-ready Markdown. Crawl4AI has no
-  ``executable_path`` option, so it cannot drive a distro Chromium binary.
-- ``playwright`` — direct Playwright drive of an ``executable_path``
-  browser (system Chromium/Brave/...), BFS over the rendered DOM.
-- ``static`` — the guarded ``research.page_fetch`` BFS. No browser at all;
-  used when neither library is installed (source checkouts) and as the
-  honest floor everywhere else.
+- ``spider`` — the Rust Spider crawler (``spider_rs``). HTTP fetching works
+  with no browser at all; when a system Chromium-family browser (or the
+  optional pinned Chrome Headless Shell download) is available, the worker
+  launches it with a private profile and drives it over CDP so JS-rendered
+  pages are captured too. All requests go through the loopback guard proxy
+  so non-public URLs are blocked before any connection is opened.
+- ``static`` — the guarded ``research.page_fetch`` BFS. No browser and no
+  native crawler; used when ``spider_rs`` is not installed (source checkouts
+  without the research extra) and as the honest fallback everywhere else.
 
 ``--check`` prints a JSON capability report (module versions, detected
 browser) and exits 0 — the frozen-build gate uses it the way the main app
 uses ``--check-vector``/``--check-web-search``.
 
 This module must stay importable without the GUI stack: the worker build
-excludes PySide6. Keep imports lazy (crawl4ai/playwright inside the engine
-functions) so ``--check`` and the static engine work anywhere.
+excludes PySide6. Keep imports lazy (spider_rs/browser launch inside the
+engine functions) so ``--check`` and the static engine work anywhere.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import importlib.metadata
 import importlib.util
 import json
+import os
 import sys
 import time
 from collections import deque
@@ -45,6 +46,7 @@ from urllib.parse import urlsplit
 
 from system_sl.intel.extraction import extract_readable_text
 from system_sl.research.browser_detect import BrowserChoice, detect_system_browser
+from system_sl.research.guard_proxy import GuardProxy
 from system_sl.research.page_fetch import FetchedPage, extract_links, fetch_page, is_public_url_bounded
 
 
@@ -74,113 +76,114 @@ def _dist_version(name: str) -> str:
 
 
 def capability_report() -> dict:
+    browser_choice = detect_system_browser()
+    executable = ""
+    try:
+        from system_sl.research.browser_launch import resolve_browser_executable
+
+        resolved = resolve_browser_executable(browser_choice)
+        executable = str(resolved) if resolved is not None else ""
+    except Exception:
+        pass
     return {
         "python": sys.version.split()[0],
-        "crawl4ai": _dist_version("crawl4ai") if importlib.util.find_spec("crawl4ai") else "",
-        "playwright": _dist_version("playwright") if importlib.util.find_spec("playwright") else "",
-        "browser": detect_system_browser().label,
+        "spider_rs": _dist_version("spider-rs") if importlib.util.find_spec("spider_rs") else "",
+        "browser": browser_choice.label,
+        "browser_executable": executable,
     }
 
 
-def _clean_text(value: object) -> str:
-    if value is None:
-        return ""
-    # Crawl4AI MarkdownGenerationResult: prefer the pruned/fit variant.
-    for attr in ("fit_markdown", "raw_markdown"):
-        candidate = getattr(value, attr, None)
-        if candidate:
-            return str(candidate)
-    return str(value)
+def _fetch_with_spider(url: str, *, proxy_url: str, endpoint: str, timeout_s: float) -> FetchedPage:
+    """Fetch exactly one page through Spider (and headless Chrome when *endpoint*)."""
+    from spider_rs import Website
 
+    result = FetchedPage(url=url)
+    timeout_ms = max(1000, int(timeout_s * 1000))
+    website = (
+        Website(url)
+        .with_budget({"*": 1})
+        .with_request_timeout(timeout_ms)
+        .with_proxies([proxy_url])
+        .with_respect_robots_txt(True)
+        .with_user_agent("system-sl-deep-research")
+    )
+    if endpoint:
+        website.with_chrome_connection(endpoint)
+    pages: list = []
 
-def _result_page(result: object, max_chars: int) -> dict | None:
-    if getattr(result, "success", True) is False:
-        return None
-    url = str(getattr(result, "url", "") or "")
-    if not url or not is_public_url_bounded(url):
-        return None
-    title = ""
-    metadata = getattr(result, "metadata", None)
-    if isinstance(metadata, dict):
-        title = str(metadata.get("title") or "")
-    text = _clean_text(getattr(result, "markdown", "")).strip()
-    return {"url": url, "title": title[:200], "text": text[:max_chars]}
+    def on_page(page) -> None:
+        pages.append(page)
 
-
-def _build_crawl4ai_filter_chain():
-    """Return a Crawl4AI FilterChain that blocks non-public URLs pre-fetch."""
+    website.crawl(on_page, headless=bool(endpoint))
+    if not pages:
+        result.error = "spider returned no page"
+        return result
+    page = pages[-1]
+    status = int(getattr(page, "status_code", 0) or 0)
+    html_text = str(getattr(page, "content", "") or "")
+    final_url = str(getattr(page, "url", "") or url)
+    result.final_url = final_url
+    if status >= 400:
+        result.error = f"HTTP {status}"
+        return result
+    if not html_text:
+        result.error = "empty response"
+        return result
     try:
-        from crawl4ai.deep_crawling.filters import FilterChain, URLFilter
+        result.title = str(page.title() or "")[:200]
     except Exception:
-        return None
-
-    class _PublicURLFilter(URLFilter):
-        def apply(self, url: str) -> bool:
-            return is_public_url_bounded(str(url or ""))
-
-    try:
-        return FilterChain([_PublicURLFilter()])
-    except Exception:
-        return None
+        result.title = ""
+    result.text = extract_readable_text(html_text, final_url)
+    result.links = extract_links(html_text, final_url)
+    return result
 
 
-async def _crawl_crawl4ai(job: dict, deadline: float, progress) -> list[dict]:
-    from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig
-
-    try:
-        from crawl4ai.deep_crawling import BFSDeepCrawlStrategy
-    except ImportError:  # older/newer layouts
-        from crawl4ai.deep_crawling.bfs_strategy import BFSDeepCrawlStrategy  # type: ignore
+async def _crawl_spider(job: dict, deadline: float, progress) -> list[dict]:
+    from system_sl.research.browser_launch import (
+        BrowserUnavailableError,
+        resolve_browser_executable,
+        start_browser,
+    )
 
     browser = BrowserChoice.from_dict(job.get("browser"))
-    max_pages = max(1, int(job.get("max_pages") or 25))
-    max_depth = max(0, int(job.get("max_depth") if job.get("max_depth") is not None else 2))
-    max_chars = max(500, int(job.get("max_chars_per_page") or 4000))
-    browser_kwargs: dict = {
-        "headless": True,
-        "browser_type": str(job.get("browser_type") or "chromium"),
-    }
-    if browser.kind == "channel" and browser.channel:
-        browser_kwargs["chrome_channel"] = browser.channel
-    elif browser.kind == "bundled":
-        browser_kwargs["chrome_channel"] = "chromium"
+    executable = resolve_browser_executable(browser)
+    if executable is None and browser.kind != "bundled":
+        raise BrowserUnavailableError(f"No usable browser for {browser.label}")
 
-    strategy_kwargs: dict = {
-        "max_depth": max_depth,
-        "include_external": False,
-        "max_pages": max_pages,
-    }
-    filter_chain = _build_crawl4ai_filter_chain()
-    if filter_chain is not None:
-        strategy_kwargs["filter_chain"] = filter_chain
-    strategy = BFSDeepCrawlStrategy(**strategy_kwargs)
-    run_config = CrawlerRunConfig(deep_crawl_strategy=strategy)
+    async with GuardProxy(is_public_url_bounded) as proxy:
+        session = None
+        try:
+            if executable is not None:
+                launch_timeout = min(20.0, max(1.0, deadline - time.monotonic()))
+                try:
+                    session = await asyncio.to_thread(
+                        start_browser, browser, proxy.url, launch_timeout
+                    )
+                except BrowserUnavailableError:
+                    # A broken configured/system browser must not lose the
+                    # HTTP crawl: Spider fetches without a browser too.
+                    session = None
+            endpoint = session.endpoint if session is not None else ""
 
-    pages: list[dict] = []
-    seen: set[str] = set()
-    async with AsyncWebCrawler(config=BrowserConfig(**browser_kwargs)) as crawler:
-        for seed in job.get("seeds") or []:
-            if time.monotonic() > deadline or len(pages) >= max_pages:
-                break
-            if not is_public_url_bounded(seed):
-                continue
-            progress({"url": seed, "pages": len(pages), "engine": "crawl4ai"})
-            results = await crawler.arun(url=seed, config=run_config)
-            if not isinstance(results, (list, tuple)):
-                results = [results]
-            for result in results:
-                page = _result_page(result, max_chars)
-                if page is None:
-                    continue
-                # Deep-crawl results include discovered and redirected URLs;
-                # _result_page rejects non-public ones before they surface.
-                if page["url"] in seen:
-                    continue
-                seen.add(page["url"])
-                pages.append(page)
-                if len(pages) >= max_pages:
-                    break
-    return pages
+            async def fetch_one(url: str) -> FetchedPage:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return FetchedPage(url=url, error="deadline exceeded")
+                try:
+                    return await asyncio.to_thread(
+                        _fetch_with_spider,
+                        url,
+                        proxy_url=proxy.url,
+                        endpoint=endpoint,
+                        timeout_s=max(1.0, min(30.0, remaining)),
+                    )
+                except Exception as exc:
+                    return FetchedPage(url=url, error=f"{type(exc).__name__}: {exc}"[:300])
+
+            return await _bfs(job, deadline, progress, fetch_one)
+        finally:
+            if session is not None:
+                await asyncio.to_thread(session.close)
 
 
 async def _bfs(job: dict, deadline: float, progress, fetch_one) -> list[dict]:
@@ -223,61 +226,6 @@ async def _bfs(job: dict, deadline: float, progress, fetch_one) -> list[dict]:
     return pages
 
 
-async def _crawl_playwright(job: dict, deadline: float, progress) -> list[dict]:
-    from playwright.async_api import async_playwright
-
-    browser = BrowserChoice.from_dict(job.get("browser"))
-    page_timeout_ms = int(min(30.0, max(1.0, float(job.get("timeout_s") or 30))) * 1000)
-
-    launch_kwargs: dict = {
-        "headless": True,
-        # Belt and braces alongside _clear_loader_path_env(): never let the
-        # bundle's library path leak into an external browser process.
-        "env": {**os.environ, "LD_LIBRARY_PATH": "", "DYLD_LIBRARY_PATH": ""},
-    }
-    if browser.kind == "executable" and browser.executable_path:
-        launch_kwargs["executable_path"] = browser.executable_path
-    elif browser.kind == "channel" and browser.channel:
-        launch_kwargs["channel"] = browser.channel
-
-    async with async_playwright() as pw:
-        browser_obj = await pw.chromium.launch(**launch_kwargs)
-        try:
-            page = await browser_obj.new_page()
-            if hasattr(page, "route"):
-
-                async def _guard_route(route) -> None:
-                    req_url = str(getattr(route.request, "url", "") or "")
-                    scheme = urlsplit(req_url).scheme.lower()
-                    if scheme in ("http", "https") and not is_public_url_bounded(req_url):
-                        await route.abort()
-                        return
-                    await route.continue_()
-
-                await page.route("**/*", _guard_route)
-
-            async def fetch_one(url: str) -> FetchedPage:
-                result = FetchedPage(url=url)
-                try:
-                    await page.goto(url, wait_until="load", timeout=page_timeout_ms)
-                    try:
-                        await page.wait_for_load_state("networkidle", timeout=2500)
-                    except Exception:
-                        pass  # load is enough; networkidle is a bonus
-                    html_text = await page.content()
-                    result.final_url = page.url or url
-                    result.title = (await page.title())[:200]
-                    result.text = extract_readable_text(html_text, result.final_url)
-                    result.links = extract_links(html_text, result.final_url)
-                except Exception as exc:
-                    result.error = f"{type(exc).__name__}: {exc}"[:300]
-                return result
-
-            return await _bfs(job, deadline, progress, fetch_one)
-        finally:
-            await browser_obj.close()
-
-
 async def _crawl_static(job: dict, deadline: float, progress) -> list[dict]:
     async def fetch_one(url: str) -> FetchedPage:
         remaining = deadline - time.monotonic()
@@ -286,23 +234,19 @@ async def _crawl_static(job: dict, deadline: float, progress) -> list[dict]:
     return await _bfs(job, deadline, progress, fetch_one)
 
 
-_ENGINES = ("auto", "crawl4ai", "playwright", "static")
+_ENGINES = ("auto", "spider", "static")
 
 
 def select_engine(job: dict) -> str:
     requested = str(job.get("engine") or "auto").strip().lower()
+    if requested in ("crawl4ai", "playwright"):
+        requested = "auto"  # legacy job files from older worker versions
     if requested in _ENGINES and requested != "auto":
+        if requested == "spider" and importlib.util.find_spec("spider_rs") is None:
+            return "static"
         return requested
-    if requested not in _ENGINES:
-        requested = "auto"
-    browser = BrowserChoice.from_dict(job.get("browser"))
-    if browser.kind == "executable":
-        # Crawl4AI cannot launch by executable path; drive Playwright directly.
-        return "playwright" if importlib.util.find_spec("playwright") else "static"
-    if importlib.util.find_spec("crawl4ai"):
-        return "crawl4ai"
-    if importlib.util.find_spec("playwright"):
-        return "playwright"
+    if importlib.util.find_spec("spider_rs") is not None:
+        return "spider"
     return "static"
 
 
@@ -313,15 +257,13 @@ async def run_job(job: dict, progress=None) -> dict:
     errors: list[str] = []
     pages: list[dict] = []
     try:
-        if engine == "crawl4ai":
-            pages = await _crawl_crawl4ai(job, deadline, progress)
-        elif engine == "playwright":
-            pages = await _crawl_playwright(job, deadline, progress)
+        if engine == "spider":
+            pages = await _crawl_spider(job, deadline, progress)
         else:
             engine = "static"
             pages = await _crawl_static(job, deadline, progress)
     except Exception as exc:
-        # A browser engine failing (missing binary, version skew) must not
+        # A crawler/browser failure (missing binary, version skew) must not
         # lose the whole job when the static tier can still answer.
         errors.append(f"{engine}: {type(exc).__name__}: {exc}"[:300])
         if engine != "static":
@@ -363,4 +305,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

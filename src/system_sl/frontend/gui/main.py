@@ -2282,7 +2282,7 @@ def _run_research_check():
     """Verify B2 packaging: manifest present, crawler stack NOT bundled.
 
     The Deep Research worker is a separate downloadable binary, so in a
-    frozen main build crawl4ai/playwright/litellm must be absent — their
+    frozen main build crawl4ai/playwright/spider_rs/litellm must be absent — their
     presence would mean the payload leaked into the app artifact. In a
     source checkout their presence is normal (the research extra), so the
     absence assertion only applies when frozen.
@@ -2301,7 +2301,7 @@ def _run_research_check():
         status = worker_status()
         browser_label = detect_system_browser().label
         if getattr(sys, "frozen", False):
-            for module_name in ("crawl4ai", "playwright", "patchright", "litellm"):
+            for module_name in ("crawl4ai", "playwright", "patchright", "spider_rs", "litellm"):
                 if importlib.util.find_spec(module_name) is not None:
                     problems.append(f"{module_name} must not be bundled in the main app (B2)")
         configured_note = (

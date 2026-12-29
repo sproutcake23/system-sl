@@ -1,8 +1,8 @@
 """Run a Deep Research crawl through the standalone worker subprocess.
 
 The worker is a separate frozen binary (B2 packaging, see
-``services/research_installer.py``) so Crawl4AI/Playwright never enter the
-main application artifact and a browser crash or hang can be killed
+``services/research_installer.py``) so the Spider crawler/browser never
+enter the main application artifact and a browser crash or hang can be killed
 without touching the GUI. In a source checkout the same worker module runs
 under the current interpreter instead.
 
@@ -30,7 +30,6 @@ from pathlib import Path
 
 from system_sl.research.browser_detect import (
     BrowserChoice,
-    browsers_dir,
     detect_system_browser,
 )
 
@@ -220,7 +219,6 @@ def run_deep_research(
             job_path.write_text(json.dumps(job), encoding="utf-8")
 
             env = dict(os.environ)
-            env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir())
             log_handle = open(log_path, "wb")
             try:
                 process = subprocess.Popen(
