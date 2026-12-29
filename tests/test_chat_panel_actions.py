@@ -54,7 +54,7 @@ def panel(tmp_path, monkeypatch):
     memory_mod.close_checkpointer()
     model = _Model(replies=[])
 
-    def build_agent_for_model(_name, session_id=""):
+    def build_agent_for_model(_name, session_id="", config_override=None):
         agent = create_agent(
             model=model,
             tools=[],
@@ -441,36 +441,60 @@ def test_theme_change_mid_reply_redraws_when_the_turn_ends(panel):
     assert not widget._theme_redraw_pending
 
 
-def test_model_dropdown_separators_divide_the_groups(panel, monkeypatch):
+def test_model_dropdown_lists_every_provider_preset(panel, monkeypatch):
     widget, _app = panel
-    import system_sl.chatbot as chatbot_pkg
+    from system_sl.chatbot import model_catalog
 
-    monkeypatch.setattr(
-        chatbot_pkg, "get_preset_models",
-        lambda: [("Cloud A", "cloud-a"), ("Local dup", "local-1")],
-    )
+    monkeypatch.setattr(model_catalog, "get_all_model_caches", lambda: {})
     widget._discovery_running = False
-    widget._local_models = [("Local 1", "local-1"), ("Local 2", "local-2")]
+    widget._local_models = [("🦙 llama3.1", "llama3.1"), ("🦙 other", "local-2")]
 
     widget._populate_model_list()
 
     combo = widget.model_combo
+    choices = [
+        combo.itemData(i)
+        for i in range(combo.count())
+        if combo.itemData(i) is not None
+    ]
+    models = [choice.model for choice in choices]
+    # Active model + all 6 named preset defaults (currently "fake-model" is the
+    # active entry), plus the custom/configure action.
+    assert {
+        "fake-model",
+        "gemini-3.5-flash-lite",
+        "llama3.1",
+        "llama3.2-1b-instruct",
+        "anthropic/claude-3.5-sonnet",
+        "llama-3.1-70b-versatile",
+        "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
+    }.issubset(set(models))
+    # The local discovery row for llama3.1 wins over the Ollama preset row.
+    assert models.count("llama3.1") == 1
+    assert choices[models.index("llama3.1")].preset == "ollama"
+    assert any(choice.action == "configure" for choice in choices)
     texts = [combo.itemText(i) for i in range(combo.count())]
-    # Head entry, local group, preset group; "" marks a separator. The
-    # preset entry for local-1 is dropped as a duplicate.
-    assert texts[1:] == ["", "Local 1", "Local 2", "", "Cloud A"]
-    assert texts[0]
+    assert texts.count("") > 0
+    assert not any(
+        texts[i] == "" and texts[i + 1] == "" for i in range(len(texts) - 1)
+    )
 
 
 def test_model_dropdown_skips_separators_for_empty_groups(panel, monkeypatch):
     widget, _app = panel
-    import system_sl.chatbot as chatbot_pkg
+    from system_sl.chatbot import model_catalog
 
-    monkeypatch.setattr(chatbot_pkg, "get_preset_models", lambda: [])
+    monkeypatch.setattr(model_catalog, "get_all_model_caches", lambda: {})
+    monkeypatch.setattr(model_catalog, "preset_choices", lambda: [])
     widget._discovery_running = False
     widget._local_models = []
 
     widget._populate_model_list()
 
     combo = widget.model_combo
-    assert [combo.itemText(i) for i in range(combo.count())] == [combo.itemText(0)]
+    texts = [combo.itemText(i) for i in range(combo.count())]
+    # Active model, saved default, and custom/configure action, no empty groups.
+    assert texts[0] == "✦ fake-model"
+    assert texts.count("") == 2
+    assert any("(default)" in text for text in texts)
+    assert any("Custom" in text for text in texts)

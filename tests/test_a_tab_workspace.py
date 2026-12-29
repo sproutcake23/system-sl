@@ -405,6 +405,76 @@ def test_tab_menu_and_shortcuts(main_win, monkeypatch):
     _check_test_settings_has_no_daily_intel_section(main_win)
 
 
+def test_llm_ok_and_cancel_close_settings_tab_apply_does_not(main_win, monkeypatch):
+    """OK/Cancel close the embedded Settings tab; Apply saves and stays open."""
+    import system_sl.chatbot as chatbot_pkg
+    from system_sl.frontend.gui import toast as toast_mod
+    from system_sl.frontend.gui.settings_window import SettingsPane
+
+    workspace = _workspace(main_win)
+    main_win.open_settings(SettingsPane.LLM_TAB)
+    pane = workspace.get_page(SETTINGS)
+    assert isinstance(pane, SettingsPane)
+    assert pane.current_tab() == SettingsPane.LLM_TAB
+
+    saved = []
+    toasts = []
+    monkeypatch.setattr(chatbot_pkg, "validate_config", lambda cfg: [])
+    monkeypatch.setattr(
+        chatbot_pkg, "save_config", lambda cfg, **kw: saved.append((cfg, kw))
+    )
+    monkeypatch.setattr(
+        toast_mod, "show_saved_toast", lambda widget, message: toasts.append(message)
+    )
+
+    # Apply saves and shows the confirmation, but leaves Settings open.
+    assert pane.llm_page._on_apply() is True
+    assert len(saved) == 1
+    assert toasts == ["Settings saved"]
+    assert workspace._index_of_widget(pane) >= 0
+
+    # OK saves and closes the Settings tab.
+    pane.llm_page._on_accept()
+    assert len(saved) == 2
+    assert toasts == ["Settings saved", "Settings saved"]
+    assert workspace._index_of_widget(pane) < 0
+
+    # Cancel also closes without saving.
+    main_win.open_settings(SettingsPane.LLM_TAB)
+    pane = workspace.get_page(SETTINGS)
+    assert workspace._index_of_widget(pane) >= 0
+    pane.llm_page.finished.emit(False)
+    assert len(saved) == 2
+    assert workspace._index_of_widget(pane) < 0
+
+
+def test_saved_toast_is_non_modal_and_auto_dismisses(monkeypatch):
+    from shiboken6 import isValid
+    from system_sl.frontend.gui import toast as toast_mod
+    from system_sl.frontend.gui.toast import show_saved_toast
+
+    app = QApplication.instance() or QApplication([])
+    host = QLabel("Main window")
+    host.resize(600, 400)
+    host.show()
+
+    timers = []
+    monkeypatch.setattr(
+        toast_mod.QTimer,
+        "singleShot",
+        staticmethod(lambda ms, callback: timers.append((ms, callback))),
+    )
+    toast = show_saved_toast(host)
+    assert toast.isVisible()
+    assert "Settings saved" in "\n".join(
+        child.text() for child in toast.findChildren(QLabel)
+    )
+    assert len(timers) == 1 and timers[0][0] > 0
+    timers[0][1]()  # timer fires
+    app.processEvents()
+    assert not isValid(toast)
+
+
 def test_web_search_setting_lives_in_general_settings(main_win, monkeypatch):
     """The composer has no search toggle; General settings owns the opt-out."""
     import system_sl.chatbot as chatbot_mod

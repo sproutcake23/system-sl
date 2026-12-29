@@ -922,7 +922,22 @@ def _session_key(session_id: str | None) -> str:
     return session_id or ""
 
 
-def agent_is_cached(model_name: str, session_id: str = "") -> bool:
+def _agent_cache_key(
+    model_name: str, session_id: str = "", config_override=None
+) -> tuple[str, str, str, str]:
+    """Cache key including the provider/endpoint, not just the model name.
+
+    The same model id on two endpoints (e.g. a local server and OpenRouter)
+    must never share an LLM or its HTTP clients.
+    """
+    provider = getattr(config_override, "provider", "") or ""
+    base_url = getattr(config_override, "base_url", "") or ""
+    return (provider, base_url, model_name, _session_key(session_id))
+
+
+def agent_is_cached(
+    model_name: str, session_id: str = "", config_override=None
+) -> bool:
     """Return True when ``build_agent_for_model`` would be a cache hit.
 
     The chat panel uses this to decide whether building the agent for a turn
@@ -937,28 +952,37 @@ def agent_is_cached(model_name: str, session_id: str = "") -> bool:
     if not _agent_cache_lock.acquire(blocking=False):
         return False
     try:
-        return (model_name, _session_key(session_id)) in _agent_cache
+        return _agent_cache_key(model_name, session_id, config_override) in _agent_cache
     finally:
         _agent_cache_lock.release()
 
 
-def build_agent_for_model(model_name: str, session_id: str = ""):
+def build_agent_for_model(model_name: str, session_id: str = "", config_override=None):
     """Return ``(agent, llm)`` for ``model_name`` in conversation ``session_id``.
 
-    Built once per model *and* session and cached. The config file is checked
-    first on every call: if it was changed outside the app (another window, an
-    editor), all caches are dropped so the new settings take effect. The check
-    has to sit in front of the cache — inside a cached builder it would only
-    ever run on the first build.
+    Built once per model *and* session and cached. ``config_override`` lets a
+    single conversation use a different provider/base URL/key than the saved
+    global default without writing it to ``llm_config.json``. The config file
+    is checked first on every call: if it was changed outside the app (another
+    window, an editor), all caches are dropped so the new settings take effect.
+    The check has to sit in front of the cache — inside a cached builder it
+    would only ever run on the first build.
     """
     _maybe_reset_on_config_change()
-    key = (model_name, _session_key(session_id))
+    key = _agent_cache_key(model_name, session_id, config_override)
     with _agent_cache_lock:
         cached = _agent_cache.get(key)
     if cached is not None:
         return cached
 
     config = load_config()
+    if config_override is not None:
+        config = replace(
+            config,
+            provider=config_override.provider,
+            base_url=config_override.base_url,
+            api_key=config_override.api_key,
+        )
     # A model picked in the dropdown is a per-conversation override; it must
     # never be written into the saved default. Building the default this way
     # too gives it exactly one LLM per session (with session-owned clients).

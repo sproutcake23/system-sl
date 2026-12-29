@@ -323,12 +323,66 @@ def _default_model_for_provider(provider: str) -> str:
     return "llama3.1"
 
 
-def save_config(config: ChatConfig) -> None:
+# Environment variables that may hold an API key for a specific preset.
+_PROVIDER_KEY_ENV = {
+    "google": "GOOGLE_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "together": "TOGETHER_API_KEY",
+    "custom": "OPENAI_API_KEY",
+}
+
+
+def provider_secret_name(preset_key: str) -> str:
+    """Keyring secret name holding the API key for one provider preset."""
+    return f"{secure_storage.SECRET_LLM_API_KEY}:{preset_key}"
+
+
+def resolve_provider_api_key(
+    preset_key: str, base_config: "ChatConfig | None" = None
+) -> str:
+    """Resolve the API key to use when a conversation switches to ``preset_key``.
+
+    Local presets use their dummy key. Cloud presets look for a key stored for
+    that provider (saved by ``save_config``), then the matching provider's
+    environment variable; ``LLM_API_KEY`` is an explicit global override. The
+    active key is only reused when ``base_config`` already targets the same
+    provider and endpoint, so an OpenRouter key is never sent to Google.
+    """
+    from system_sl.chatbot.presets import get_preset
+
+    preset = get_preset(preset_key)
+    if preset is None:
+        return ""
+    if preset_key in ("ollama", "lm_studio"):
+        return preset.api_key
+    explicit = os.environ.get("LLM_API_KEY")
+    if explicit:
+        return explicit
+    scoped = secure_storage.get_secret(provider_secret_name(preset_key))
+    if scoped:
+        return scoped
+    env_var = _PROVIDER_KEY_ENV.get(preset_key, "")
+    env_key = os.environ.get(env_var, "") if env_var else ""
+    if env_key:
+        return env_key
+    if (
+        base_config is not None
+        and base_config.provider == preset.provider
+        and base_config.base_url == preset.base_url
+    ):
+        return base_config.api_key
+    return ""
+
+
+def save_config(config: ChatConfig, *, preset_key: str | None = None) -> None:
     """Save configuration to ~/.config/system-sl/llm_config.json.
 
     Non-secret fields (provider, base_url, system_model) are written to the
     config file. The API key is stored separately in the system keyring so it
-    is never written to disk in plaintext.
+    is never written to disk in plaintext. When ``preset_key`` is given, the
+    key is also stored under a provider-scoped secret so switching presets in
+    the chat dropdown can reuse it later.
     """
     path = get_tasks_file_path(CONFIG_FILENAME)
     try:
@@ -361,6 +415,12 @@ def save_config(config: ChatConfig) -> None:
         # Clearing the key must actually clear it, otherwise switching to an
         # endpoint that needs no key keeps the previous provider's secret.
         secure_storage.delete_secret(secure_storage.SECRET_LLM_API_KEY)
+    if preset_key and preset_key != "custom" and preset_key not in ("ollama", "lm_studio"):
+        scoped = provider_secret_name(preset_key)
+        if config.api_key:
+            secure_storage.set_secret(scoped, config.api_key)
+        else:
+            secure_storage.delete_secret(scoped)
 
     # Update the tracked mtime so our own write doesn't trigger a false
     # "external change" detection.
@@ -396,6 +456,29 @@ def get_model_cache(provider: str, max_age_seconds: int = CACHE_TTL_SECONDS) -> 
     """Load cached models for a provider if not expired."""
     path = get_config_path()
     return load_model_cache(path, provider, max_age_seconds)
+
+
+def get_all_model_caches(
+    max_age_seconds: int = CACHE_TTL_SECONDS,
+) -> dict[str, list[ModelInfo]]:
+    """Load every non-expired cached model list, keyed by provider."""
+    path = get_config_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    caches = data.get("model_cache")
+    if not isinstance(caches, dict):
+        return {}
+    result: dict[str, list[ModelInfo]] = {}
+    for provider, cache in caches.items():
+        if not isinstance(provider, str) or not isinstance(cache, dict):
+            continue
+        models = load_model_cache(path, provider, max_age_seconds)
+        if models:
+            result[provider] = models
+    return result
 
 
 def set_model_cache(provider: str, models: list[ModelInfo]) -> None:

@@ -38,6 +38,7 @@ class SettingsPane(QWidget):
     LLM_TAB = 1
 
     llm_saved = Signal()
+    close_requested = Signal()
 
     def __init__(self, general_page: QWidget, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -65,11 +66,19 @@ class SettingsPane(QWidget):
         top = self.window()
         if isinstance(top, QDialog):
             top.accept() if ok else top.reject()
+        else:
+            self.close_requested.emit()
 
     def set_current_tab(self, index: int) -> None:
         """Show a tab, loading the LLM form freshly on each visit."""
         self.llm_page.reload()
         self.tabs.setCurrentIndex(index)
+
+    def select_llm_preset(self, preset_key: str) -> None:
+        """Pre-select a provider preset in the LLM form."""
+        idx = self.llm_page.preset_combo.findData(preset_key)
+        if idx >= 0:
+            self.llm_page.preset_combo.setCurrentIndex(idx)
 
     def current_tab(self) -> int:
         return self.tabs.currentIndex()

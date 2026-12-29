@@ -549,6 +549,9 @@ class MainWindow(QMainWindow):
             panel.settings_requested.connect(
                 lambda: self.open_settings(SettingsPane.LLM_TAB)
             )
+            panel.settings_preset_requested.connect(
+                lambda key: self.open_settings(SettingsPane.LLM_TAB, preset_key=key)
+            )
             panel.goals_changed.connect(self._on_goals_changed)
             panel.busy_changed.connect(self._on_chat_busy_changed)
             return panel
@@ -586,6 +589,7 @@ class MainWindow(QMainWindow):
         if kind == SETTINGS:
             pane = SettingsPane(self._general_settings(), self)
             pane.llm_saved.connect(self._on_llm_saved)
+            pane.close_requested.connect(self._close_settings_tab)
             pane.set_llm_available(
                 not any(p.is_busy() for p in self.tab_workspace.chat_panels())
             )
@@ -600,6 +604,10 @@ class MainWindow(QMainWindow):
             # One global agent reload is enough; the other panels only need to
             # drop their local session and repopulate their model dropdowns.
             panel.reload_llm_settings(reload_global=index == 0)
+
+    def _close_settings_tab(self) -> None:
+        """Close the embedded Settings tab when the LLM form's OK/Cancel is hit."""
+        self.tab_workspace.close_page(SETTINGS)
 
     def _on_chat_busy_changed(self, _busy: bool) -> None:
         busy = any(p.is_busy() for p in self.tab_workspace.chat_panels())
@@ -1425,9 +1433,15 @@ class MainWindow(QMainWindow):
             ),
         )
 
-    def open_settings(self, tab: int = SettingsPane.GENERAL_TAB) -> None:
+    def open_settings(
+        self, tab: int = SettingsPane.GENERAL_TAB, *, preset_key: str | None = None
+    ) -> None:
         """Focus the Settings tab (and optionally the LLM page within it)."""
         self.tab_workspace.open_or_focus(SETTINGS, settings_tab=tab)
+        if preset_key:
+            pane = self.tab_workspace.get_page(SETTINGS)
+            if pane is not None and hasattr(pane, "select_llm_preset"):
+                pane.select_llm_preset(preset_key)
         self.raise_()
         self.activateWindow()
 
