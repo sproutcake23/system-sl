@@ -22,29 +22,29 @@ try:
 except Exception:  # pragma: no cover - optional dependency
     pillow_heif = None
 
-# The default (System dark) palette: calm Slate Navy with a muted steel-blue accent.
+# The default (System dark) palette: navy-shifted Petrol with a steel-blue data accent.
 DEFAULT_TOKENS = {
-    "sys_color_background": "#0f1319",
-    "sys_color_surface": "#171d27",
-    "sys_color_surface_raised": "#1c2430",
-    "sys_color_border": "#2f3a4a",
-    "sys_color_border_muted": "#262f3d",
+    "sys_color_background": "#08151c",
+    "sys_color_surface": "#10232c",
+    "sys_color_surface_raised": "#162e38",
+    "sys_color_border": "#2a4b57",
+    "sys_color_border_muted": "#1d3a44",
     "sys_color_primary": "#6ea8e5",
-    "sys_color_primary_light": "#82b5ea",
+    "sys_color_primary_light": "#8cc3f2",
     "sys_color_primary_dim": "rgba(110, 168, 229, 0.13)",
     "sys_color_primary_hover": "rgba(110, 168, 229, 0.19)",
     "sys_color_primary_pressed": "rgba(110, 168, 229, 0.28)",
-    "sys_color_text_main": "#eef2f8",
-    "sys_color_text_secondary": "#98a8be",
-    "sys_color_text_highlight": "#a3c9f2",
-    "sys_color_text_muted": "#65768d",
-    "sys_color_on_primary": "#09131f",
-    "sys_color_button_text": "#a3c9f2",
+    "sys_color_text_main": "#eef7fa",
+    "sys_color_text_secondary": "#a1c1cc",
+    "sys_color_text_highlight": "#8cc3f2",
+    "sys_color_text_muted": "#71949f",
+    "sys_color_on_primary": "#071820",
+    "sys_color_button_text": "#8cc3f2",
     "sys_color_success": "#4ade80",
-    "sys_color_alert": "#f47c7c",
-    "sys_color_on_alert": "#1a0d0d",
-    "sys_color_disabled_surface": "rgba(255, 255, 255, 0.03)",
-    "sys_color_selection_text": "#eef2f8",
+    "sys_color_alert": "#ff6b8a",
+    "sys_color_on_alert": "#1a080f",
+    "sys_color_disabled_surface": "rgba(150, 210, 230, 0.03)",
+    "sys_color_selection_text": "#eef7fa",
 }
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif",
