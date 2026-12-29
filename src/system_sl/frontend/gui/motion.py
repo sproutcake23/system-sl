@@ -3,6 +3,13 @@
 All animations are short (150-200ms, ``QEasingCurve.OutCubic``) and are
 short-circuited when running offscreen, when the OS requests reduced motion,
 or when the in-app "Reduce motion" preference is enabled.
+
+Qt animations created without a parent or a retained Python reference can be
+garbage-collected before ``finished`` fires, leaving effects (such as a
+``QGraphicsOpacityEffect`` at opacity 0.0) stuck on the widget. Every animation
+here is parented to its target *and* tracked in ``_ACTIVE_ANIMATIONS`` until it
+finishes; ``animate_width`` also arms a safety fallback timer so geometry can
+never remain mid-transition.
 """
 
 from __future__ import annotations
@@ -11,12 +18,12 @@ import os
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QObject,
     QParallelAnimationGroup,
     QPropertyAnimation,
     QSettings,
     QTimer,
     Qt,
-    QObject,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,6 +35,48 @@ from PySide6.QtWidgets import (
 REDUCE_MOTION_KEY = "reduce_motion"
 DEFAULT_DURATION_MS = 180
 _TOAST_OBJECT_NAME = "appToast"
+
+# Strong references to running animations (keyed by target object id).
+_ACTIVE_ANIMATIONS: set[QObject] = set()
+_TARGET_ANIMATIONS: dict[int, set[QObject]] = {}
+
+
+def _cancel_for_target(target: QObject) -> None:
+    for existing in list(_TARGET_ANIMATIONS.get(id(target), ())):
+        try:
+            existing.stop()
+        except RuntimeError:
+            pass
+        _forget(existing)
+
+
+def _forget(animation: QObject) -> None:
+    _ACTIVE_ANIMATIONS.discard(animation)
+    for key in list(_TARGET_ANIMATIONS):
+        group = _TARGET_ANIMATIONS.get(key)
+        if group is None:
+            continue
+        group.discard(animation)
+        if not group:
+            _TARGET_ANIMATIONS.pop(key, None)
+    # Children of a QParallelAnimationGroup are tracked with their target widget.
+    parent = animation.parent()
+    if isinstance(parent, QParallelAnimationGroup):
+        _forget(parent)
+
+
+def _track(animation: QObject, target: QObject, on_finished=None) -> None:
+    """Cancel prior animations on ``target`` and keep this one alive."""
+    _cancel_for_target(target)
+    _ACTIVE_ANIMATIONS.add(animation)
+    _TARGET_ANIMATIONS.setdefault(id(target), set()).add(animation)
+
+    def _done() -> None:
+        _forget(animation)
+        if on_finished is not None:
+            on_finished()
+
+    animation.finished.connect(_done)
 
 
 def motion_enabled(settings: QSettings | None = None) -> bool:
@@ -65,57 +114,87 @@ def animate_property(
         if on_finished is not None:
             on_finished()
         return None
-    animation = QPropertyAnimation(target, property_name)
+    animation = QPropertyAnimation(target, property_name, target)
     animation.setDuration(duration_ms)
     animation.setEasingCurve(QEasingCurve.Type.OutCubic)
     animation.setEndValue(end_value)
-    if on_finished is not None:
-        animation.finished.connect(on_finished)
+    _track(animation, target, on_finished)
     animation.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
     return animation
 
 
 def animate_width(
-    widget: QWidget, end_width: int, on_finished=None, duration_ms: int = DEFAULT_DURATION_MS
+    widget: QWidget,
+    end_width: int,
+    on_finished=None,
+    duration_ms: int = DEFAULT_DURATION_MS,
 ) -> None:
     """Smoothly resize a sidebar-like widget, or apply immediately."""
-    if not motion_enabled():
+    applied = False
+
+    def _apply_final() -> None:
+        nonlocal applied
+        if applied:
+            return
+        applied = True
         widget.setMinimumWidth(end_width)
         widget.setMaximumWidth(end_width)
         if on_finished is not None:
             on_finished()
+
+    if not motion_enabled():
+        _apply_final()
         return
+
     start = widget.width()
-    group = QParallelAnimationGroup()
+    group = QParallelAnimationGroup(widget)
     for prop in (b"minimumWidth", b"maximumWidth"):
-        animation = QPropertyAnimation(widget, prop)
+        animation = QPropertyAnimation(widget, prop, group)
         animation.setDuration(duration_ms)
         animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         animation.setStartValue(start)
         animation.setEndValue(end_width)
         group.addAnimation(animation)
-    if on_finished is not None:
-        group.finished.connect(on_finished)
+    _track(group, widget, _apply_final)
     group.start(QParallelAnimationGroup.DeletionPolicy.DeleteWhenStopped)
+
+    # Safety net: even if Qt drops the animation or the event loop stalls,
+    # the widget always reaches its exact target geometry.
+    fallback = QTimer(widget)
+    fallback.setSingleShot(True)
+    fallback.timeout.connect(lambda: (group.stop(), _apply_final()))
+    fallback.start(duration_ms + 150)
 
 
 def fade_in(widget: QWidget, duration_ms: int = DEFAULT_DURATION_MS) -> None:
-    """Subtle opacity fade-in for an active pane or newly shown widget."""
+    """Subtle opacity fade-in with guaranteed cleanup of the opacity effect."""
     if not motion_enabled():
         return
     effect = QGraphicsOpacityEffect(widget)
     widget.setGraphicsEffect(effect)
     effect.setOpacity(0.0)
+    finished = False
 
-    def _cleanup():
+    def _cleanup() -> None:
+        nonlocal finished
+        if finished:
+            return
+        finished = True
+        # Never leave a partially transparent effect on a content pane.
+        effect.setOpacity(1.0)
         widget.setGraphicsEffect(None)
 
-    animation = QPropertyAnimation(effect, b"opacity")
+    animation = QPropertyAnimation(effect, b"opacity", widget)
     animation.setDuration(duration_ms)
     animation.setEasingCurve(QEasingCurve.Type.OutCubic)
     animation.setEndValue(1.0)
-    animation.finished.connect(_cleanup)
+    _track(animation, widget, _cleanup)
     animation.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    fallback = QTimer(widget)
+    fallback.setSingleShot(True)
+    fallback.timeout.connect(_cleanup)
+    fallback.start(duration_ms + 150)
 
 
 class ToastLabel(QLabel):
@@ -155,6 +234,8 @@ class ToastLabel(QLabel):
         if motion_enabled():
             self.setWindowOpacity(0.0)
             animate_property(self, b"windowOpacity", 1.0, 160)
+        else:
+            self.setWindowOpacity(1.0)
         self._timer.start(self._duration_ms)
 
     def dismiss(self) -> None:
