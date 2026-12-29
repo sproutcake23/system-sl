@@ -24,6 +24,7 @@ from system_sl.chatbot.memory import (
     rewind_before,
 )
 from system_sl.chatbot.usage import TokenUsage, usage_from_message, merge_usage
+from system_sl.chatbot.tool_markup import ToolMarkupFilter, sanitize_tool_markup
 
 from langsmith import uuid7
 
@@ -314,18 +315,20 @@ class ChatSession:
                     for block in content:
                         if isinstance(block, dict) and block.get("type") == "text":
                             text_parts.append(block.get("text", ""))
-                    return "".join(text_parts)  # Merges all text blocks into one clean string
+                    # Merges all text blocks into one clean string, hiding any
+                    # raw tool-call markup a weak model leaked into the answer.
+                    return sanitize_tool_markup("".join(text_parts))
 
                 # CASE 2: Content is already a standard direct string
                 if isinstance(content, str):
-                    return content
+                    return sanitize_tool_markup(content)
 
             # CASE 3: Fallback check if the message structure parsed as a raw dictionary primitive
             elif isinstance(last_message, dict) and 'content' in last_message:
                 content = last_message['content']
                 if isinstance(content, list) and len(content) > 0:
-                    return str(content[0].get('text', ''))
-                return str(content)
+                    return sanitize_tool_markup(str(content[0].get('text', '')))
+                return sanitize_tool_markup(str(content))
 
         return "[The System failed to reply]"
 
@@ -368,6 +371,7 @@ class ChatSession:
         # delta, OpenAI's single usage chunk); output after it adds up.
         last_prompt = 0
         last_output = 0
+        tool_markup_filter = ToolMarkupFilter()
         try:
             for chunk, metadata in self.agent.stream(
                 {"messages": formatted_messages},
@@ -416,7 +420,13 @@ class ChatSession:
 
                 text = _content_text(chunk.content)
                 if text:
-                    yield "content", text
+                    safe = tool_markup_filter.feed(text)
+                    if safe:
+                        yield "content", safe
+
+            tail = tool_markup_filter.flush()
+            if tail:
+                yield "content", tail
 
             if reported is not None:
                 self.last_usage = reported

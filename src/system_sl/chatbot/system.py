@@ -40,7 +40,7 @@ from system_sl.utils import (
     get_tasks_file_path,
 )
 
-from system_sl.chatbot.system_prompts import SYSTEM_MENTOR_PROMPT
+from system_sl.chatbot.system_prompts import build_system_prompt
 from system_sl.chatbot.deep_research import run_deep_research
 from system_sl.chatbot.web_fetch import run_web_fetch
 from system_sl.chatbot.web_search import run_web_search
@@ -931,12 +931,6 @@ def build_agent_for_model(model_name: str, session_id: str = ""):
     else:
         llm = create_llm_from_config(override)
 
-    # Build system prompt with optional addendum
-    system_prompt = SYSTEM_MENTOR_PROMPT
-    addendum = config.system_prompt_addendum.strip()
-    if addendum:
-        system_prompt += "\n\n--- Additional Instructions ---\n" + addendum
-
     tools = list(SYSTEM_TOOLS)
     # getattr: config-like objects predating these toggles mean "off".
     web_enabled = bool(getattr(config, "web_search_enabled", False))
@@ -947,6 +941,12 @@ def build_agent_for_model(model_name: str, session_id: str = ""):
         tools.append(web_fetch)
     if research_enabled:
         tools.append(deep_research)
+    # Only describe the tools that are actually bound for this session.
+    system_prompt = build_system_prompt(
+        web_search_enabled=web_enabled,
+        deep_research_enabled=research_enabled,
+        addendum=config.system_prompt_addendum,
+    )
 
     agent = create_agent(
         model=llm,
