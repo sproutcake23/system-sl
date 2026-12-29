@@ -7,12 +7,10 @@ import io
 import json
 import os
 import stat
-import sys
 import tarfile
 import tempfile
 import threading
 import time
-import types
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -182,10 +180,8 @@ def test_research_worker_ssrf_engine_and_deadline_guards(monkeypatch):
     from system_sl.research import worker
     from system_sl.research.page_fetch import FetchedPage
 
-    # Non-public result is dropped.
+    # Non-public results are dropped by the final-url guard in _bfs.
     monkeypatch.setattr(worker, "is_public_url_bounded", lambda url: "127.0.0.1" not in url)
-    bad_result = SimpleNamespace(success=True, url="http://127.0.0.1/admin", markdown="secret", metadata={})
-    assert worker._result_page(bad_result, 500) is None
 
     # Redirect to non-public final_url is dropped in _bfs.
     async def fake_redirect_fetch(url):
@@ -208,35 +204,20 @@ def test_research_worker_ssrf_engine_and_deadline_guards(monkeypatch):
     # Static fallback receives remaining deadline rather than a fresh +60s budget.
     captured = {}
 
-    async def fail_playwright(_job, _deadline, _progress):
-        raise RuntimeError("pw down")
+    async def fail_spider(_job, _deadline, _progress):
+        raise RuntimeError("spider down")
 
     async def capture_static(_job, dl, _progress):
         captured["deadline"] = dl
         return []
 
-    monkeypatch.setattr(worker, "_crawl_playwright", fail_playwright)
+    monkeypatch.setattr(worker, "select_engine", lambda job: "spider")
+    monkeypatch.setattr(worker, "_crawl_spider", fail_spider)
     monkeypatch.setattr(worker, "_crawl_static", capture_static)
     start = time.monotonic()
-    asyncio.run(worker.run_job({"engine": "playwright", "timeout_s": 12, "seeds": []}))
+    asyncio.run(worker.run_job({"engine": "spider", "timeout_s": 12, "seeds": []}))
     assert captured["deadline"] <= start + 15
 
-    # Crawl4AI pre-fetch filter chain blocks non-public URLs.
-    class FakeURLFilter:
-        pass
-
-    class FakeFilterChain:
-        def __init__(self, filters):
-            self.filters = filters
-
-    fake_filters_mod = types.ModuleType("crawl4ai.deep_crawling.filters")
-    fake_filters_mod.URLFilter = FakeURLFilter
-    fake_filters_mod.FilterChain = FakeFilterChain
-    monkeypatch.setitem(sys.modules, "crawl4ai.deep_crawling.filters", fake_filters_mod)
-    chain = worker._build_crawl4ai_filter_chain()
-    assert chain is not None
-    assert chain.filters[0].apply("https://example.com/") is True
-    assert chain.filters[0].apply("http://127.0.0.1/") is False
 
 
 def test_research_installer_safe_join_skip_and_restore(tmp_path, monkeypatch):

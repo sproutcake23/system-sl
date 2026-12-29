@@ -7,8 +7,8 @@
 # published as a release asset. The main app downloads it on first Deep
 # Research use (services/research_installer.py) — it is deliberately NOT
 # part of the main binary/AppImage. No browser is bundled either: the
-# worker drives a system Chrome/Edge/Chromium, or downloads headless
-# Chromium via Playwright into the per-user data dir on first use.
+# worker drives a system Chrome/Edge/Chromium, or an optional verified
+# Chrome Headless Shell download in the per-user data dir on first use.
 
 import os
 import sys
@@ -43,7 +43,11 @@ EXCLUDED_PACKAGES = [
     "torch",
     "sentence_transformers",
     "transformers",
-    "patchright",  # undetected mode is out of scope for the worker build
+    "patchright",
+    "crawl4ai",
+    "playwright",
+    "litellm",
+    "unclecode-litellm",
     # intel.summaries lazy-imports the chatbot LLM factory; the worker
     # never uses summaries, so keep the whole LLM stack out of the bundle.
     "langchain",
@@ -54,7 +58,9 @@ EXCLUDED_PACKAGES = [
     "langsmith",
 ]
 
-for package in ("crawl4ai", "playwright", "certifi"):
+datas.append((str(ROOT / "packaging/research/browser_manifest.json"), "research"))
+
+for package in ("spider_rs", "certifi"):
     try:
         package_datas, package_binaries, package_imports = collect_all(package)
     except Exception as exc:  # pragma: no cover - build-time only

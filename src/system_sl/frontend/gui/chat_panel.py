@@ -252,6 +252,40 @@ class _ResearchWorkerInstallWorker(QObject):
             self.failed.emit(f"{type(e).__name__}: {e}")
 
 
+class _ResearchBrowserInstallWorker(QObject):
+    """Background thread body for the optional Chrome Headless Shell download."""
+
+    finished = Signal(str)
+    failed = Signal(str)
+    progress = Signal(int, int)
+
+    def __init__(self):
+        super().__init__()
+        import threading
+
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self):
+        from system_sl.research.browser_install import (
+            BrowserInstallError,
+            ensure_browser_installed,
+        )
+
+        try:
+            path = ensure_browser_installed(
+                progress_cb=lambda done, total: self.progress.emit(done, total or 0),
+                cancel_event=self._cancel_event,
+            )
+            self.finished.emit(str(path))
+        except BrowserInstallError as e:
+            self.failed.emit(str(e))
+        except Exception as e:
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
 class _ClickableLabel(QLabel):
     """A label that reports left clicks.
 
@@ -1795,6 +1829,9 @@ class ChatPanel(QWidget):
         self._research_thread: QThread | None = None
         self._research_worker: _ResearchWorkerInstallWorker | None = None
         self._research_dialog: QProgressDialog | None = None
+        self._browser_worker: _ResearchBrowserInstallWorker | None = None
+        self._browser_thread: QThread | None = None
+        self._browser_dialog: QProgressDialog | None = None
         self.research_btn = QPushButton()
         self.research_btn.setIcon(get_icon("research"))
         self.research_btn.setFixedWidth(36)
@@ -2643,6 +2680,113 @@ class ChatPanel(QWidget):
         # The session holds an agent built with the previous tool set.
         self._session = None
         self._update_research_button_tooltip()
+        if checked:
+            self._maybe_offer_browser_download()
+
+    def _maybe_offer_browser_download(self) -> None:
+        """Offer the optional headless-shell download when no Chromium exists."""
+        from system_sl.chatbot import load_config
+        from system_sl.research import browser_install, browser_detect, browser_launch
+
+        if self._browser_worker is not None:
+            return
+        choice = browser_detect.detect_system_browser()
+        override = str(getattr(load_config(), "research_browser_executable", "") or "").strip()
+        if override:
+            choice = browser_detect.BrowserChoice(
+                kind="executable", executable_path=override, label=f"Configured browser ({override})"
+            )
+        if browser_launch.resolve_browser_executable(choice) is not None:
+            return
+        info = browser_install.browser_status()
+        if not info["configured"] or info["installed"]:
+            return
+        size = info.get("download_size")
+        size_text = f" (~{size / (1024 * 1024):.0f} MB)" if size else ""
+        answer = QMessageBox.question(
+            self,
+            "Download optional browser?",
+            "No Chromium-family browser (Chrome, Chromium, Brave, Edge) was found. "
+            "Deep Research still works on ordinary web pages, but JavaScript-heavy "
+            "pages need one.\n\nDownload Chrome Headless Shell"
+            f"{size_text} now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._start_research_browser_download()
+
+    def _start_research_browser_download(self) -> None:
+        self._browser_worker = _ResearchBrowserInstallWorker()
+        self._browser_thread = QThread(self)
+        self._browser_worker.moveToThread(self._browser_thread)
+        self._browser_thread.started.connect(self._browser_worker.run)
+        self._browser_worker.finished.connect(self._on_research_browser_ready)
+        self._browser_worker.failed.connect(self._on_research_browser_failed)
+        self._browser_worker.progress.connect(self._on_research_browser_progress)
+        self._browser_worker.finished.connect(self._browser_thread.quit)
+        self._browser_worker.failed.connect(self._browser_thread.quit)
+        thread = self._browser_thread
+        thread.finished.connect(lambda: self._cleanup_research_browser_thread(thread))
+        dialog = QProgressDialog(
+            "Downloading Chrome Headless Shell...", "Cancel", 0, 0, self
+        )
+        dialog.setWindowTitle("Deep Research browser")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._browser_worker.cancel)
+        dialog.show()
+        self._browser_dialog = dialog
+        self._browser_thread.start()
+
+    def _on_research_browser_progress(self, done: int, total: int) -> None:
+        if self.sender() is not self._browser_worker or self._browser_dialog is None:
+            return
+        if total > 0:
+            self._browser_dialog.setMaximum(total)
+            self._browser_dialog.setValue(done)
+        else:
+            self._browser_dialog.setMaximum(0)
+
+    def _close_research_browser_dialog(self) -> None:
+        if self._browser_dialog is not None:
+            self._browser_dialog.close()
+            self._browser_dialog.deleteLater()
+            self._browser_dialog = None
+
+    def _on_research_browser_ready(self, _path: str) -> None:
+        if self.sender() is not self._browser_worker:
+            return
+        self._close_research_browser_dialog()
+        self._update_research_button_tooltip()
+        QMessageBox.information(
+            self,
+            "Optional browser ready",
+            "Chrome Headless Shell is installed. Deep Research can now render "
+            "JavaScript-heavy pages.",
+        )
+
+    def _on_research_browser_failed(self, error: str) -> None:
+        if self.sender() is not self._browser_worker:
+            return
+        self._close_research_browser_dialog()
+        if "cancel" in error.lower():
+            QMessageBox.information(
+                self, "Deep Research browser", "Browser download cancelled."
+            )
+        else:
+            QMessageBox.warning(self, "Optional browser download failed", error)
+
+    def _cleanup_research_browser_thread(self, thread: QThread | None = None) -> None:
+        if thread is not None and thread is not self._browser_thread:
+            return
+        self._close_research_browser_dialog()
+        if self._browser_worker is not None:
+            self._browser_worker.deleteLater()
+            self._browser_worker = None
+        if self._browser_thread is not None:
+            self._browser_thread.deleteLater()
+            self._browser_thread = None
 
     def _ensure_research_worker_prompt(self) -> bool:
         """True if a worker is runnable now; otherwise prompt/download and False."""
@@ -2729,6 +2873,7 @@ class ChatPanel(QWidget):
         self._session = None
         self.research_btn.setChecked(True)
         self._update_research_button_tooltip()
+        self._maybe_offer_browser_download()
         QMessageBox.information(
             self,
             "Deep Research ready",
