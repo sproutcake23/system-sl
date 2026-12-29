@@ -3566,8 +3566,14 @@ class BatchProposalDialog(QDialog):
         self._original_tasks = tasks
         self._existing_titles = {str(task.get("title", "")) for task in load_tasks()}
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
+        dialog_layout = QVBoxLayout(self)
+        dialog_layout.setContentsMargins(12, 12, 12, 12)
+        card = QFrame()
+        card.setObjectName("dialogCard")
+        self._dialog_card = card
+        dialog_layout.addWidget(card)
+        root = QVBoxLayout(card)
+        root.setContentsMargins(10, 10, 10, 10)
         root.setSpacing(8)
 
         # Header label
@@ -3679,10 +3685,13 @@ class BatchProposalDialog(QDialog):
         from system_sl.frontend.gui.theme import derive_tokens
 
         self.setStyleSheet(get_dialog_stylesheet(tokens))
-        effect = self.graphicsEffect()
+        # Shadow lives on the inner elevated card, which has 12px of dialog
+        # margin around it, so it never clips without WA_TranslucentBackground.
+        card = self._dialog_card
+        effect = card.graphicsEffect()
         if not isinstance(effect, QGraphicsDropShadowEffect):
-            effect = QGraphicsDropShadowEffect(self)
-            self.setGraphicsEffect(effect)
+            effect = QGraphicsDropShadowEffect(card)
+            card.setGraphicsEffect(effect)
         effect.setBlurRadius(18)
         effect.setXOffset(0)
         effect.setYOffset(6)
@@ -3809,8 +3818,14 @@ class GoalBatchProposalDialog(QDialog):
             existing_texts = {g.text.casefold() for g in load_goals()}
         self._existing_texts = {str(t).strip().casefold() for t in existing_texts}
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
+        dialog_layout = QVBoxLayout(self)
+        dialog_layout.setContentsMargins(12, 12, 12, 12)
+        card = QFrame()
+        card.setObjectName("dialogCard")
+        self._dialog_card = card
+        dialog_layout.addWidget(card)
+        root = QVBoxLayout(card)
+        root.setContentsMargins(10, 10, 10, 10)
         root.setSpacing(8)
 
         self._header = QLabel(f"Review {len(goals)} goal(s) extracted from the document:")
@@ -3916,10 +3931,13 @@ class GoalBatchProposalDialog(QDialog):
         from system_sl.frontend.gui.theme import derive_tokens
 
         self.setStyleSheet(get_dialog_stylesheet(tokens))
-        effect = self.graphicsEffect()
+        # Shadow lives on the inner elevated card, which has 12px of dialog
+        # margin around it, so it never clips without WA_TranslucentBackground.
+        card = self._dialog_card
+        effect = card.graphicsEffect()
         if not isinstance(effect, QGraphicsDropShadowEffect):
-            effect = QGraphicsDropShadowEffect(self)
-            self.setGraphicsEffect(effect)
+            effect = QGraphicsDropShadowEffect(card)
+            card.setGraphicsEffect(effect)
         effect.setBlurRadius(18)
         effect.setXOffset(0)
         effect.setYOffset(6)
