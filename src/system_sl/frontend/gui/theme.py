@@ -435,6 +435,55 @@ def _checkmark_uri(color: str) -> str:
         return f"url(data:image/svg+xml;base64,{encoded})"
 
 
+def _render_close_png(color: str) -> bytes | None:
+    """Paint a small monochrome xmark for native ``QTabBar::close-button``."""
+    try:
+        from PySide6.QtCore import QBuffer, QIODevice, QPoint, Qt
+        from PySide6.QtGui import QColor, QImage, QPainter, QPen
+
+        image = QImage(16, 16, QImage.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor(color))
+        pen.setWidth(2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.drawLine(QPoint(4, 4), QPoint(12, 12))
+        painter.drawLine(QPoint(12, 4), QPoint(4, 12))
+        painter.end()
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "PNG")
+        return bytes(buffer.data())
+    except Exception:
+        return None
+
+
+def _close_icon_uri(color: str) -> str:
+    """Stylesheet URL for the themed tab close xmark (file cache, not data URI)."""
+    png = _render_close_png(color)
+    if png is not None:
+        try:
+            import hashlib
+            import os
+            import tempfile
+            from pathlib import Path
+
+            digest = hashlib.sha256(png).hexdigest()[:16]
+            cache_dir = Path(tempfile.gettempdir()) / "system-sl-checkboxes"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            target = cache_dir / f"close-{digest}.png"
+            if not target.is_file():
+                staging = cache_dir / f".close-{digest}.{os.getpid()}.tmp"
+                staging.write_bytes(png)
+                os.replace(staging, target)
+            return f"url({target.as_posix()})"
+        except Exception:
+            pass
+    return "none"
+
+
 def _tick_points():
     from PySide6.QtCore import QPoint
 
@@ -593,6 +642,30 @@ QTabWidget#mainTabs > QTabBar::tab:selected {{
     font-weight: 600;
 }}
 
+/* Native QTabBar close button: explicitly themed to never leak Qt's grey/red default. */
+QTabBar::close-button {{
+    image: {_close_icon_uri(t['sys_color_text_muted'])};
+    subcontrol-position: right;
+    width: 16px;
+    height: 16px;
+    margin-right: 4px;
+    border: none;
+    background-color: transparent;
+    border-radius: 4px;
+}}
+QTabBar::close-button:hover {{
+    image: {_close_icon_uri(t['sys_color_text_main'])};
+    background-color: {t['sys_color_primary_soft']};
+}}
+QTabBar::close-button:selected {{
+    image: {_close_icon_uri(t['sys_color_text_secondary'])};
+    background-color: transparent;
+}}
+QTabBar::close-button:selected:hover {{
+    image: {_close_icon_uri(t['sys_color_text_main'])};
+    background-color: {t['sys_color_primary_soft']};
+}}
+
 /* Themed close button supplied by the tab workspace (qtawesome xmark). */
 QToolButton#tabClose {{
     background-color: transparent;
@@ -608,6 +681,16 @@ QToolButton#tabClose:hover {{
 QToolButton#tabClose:pressed {{
     background-color: {t['sys_color_primary_hover']};
     border-radius: 4px;
+}}
+
+/* Overflow scroll buttons for long tab strips. */
+QTabWidget#mainTabs > QTabBar::scroller {{
+    background-color: transparent;
+}}
+QToolButton#mainTabs_scroller {{
+    background-color: {t['sys_color_surface']};
+    border: none;
+    color: {t['sys_color_text_secondary']};
 }}
 
 QToolButton#tabAdd {{
