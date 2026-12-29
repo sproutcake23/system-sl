@@ -729,8 +729,18 @@ class MainWindow(QMainWindow):
             ws_config = load_config(include_secret=False)
             ws_backend = ws_config.web_search_backend
             ws_url = ws_config.searxng_url
+            ws_enabled = bool(ws_config.web_search_enabled)
         except Exception:
-            ws_backend, ws_url = "ddgs", ""
+            ws_backend, ws_url, ws_enabled = "ddgs", "", True
+
+        self.web_search_toggle = QCheckBox("Allow live web search")
+        self.web_search_toggle.setChecked(ws_enabled)
+        self.web_search_toggle.setToolTip(
+            "Let the AI search the live web for current facts when needed.\n"
+            "Turn off to keep every conversation offline-only: the web search\n"
+            "and page-fetch tools are removed from the model."
+        )
+        self.web_search_toggle.toggled.connect(self._toggle_web_search)
 
         self.web_search_combo = QComboBox()
         self.web_search_combo.setMinimumWidth(170)
@@ -860,7 +870,10 @@ class MainWindow(QMainWindow):
         sections = (
             ("Notifications", (self.notifications_check, self.check_box, self.sound_button)),
             ("ActivityWatch", (self.activitywatch_check, aw_mode_row, self.aw_url_row, break_row)),
-            ("Web Search", (web_search_row, self.web_search_status)),
+            (
+                "Web Search",
+                (self.web_search_toggle, web_search_row, self.web_search_status),
+            ),
             ("Appearance", (self.theme_combo, self.theme_preview, self.theme_status)),
             ("Player", (self.profile_button,)),
             (
@@ -1002,6 +1015,39 @@ class MainWindow(QMainWindow):
         if index >= 0:
             self.web_search_combo.setCurrentIndex(index)
         self._searxng_combo_guard = False
+
+    def _toggle_web_search(self, checked: bool) -> None:
+        """Persist the web-search setting and refresh every Agent tab."""
+        from system_sl.chatbot import load_config, reload_agent, save_config
+
+        try:
+            config = load_config()
+        except Exception as exc:
+            QMessageBox.warning(self, "Web search", f"Could not read settings: {exc}")
+            self._revert_web_search_toggle(not checked)
+            return
+        if config.web_search_enabled == checked:
+            return
+        config.web_search_enabled = checked
+        try:
+            save_config(config)
+        except Exception as exc:
+            QMessageBox.warning(self, "Web search", f"Could not save settings: {exc}")
+            self._revert_web_search_toggle(not checked)
+            return
+
+        panels = self.tab_workspace.chat_panels()
+        for index, panel in enumerate(panels):
+            # One global agent reload is enough; the other tabs only need to
+            # drop the session built with the previous tool set.
+            panel.reload_tool_settings(reload_global=index == 0)
+        if not panels:
+            reload_agent()
+
+    def _revert_web_search_toggle(self, checked: bool) -> None:
+        self.web_search_toggle.blockSignals(True)
+        self.web_search_toggle.setChecked(checked)
+        self.web_search_toggle.blockSignals(False)
 
     def _on_web_search_backend_changed(self, _index: int) -> None:
         if self._searxng_combo_guard:

@@ -996,9 +996,8 @@ class LLMSettingsPage(QWidget):
             ),
             max_tokens=self.max_tokens_spin.value() or None,
             system_prompt_addendum=self.system_prompt_addendum_edit.toPlainText().strip(),
-            # Web search is toggled from the chat input button and its backend
-            # picker lives in General settings, not here. Keep the current
-            # values so saving the LLM form does not reset them.
+            # Web search is controlled from General settings, not here. Keep
+            # the current values so saving the LLM form does not reset them.
             web_search_enabled=self._config.web_search_enabled,
             web_search_backend=self._config.web_search_backend,
             searxng_url=self._config.searxng_url,
@@ -1791,19 +1790,6 @@ class ChatPanel(QWidget):
         self.attach_btn.setAccessibleName("Attach document")
         self.attach_btn.setAccessibleDescription("Attach a file to include in your message")
         self.attach_btn.clicked.connect(self._on_attach_clicked)
-        # Checkable globe button for live web search. Kept next to the input
-        # so the feature is discoverable; its state is persisted in ChatConfig.
-        self.web_btn = QPushButton()
-        self.web_btn.setIcon(get_icon("web"))
-        self.web_btn.setFixedWidth(36)
-        self.web_btn.setFixedHeight(36)
-        self.web_btn.setCheckable(True)
-        self.web_btn.setAccessibleName("Toggle live web search")
-        self.web_btn.setAccessibleDescription(
-            "Allow the AI to look up current information on the web when needed"
-        )
-        self._sync_web_button_from_config()
-        self.web_btn.toggled.connect(self._on_web_search_toggled)
         # Deep Research toggle (B2): recursive crawl via the standalone
         # worker binary, downloaded on first enable in frozen builds.
         self._research_thread: QThread | None = None
@@ -1839,7 +1825,6 @@ class ChatPanel(QWidget):
         self.stop_button.clicked.connect(self._on_stop)
         input_row.addWidget(self.input_box, stretch=1)
         input_row.addWidget(self.attach_btn)
-        input_row.addWidget(self.web_btn)
         input_row.addWidget(self.research_btn)
         input_row.addWidget(self.send_button)
         input_row.addWidget(self.stop_button)
@@ -2604,49 +2589,18 @@ class ChatPanel(QWidget):
             reload_agent()
         # The session holds an agent built from the previous config.
         self._session = None
-        self._sync_web_button_from_config()
         self._sync_research_button_from_config()
         self._populate_model_list()
         self._start_discovery()
 
-    def _sync_web_button_from_config(self) -> None:
-        """Reflect the saved web-search setting in the input-row button."""
-        from system_sl.chatbot import load_config
+    def reload_tool_settings(self, *, reload_global: bool = True) -> None:
+        """Drop this tab's agent after a tool toggle in General settings."""
+        if reload_global:
+            from system_sl.chatbot import reload_agent
 
-        enabled = bool(load_config().web_search_enabled)
-        if self.web_btn.isChecked() != enabled:
-            self.web_btn.setChecked(enabled)
-        self._update_web_button_tooltip()
-
-    def _update_web_button_tooltip(self) -> None:
-        from system_sl.chatbot import load_config
-
-        state = "ON" if self.web_btn.isChecked() else "OFF"
-        try:
-            backend = load_config(include_secret=False).web_search_backend
-        except Exception:
-            backend = "ddgs"
-        destination = (
-            "the local SearXNG instance" if backend == "searxng" else "public search engines"
-        )
-        self.web_btn.setToolTip(
-            f"Live web search: {state}\n"
-            f"Click to toggle. Queries go to {destination}."
-        )
-
-    def _on_web_search_toggled(self, checked: bool) -> None:
-        """Persist the toggle and rebuild the agent with/without the tool."""
-        from system_sl.chatbot import load_config, reload_agent, save_config
-
-        config = load_config()
-        if config.web_search_enabled == checked:
-            return  # a programmatic refresh, not a Player click
-        config.web_search_enabled = checked
-        save_config(config)
-        reload_agent()
-        # The session holds an agent built with the previous tool set.
+            reload_agent()
         self._session = None
-        self._update_web_button_tooltip()
+        self._sync_research_button_from_config()
 
     def _sync_research_button_from_config(self) -> None:
         """Reflect the saved Deep Research setting in the input-row button."""
@@ -5012,7 +4966,6 @@ class ChatPanel(QWidget):
     def _set_busy(self, busy: bool) -> None:
         self.send_button.setEnabled(not busy)
         # Toggling mid-turn would rebuild the agent under the running worker.
-        self.web_btn.setEnabled(not busy)
         self.research_btn.setEnabled(not busy and self._research_thread is None)
         # The input stays enabled while the assistant works: the Player can
         # compose the next message and queue it.

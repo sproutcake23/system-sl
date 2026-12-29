@@ -403,3 +403,30 @@ def test_tab_menu_and_shortcuts(main_win, monkeypatch):
     _check_test_ctrl_tab_navigation_still_available(main_win)
     _check_test_theme_change_reaches_every_open_tab(main_win, monkeypatch)
     _check_test_settings_has_no_daily_intel_section(main_win)
+
+
+def test_web_search_setting_lives_in_general_settings(main_win, monkeypatch):
+    """The composer has no search toggle; General settings owns the opt-out."""
+    import system_sl.chatbot as chatbot_mod
+    from system_sl.chatbot import ChatConfig
+
+    workspace = _workspace(main_win)
+    panel = workspace.active_chat_panel()
+    assert not hasattr(panel, "web_btn")
+    assert hasattr(panel, "research_btn")
+
+    toggle = main_win.web_search_toggle
+    assert toggle.isChecked() is True
+
+    config = ChatConfig(web_search_enabled=True)
+    saved = []
+    monkeypatch.setattr(chatbot_mod, "load_config", lambda **_kw: config)
+    monkeypatch.setattr(chatbot_mod, "save_config", lambda cfg: saved.append(cfg))
+    monkeypatch.setattr(chatbot_mod, "reload_agent", lambda: None)
+    panel._session = object()
+
+    toggle.setChecked(False)
+
+    assert config.web_search_enabled is False
+    assert saved and saved[-1].web_search_enabled is False
+    assert panel._session is None

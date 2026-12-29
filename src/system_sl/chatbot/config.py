@@ -140,7 +140,7 @@ class ChatConfig:
     temperature: Optional[float] = 0.0
     max_tokens: Optional[int] = None
     system_prompt_addendum: str = ""
-    web_search_enabled: bool = False
+    web_search_enabled: bool = True
     web_search_backend: str = "ddgs"
     searxng_url: str = DEFAULT_SEARXNG_URL
     deep_research_enabled: bool = False
@@ -282,9 +282,10 @@ def load_config(*, include_secret: bool = True) -> ChatConfig:
     # System prompt addendum
     system_prompt_addendum = data.get("system_prompt_addendum", "")
 
-    # Web search is opt-in: queries leave the machine, and a flaky search adds
-    # latency to ordinary turns. Missing or malformed values mean "off".
-    web_search_enabled = data.get("web_search_enabled", False) is True
+    # Live web search is on by default. It can still be turned off in
+    # Settings → Web Search for offline/privacy use; an explicit saved false
+    # is respected. Malformed values stay off.
+    web_search_enabled = data.get("web_search_enabled", True) is True
     raw_backend = data.get("web_search_backend", "ddgs")
     web_search_backend = raw_backend if raw_backend in WEB_SEARCH_BACKENDS else "ddgs"
     raw_searxng_url = (
