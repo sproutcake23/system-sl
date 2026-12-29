@@ -121,3 +121,11 @@ def test_hardening_repairs_world_readable_installs(tmp_path, monkeypatch):
 
     assert (base.stat().st_mode & 0o777) == 0o700
     assert (database.stat().st_mode & 0o777) == 0o600
+
+
+def test_windows_activity_dir_uses_localappdata(tmp_path, monkeypatch):
+    monkeypatch.setattr(private_paths.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    base = private_paths.activitywatch_dir()
+    assert base == tmp_path / "local" / "system-sl" / "activitywatch"
+    assert private_paths.is_activity_path(base / "sqlite.db")

@@ -171,7 +171,7 @@ jobs:
               name.rsplit("/", 1)[-1]
               for name in CArchiveReader("dist/system-sl").toc
           }
-          required = ["manifest.json", "extension.js", "metadata.json"]
+          required = ["manifest.json", "NOTICE.md", "extension.js", "metadata.json"]
           missing = [name for name in required if name not in bundled]
           if missing:
               raise SystemExit(f"Not bundled in the binary: {', '.join(missing)}")
@@ -364,6 +364,30 @@ jobs:
         shell: pwsh
         run: |
           uv run python -m PyInstaller packaging/system-sl.spec --noconfirm --clean
+
+      - name: Check ActivityWatch manifest is bundled
+        shell: pwsh
+        run: |
+          @'
+          from PyInstaller.archive.readers import CArchiveReader
+
+          names = {name.replace("\\", "/") for name in CArchiveReader("dist/system-sl.exe").toc}
+          bundled = {name.rsplit("/", 1)[-1] for name in names}
+          required = ["manifest.json", "NOTICE.md"]
+          missing = [name for name in required if name not in bundled]
+          if missing:
+              raise SystemExit(f"Not bundled in the binary: {', '.join(missing)}")
+          forbidden = {
+              "aw-server-rust.exe", "aw-watcher-window.exe", "aw-watcher-afk.exe",
+          } & bundled
+          if forbidden:
+              raise SystemExit(
+                  f"ActivityWatch binaries must not be bundled: {', '.join(sorted(forbidden))}"
+              )
+          if any("gnome-shell-extensions" in name for name in names):
+              raise SystemExit("GNOME extension must not be bundled on Windows")
+          print("ActivityWatch manifest and licenses are bundled; binaries are not.")
+          '@ | uv run python -
 
       # OCR must work from the bundle alone, so hide the build machine's tools.
       - name: Check OCR works in the frozen build

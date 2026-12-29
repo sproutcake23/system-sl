@@ -169,3 +169,31 @@ def test_should_offer_install_conditions(daemon):
 def test_mark_dismissed_persists(daemon):
     aw_provider.mark_install_prompt_dismissed()
     assert aw_daemon.load_aw_settings()["install_prompt_dismissed"] is True
+
+def test_windows_managed_layout_detection(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    for name, component in aw_binaries.WINDOWS_COMPONENTS.items():
+        path = bin_dir / component / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"MZ")
+    monkeypatch.setattr(aw_binaries.sys, "platform", "win32")
+    monkeypatch.setattr(aw_binaries, "installed_bin_dir", lambda: bin_dir)
+    assert aw_provider._managed_installed() is True
+
+    (bin_dir / "aw-watcher-afk" / "aw-watcher-afk.exe").unlink()
+    assert aw_provider._managed_installed() is False
+
+
+def test_windows_find_system_binary_checks_exe_names(monkeypatch):
+    calls = []
+    monkeypatch.setattr(aw_binaries.sys, "platform", "win32")
+
+    def fake_which(name):
+        calls.append(name)
+        if name == "aw-server-rust.exe":
+            return r"C:\Tools\aw-server-rust.exe"
+        return None
+
+    monkeypatch.setattr(aw_provider.shutil, "which", fake_which)
+    assert aw_provider.find_system_binary() == r"C:\Tools\aw-server-rust.exe"
+    assert calls == ["aw-server-rust.exe"]

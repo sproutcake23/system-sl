@@ -1,6 +1,6 @@
 """Turn raw ActivityWatch events into app-level sessions with real times.
 
-The bundled ``aw-server-rust`` database stays the source of truth: it is what
+The managed ``aw-server-rust`` database stays the source of truth: it is what
 the ActivityWatch web UI and ``--check-activitywatch`` read.  This module builds
 a small read-optimised index beside it:
 
@@ -93,7 +93,10 @@ _APP_NAMES = {
     "org.gnome.gnome-terminal": "Terminal",
     "code": "Visual Studio Code",
     "code-oss": "Visual Studio Code",
+    "code - insiders": "Visual Studio Code - Insiders",
+    "code-insiders": "Visual Studio Code - Insiders",
     "com.visualstudio.code": "Visual Studio Code",
+    "devenv": "Visual Studio",
     "codium": "VSCodium",
     "obsidian": "Obsidian",
     "md.obsidian.obsidian": "Obsidian",
@@ -102,9 +105,14 @@ _APP_NAMES = {
     "discord": "Discord",
     "com.discordapp.discord": "Discord",
     "telegram-desktop": "Telegram",
+    "telegram": "Telegram",
     "org.telegram.desktop": "Telegram",
     "spotify": "Spotify",
     "com.spotify.client": "Spotify",
+    "teams": "Microsoft Teams",
+    "ms-teams": "Microsoft Teams",
+    "zoom": "Zoom",
+    "steam": "Steam",
     "mpv": "mpv",
     "io.mpv.mpv": "mpv",
     "zathura": "Zathura",
@@ -112,13 +120,25 @@ _APP_NAMES = {
     "org.gnome.evince": "Document Viewer",
     "nautilus": "Files",
     "org.gnome.nautilus": "Files",
+    "explorer": "File Explorer",
     "thunar": "Thunar",
     "dolphin": "Dolphin",
     "org.kde.dolphin": "Dolphin",
     "org.kde.filelight": "Filelight",
     "org.gnome.papers": "Papers",
+    "windowsterminal": "Windows Terminal",
+    "wt": "Windows Terminal",
+    "cmd": "Command Prompt",
+    "powershell": "PowerShell",
+    "pwsh": "PowerShell",
+    "notepad": "Notepad",
+    "word": "Microsoft Word",
+    "excel": "Microsoft Excel",
+    "powerpnt": "Microsoft PowerPoint",
+    "outlook": "Microsoft Outlook",
     "python3": "Python",
     "python": "Python",
+    "pythonw": "Python",
     "system-sl": "THE SYSTEM",
     "the system": "THE SYSTEM",
 }
@@ -539,6 +559,18 @@ def normalize_app(raw_app: str) -> str:
         return "Google Chrome"
     if lowered.startswith("org.gnome.") and lowered.endswith("terminal"):
         return "Terminal"
+
+    # Windows' aw-watcher-window reports the process image name (``Code.exe``)
+    # and may include a full path. Match the basename without ``.exe`` so the
+    # same friendly labels apply, then humanise unknown executables without
+    # leaving the extension in the label.
+    base = re.split(r"[\\/]", lowered)[-1]
+    stripped = base[:-4] if base.endswith(".exe") else base
+    if stripped != lowered and stripped in _APP_NAMES:
+        return _APP_NAMES[stripped]
+    if base.endswith(".exe") and re.fullmatch(r"[a-z0-9._ -]+", stripped):
+        return stripped.replace("_", " ").replace("-", " ").replace(".", " ").title()
+
     if _looks_like_reverse_dns(raw):
         # Flatpak reverse-DNS ids such as ``org.gnome.Papers`` or
         # ``com.spotify.Client`` are readable only after stripping the vendor

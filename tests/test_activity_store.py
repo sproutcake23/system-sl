@@ -444,3 +444,16 @@ def test_delete_turns_tracking_off_and_removes_both_databases(data_home, monkeyp
     assert not (base / "sqlite.db").exists()
     assert not (base / "sqlite.db-wal").exists()
     assert not store.derived_dir().exists()
+
+
+def test_normalize_windows_executable_names():
+    assert store.normalize_app("Code.exe") == "Visual Studio Code"
+    assert store.normalize_app("chrome.exe") == "Google Chrome"
+    assert store.normalize_app("msedge.exe") == "Microsoft Edge"
+    assert store.normalize_app("explorer.exe") == "File Explorer"
+    assert store.normalize_app("WT.exe") == "Windows Terminal"
+    assert store.normalize_app(
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    ) == "Google Chrome"
+    assert store.normalize_app(r"C:\Program Files\Microsoft Teams\Microsoft Teams.exe") == "Microsoft Teams"
+    assert store.normalize_app("some-tool.exe") == "Some Tool"

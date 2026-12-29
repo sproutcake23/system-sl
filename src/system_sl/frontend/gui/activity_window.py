@@ -47,6 +47,7 @@ from system_sl.frontend.gui.activity_charts import (
 from system_sl.frontend.gui.icons import get_icon
 from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.services import activity_store
+from system_sl.utils.private_paths import activitywatch_dir
 from system_sl.utils.worker_threads import new_worker_thread
 
 log = logging.getLogger(__name__)
@@ -1185,7 +1186,7 @@ class ActivityWindow(QWidget):
                 self,
                 "Could not delete activity history",
                 "Some files could not be removed. Close the app and delete "
-                "~/.local/share/system-sl/activitywatch manually.",
+                f"{activitywatch_dir()} manually.",
             )
             return
         self._selected_app = None

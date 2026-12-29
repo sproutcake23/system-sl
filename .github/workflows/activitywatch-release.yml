@@ -1,10 +1,11 @@
-# Builds the managed ActivityWatch pair and publishes it as assets on a
-# pre-release. Pre-release is load-bearing: the app auto-updater polls
+# Builds the managed ActivityWatch components and publishes them as assets on
+# a pre-release. Pre-release is load-bearing: the app auto-updater polls
 # /releases/latest, which skips pre-releases, so AW tags (aw-v*) can never
 # be mistaken for app releases.
 #
-# Release flow: tag aw-vX.Y.Z -> this workflow builds both arches and
-# uploads tarballs + generated manifests -> copy the new hashes into
+# Release flow: tag aw-vX.Y.Z -> this workflow builds the Linux tarballs and
+# repackages the pinned official ActivityWatch Windows zip, then uploads them
+# plus generated manifests -> copy the new hashes into
 # packaging/activitywatch/manifest.json (the pin the app verifies against)
 # -> ship the app release that offers this AW version.
 name: ActivityWatch binaries
@@ -58,6 +59,45 @@ jobs:
             aw-linux-${{ matrix.arch }}.tar.gz
             manifest-${{ matrix.arch }}.json
 
+  build-windows:
+    name: AW Windows x86_64
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Repackage pinned official ActivityWatch Windows build
+        run: |
+          curl -fsSL -o activitywatch-upstream.zip \
+            "https://github.com/ActivityWatch/activitywatch/releases/download/v0.14.6/activitywatch-v0.14.6-windows-x86_64.zip"
+          python packaging/activitywatch/build-windows.py \
+            --source activitywatch-upstream.zip \
+            --output aw-windows-x86_64.zip \
+            --release-tag "$GITHUB_REF_NAME" \
+            --manifest-out manifest-windows.json
+          python packaging/activitywatch/verify-binaries.py \
+            --windows aw-windows-x86_64.zip \
+            --manifest manifest-windows.json
+          # Deterministic output: a second run must produce the same bytes.
+          python packaging/activitywatch/build-windows.py \
+            --source activitywatch-upstream.zip \
+            --output aw-windows-x86_64.recheck.zip \
+            --release-tag "$GITHUB_REF_NAME"
+          cmp aw-windows-x86_64.zip aw-windows-x86_64.recheck.zip
+          rm activitywatch-upstream.zip aw-windows-x86_64.recheck.zip
+          ls -la aw-windows-x86_64.zip manifest-windows.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aw-windows-x86_64
+          path: |
+            aw-windows-x86_64.zip
+            manifest-windows.json
+
   release:
     name: Publish AW pre-release
     needs: build
@@ -70,19 +110,19 @@ jobs:
           merge-multiple: true
 
       - name: Checksums
-        run: sha256sum aw-linux-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+        run: sha256sum aw-linux-*.tar.gz aw-windows-x86_64.zip > SHA256SUMS && cat SHA256SUMS
 
       - name: Create or update pre-release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          files=(aw-linux-x86_64.tar.gz aw-linux-aarch64.tar.gz SHA256SUMS manifest-x86_64.json manifest-aarch64.json)
+          files=(aw-linux-x86_64.tar.gz aw-linux-aarch64.tar.gz aw-windows-x86_64.zip SHA256SUMS manifest-x86_64.json manifest-aarch64.json manifest-windows.json)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
           else
             gh release create "$GITHUB_REF_NAME" "${files[@]}" \
               --prerelease \
               --title "ActivityWatch binaries $GITHUB_REF_NAME" \
-              --notes "Managed ActivityWatch pair built by packaging/activitywatch/build-musl.sh (static musl, embedded aw-webui). Pin the hashes from the manifest-*.json assets into packaging/activitywatch/manifest.json in the app repo before shipping an app release that offers this version."
+              --notes "Managed ActivityWatch components: static Linux pair built by packaging/activitywatch/build-musl.sh (embedded aw-webui), and Windows x86_64 official ActivityWatch v0.14.6 server + watchers repackaged by packaging/activitywatch/build-windows.py. Pin the hashes from the manifest-*.json assets into packaging/activitywatch/manifest.json in the app repo before shipping an app release that offers this version."
           fi

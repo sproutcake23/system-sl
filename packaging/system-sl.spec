@@ -188,13 +188,17 @@ if not IS_WINDOWS:
         datas.append((tessdata, "tessdata"))
 
 # ActivityWatch binaries are no longer bundled: the app downloads the pinned
-# pair on demand (services/aw_installer.py) and verifies it against this
-# manifest. Only the manifest, the GNOME extension and the licenses ship.
+# components on demand (services/aw_installer.py) and verifies them against
+# this manifest. Only the manifest and the licenses ship on both platforms;
+# the GNOME extension is Linux-only.
+aw_root = ROOT / "packaging" / "activitywatch"
+manifest = aw_root / "manifest.json"
+if manifest.is_file():
+    datas.append((str(manifest), "activitywatch"))
+licenses = aw_root / "licenses"
+if licenses.is_dir():
+    datas.append((str(licenses), "activitywatch/licenses"))
 if not IS_WINDOWS:
-    aw_root = ROOT / "packaging" / "activitywatch"
-    manifest = aw_root / "manifest.json"
-    if manifest.is_file():
-        datas.append((str(manifest), "activitywatch"))
     extension = (
         aw_root
         / "gnome-shell-extensions"
@@ -207,9 +211,6 @@ if not IS_WINDOWS:
                 "activitywatch/gnome-shell-extensions/focused-window-dbus@flexagoon.com",
             )
         )
-    licenses = aw_root / "licenses"
-    if licenses.is_dir():
-        datas.append((str(licenses), "activitywatch/licenses"))
 
 a = Analysis(
     [str(ROOT / "src/system_sl/frontend/gui/entry.py")],

@@ -135,7 +135,8 @@ def _repair_activitywatch_autostart() -> None:
     """
     import sys
 
-    if not sys.platform.startswith("linux"):
+    windows = sys.platform.startswith("win") or os.name == "nt"
+    if not sys.platform.startswith("linux") and not windows:
         return
     from system_sl.services.aw_binaries import stale_binaries
     from system_sl.services.aw_daemon import is_aw_user_enabled, is_daemon_running
@@ -146,6 +147,7 @@ def _repair_activitywatch_autostart() -> None:
         return
     from system_sl.utils.aw_autostart import (
         is_active,
+        is_enabled,
         repair_paths,
         restart_now,
         unit_path,
@@ -154,7 +156,10 @@ def _repair_activitywatch_autostart() -> None:
 
     if not is_aw_user_enabled():
         return
-    if not unit_path().is_file() and not xdg_entry_path().is_file():
+    if windows:
+        if not is_enabled():
+            return
+    elif not unit_path().is_file() and not xdg_entry_path().is_file():
         return
 
     paths_changed = repair_paths()
