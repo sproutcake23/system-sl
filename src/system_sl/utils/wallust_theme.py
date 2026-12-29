@@ -702,11 +702,13 @@ def palette_to_tokens(palette: Dict[str, str]) -> Dict[str, str]:
     """
     accent = _pick_accent(palette)
 
-    # Dynamic mode is always dark. Clamp the extracted background accordingly.
+    # Dynamic mode is always dark. Derive calm Petrol ambient stops from the
+    # wallpaper hue with saturation clamped <= 0.45 and dark-safe lightness;
+    # the wallust-derived accent below is never overridden.
     hue, lightness, saturation = _hls(palette.get("background", DEFAULT_TOKENS["sys_color_background"]))
     background = _rgb_to_hex(
         component * 255
-        for component in colorsys.hls_to_rgb(hue, min(lightness, 0.065), min(saturation, 0.32))
+        for component in colorsys.hls_to_rgb(hue, min(lightness, 0.07), min(saturation, 0.45))
     )
 
     hue, lightness, saturation = _hls(accent)
