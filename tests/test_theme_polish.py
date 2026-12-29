@@ -279,6 +279,73 @@ def test_contrast_matrix_builtin_modes(mode):
         assert wallust._contrast(fg, bg) >= 4.5, (mode, foreground, background, fg, bg)
 
 
+def _composite_glass_luminance(glass: str, backdrop: str) -> float:
+    """Relative luminance of a QSS rgba glass fill composited over its backdrop."""
+    from system_sl.frontend.gui.theme import _color_rgb, _relative_luminance
+
+    match = re.match(
+        r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)", glass
+    )
+    assert match, glass
+    fg = tuple(int(match.group(i)) for i in (1, 2, 3))
+    alpha = float(match.group(4))
+    bg = _color_rgb(backdrop)
+    blended = tuple(
+        int(round(c * alpha + b * (1.0 - alpha))) for c, b in zip(fg, bg)
+    )
+    return _relative_luminance(blended)
+
+
+@pytest.mark.parametrize("mode", ["system", "light", "dark"])
+def test_petrol_glass_contrast_and_brightness_builtin(mode):
+    from system_sl.frontend.gui.theme import _qcolor, derive_tokens, get_tokens_for_mode
+    from system_sl.utils import wallust_theme as wallust
+
+    t = derive_tokens(get_tokens_for_mode(mode))
+    dark = _qcolor(t, "sys_color_background").lightness() < 128
+    surface = _qcolor(t, "sys_color_surface").name()
+    glass = _qcolor(t, "sys_color_glass").name()
+    body = _qcolor(t, "sys_color_text_main").name()
+    caption = _qcolor(t, "sys_color_text_muted").name()
+    cta_ink = _qcolor(t, "sys_color_on_accent_cta").name()
+    cta = _qcolor(t, "sys_color_accent_cta").name()
+
+    assert wallust._contrast(body, surface) >= 4.5
+    assert wallust._contrast(body, glass) >= 4.5
+    assert wallust._contrast(caption, surface) >= 3.0
+    assert wallust._contrast(cta_ink, cta) >= 4.5
+
+    for key in ("sys_color_glass", "sys_color_glass_raised"):
+        lum = _composite_glass_luminance(t[key], t["sys_color_ambient_b"])
+        assert (lum <= 0.18) if dark else (lum >= 0.72), (mode, key, lum)
+
+
+@pytest.mark.parametrize("accent", ["#ff2d95", "#f5d90a", "#9b9b9b"])
+def test_petrol_glass_contrast_and_brightness_dynamic(wallust, accent):
+    from system_sl.frontend.gui.theme import _qcolor, derive_tokens
+    from system_sl.utils import wallust_theme as wt
+
+    palette = {key: "#101418" for key in wt.PALETTE_KEYS}
+    palette.update({f"color{i}": accent for i in range(1, 7)}, foreground=accent)
+    t = derive_tokens(wt.palette_to_tokens(palette))
+    surface = _qcolor(t, "sys_color_surface").name()
+    glass = _qcolor(t, "sys_color_glass").name()
+    body = _qcolor(t, "sys_color_text_main").name()
+    caption = _qcolor(t, "sys_color_text_muted").name()
+    cta_ink = _qcolor(t, "sys_color_on_accent_cta").name()
+    cta = _qcolor(t, "sys_color_accent_cta").name()
+
+    assert wt._contrast(body, surface) >= 4.5
+    assert wt._contrast(body, glass) >= 4.5
+    assert wt._contrast(caption, surface) >= 3.0
+    assert wt._contrast(cta_ink, cta) >= 4.5
+    # Dynamic CTA must follow the wallpaper accent, never hardcoded coral.
+    assert cta.lower() == _qcolor(t, "sys_color_primary").name().lower()
+
+    for key in ("sys_color_glass", "sys_color_glass_raised"):
+        assert _composite_glass_luminance(t[key], t["sys_color_ambient_b"]) <= 0.18
+
+
 @pytest.mark.parametrize("accent", ["#ff2d95", "#f5d90a", "#9b9b9b"])
 def test_contrast_matrix_dynamic_extreme_accents(wallust, accent):
     from system_sl.frontend.gui.theme import _qcolor, derive_tokens
