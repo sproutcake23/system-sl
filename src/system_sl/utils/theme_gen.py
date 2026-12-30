@@ -50,10 +50,6 @@ DEFAULT_TOKENS = {
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif",
               ".tif", ".tiff", ".avif", ".jxl", ".heic", ".heif")
 
-# Formats wallust's bundled image decoder may not read. They are converted to
-# PNG with Pillow/imagecodecs before extraction.
-PRECONVERT_EXTS = (".jxl", ".avif", ".heic", ".heif")
-
 
 def rgb_to_hex(rgb_tuple):
     r, g, b = [int(x * 255) for x in rgb_tuple]
@@ -79,7 +75,10 @@ def resolve_wallpaper_path(path):
         return None
     path = os.path.expanduser(str(path))
     if os.path.isfile(path):
-        return path
+        # Check the target too: Omarchy's `current/background` is a symlink
+        # with no extension. Video backgrounds (.mp4/.webm etc.) are not
+        # images wallust can read, so they must not be treated as one.
+        return path if os.path.realpath(path).lower().endswith(IMAGE_EXTS) else None
     if not os.path.isdir(path):
         return None
     # KDE wallpaper package layout: contents/images or contents/images_dark
