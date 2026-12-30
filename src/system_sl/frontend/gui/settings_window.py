@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from system_sl.frontend.gui.chat_panel import LLMSettingsPage
+from system_sl.frontend.gui.engine_settings import EngineSettingsPage
 
 
 def _scrollable(page: QWidget) -> QScrollArea:
@@ -36,8 +37,10 @@ class SettingsPane(QWidget):
 
     GENERAL_TAB = 0
     LLM_TAB = 1
+    ENGINE_TAB = 2
 
     llm_saved = Signal()
+    engine_saved = Signal()
     close_requested = Signal()
 
     def __init__(self, general_page: QWidget, parent: Optional[QWidget] = None):
@@ -52,10 +55,14 @@ class SettingsPane(QWidget):
         self.llm_page.saved.connect(self.llm_saved)
         self.llm_page.finished.connect(self._on_llm_finished)
 
+        self.engine_page = EngineSettingsPage()
+        self.engine_page.saved.connect(self.engine_saved)
+
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)
         self.tabs.addTab(general_tab, "General")
         self.tabs.addTab(_scrollable(self.llm_page), "LLM")
+        self.tabs.addTab(_scrollable(self.engine_page), "Goals & Priority")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -70,8 +77,9 @@ class SettingsPane(QWidget):
             self.close_requested.emit()
 
     def set_current_tab(self, index: int) -> None:
-        """Show a tab, loading the LLM form freshly on each visit."""
+        """Show a tab, loading the LLM and Engine forms freshly on each visit."""
         self.llm_page.reload()
+        self.engine_page.reload()
         self.tabs.setCurrentIndex(index)
 
     def select_llm_preset(self, preset_key: str) -> None:
@@ -100,8 +108,10 @@ class AppSettingsDialog(QDialog):
 
     GENERAL_TAB = SettingsPane.GENERAL_TAB
     LLM_TAB = SettingsPane.LLM_TAB
+    ENGINE_TAB = SettingsPane.ENGINE_TAB
 
     llm_saved = Signal()
+    engine_saved = Signal()
 
     def __init__(self, general_page: QWidget, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -110,6 +120,7 @@ class AppSettingsDialog(QDialog):
 
         self.pane = SettingsPane(general_page, self)
         self.pane.llm_saved.connect(self.llm_saved)
+        self.pane.engine_saved.connect(self.engine_saved)
 
         close_box = QDialogButtonBox(QDialogButtonBox.Close)
         close_box.rejected.connect(self.reject)

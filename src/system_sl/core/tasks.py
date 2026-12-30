@@ -897,5 +897,7 @@ def to_priority_task(
         deadline=deadline_val,
         alignment=signal.alignment if signal is not None else None,
         goal_stalled=signal.goal_stalled if signal is not None else False,
+        goal_impact=signal.goal_impact if signal is not None else None,
+        goal_id=signal.goal_id if signal is not None else entry.get("goal_id"),
         title=str(entry.get("title") or "untitled"),
     )

@@ -17,12 +17,14 @@ from typing import Iterable
 from .context import detect_context, importance_weight
 from .models import PriorityTask, RankingResult, ScoredTask, as_datetime
 from .scoring import (
+    _base_urgency,
     fit_factor,
     importance,
     is_imminent,
     priority,
     quadrant,
     stalled_boost_applies,
+    stalled_impact_scale,
     urgency,
 )
 from .settings import PrioritySettings
@@ -36,6 +38,37 @@ def low_energy_active(
         return False
     age = now - since
     return timedelta(0) <= age < timedelta(hours=settings.low_energy_hours)
+
+
+def _select_stalled_boost_ids(
+    task_list: list[PriorityTask], now: datetime, settings: PrioritySettings
+) -> set[str]:
+    """Choose which stalled tasks receive the boost, capped per goal and overall."""
+    if settings.stalled_max_per_goal <= 0 or settings.stalled_max_total <= 0:
+        return set()
+    candidates = [t for t in task_list if stalled_boost_applies(t)]
+    candidates.sort(
+        key=lambda t: (
+            -stalled_impact_scale(t),
+            -(t.alignment if t.alignment is not None else 0.0),
+            -_base_urgency(t, now, settings),
+            t.deadline if t.deadline is not None else datetime.max,
+            t.created_at,
+            t.id,
+        )
+    )
+    selected: set[str] = set()
+    per_goal: dict[str, int] = {}
+    for t in candidates:
+        if len(selected) >= settings.stalled_max_total:
+            break
+        if t.goal_id is not None:
+            count = per_goal.get(t.goal_id, 0)
+            if count >= settings.stalled_max_per_goal:
+                continue
+            per_goal[t.goal_id] = count + 1
+        selected.add(t.id)
+    return selected
 
 
 def rank_tasks(
@@ -60,11 +93,13 @@ def rank_tasks(
     w_i = importance_weight(context, settings)
     low_energy = low_energy_active(since, now, settings)
     strength = settings.strength_low if low_energy else settings.strength_normal
+    boosted_ids = _select_stalled_boost_ids(task_list, now, settings)
 
     scored: list[tuple[tuple, dict]] = []
     for t in task_list:
+        allow_boost = t.id in boosted_ids
         i = importance(t, settings)
-        u = urgency(t, now, settings)
+        u = urgency(t, now, settings, allow_stalled_boost=allow_boost)
         p = priority(i, u, w_i)
         imminent = is_imminent(t, now, settings)
         fits = t.load <= strength
@@ -72,7 +107,6 @@ def rank_tasks(
         f = 1.0 if imminent else fit_factor(t.load, strength, settings)
         dn = p * f
         sort_key = (
-            0 if imminent else 1,
             -round(dn, 9),
             t.deadline if t.deadline is not None else datetime.max,
             t.created_at,
@@ -81,7 +115,7 @@ def rank_tasks(
         scored.append((sort_key, dict(
             task_id=t.id, title=t.title, importance=i, urgency=u, priority=p,
             do_now_score=dn, quadrant=quadrant(i, u, settings), imminent=imminent,
-            fits_now=fits, load=t.load, stalled_boost_applied=stalled_boost_applies(t),
+            fits_now=fits, load=t.load, stalled_boost_applied=allow_boost,
         )))
 
     scored.sort(key=lambda pair: pair[0])
