@@ -22,6 +22,8 @@ from goal_engine import (
 class GoalSignal:
     alignment: float | None
     goal_stalled: bool
+    goal_impact: int | None = None
+    goal_id: str | None = None
 
 
 def goal_signals(
@@ -43,11 +45,14 @@ def goal_signals(
 
     out: dict[str, GoalSignal] = {}
     for t in task_list:
-        if t.goal_id is None or t.goal_id not in goals_by_id:
+        goal = goals_by_id.get(t.goal_id) if t.goal_id is not None else None
+        if goal is None:
             out[t.id] = GoalSignal(alignment=None, goal_stalled=False)
         else:
             out[t.id] = GoalSignal(
                 alignment=alignment_score(t, goal_list, settings),
-                goal_stalled=stalled_by_id[t.goal_id],
+                goal_stalled=stalled_by_id[goal.id],
+                goal_impact=goal.impact,
+                goal_id=goal.id,
             )
     return out

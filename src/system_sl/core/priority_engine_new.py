@@ -8,7 +8,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
-from goal_engine import COMPLETED, PENDING, Goal, Settings as GoalSettings
+from goal_engine import (
+    COMPLETED,
+    PENDING,
+    Goal,
+    MatchOutcome,
+    Settings as GoalSettings,
+    match_task_to_goal,
+)
 from priority_engine import (
     PrioritySettings,
     Quadrant,
@@ -44,22 +51,22 @@ _UNSET = object()
 
 QUADRANTS = {
     Quadrant.Q1.value: {
-        "name": "DO NOW",
+        "name": "DO NOW · FOCUS",
         "icon": "fa6s.bolt",
         "subtitle": "Important and urgent",
     },
     Quadrant.Q2.value: {
-        "name": "SCHEDULE",
+        "name": "PLAN AHEAD",
         "icon": "fa6s.calendar-days",
         "subtitle": "Important, not urgent",
     },
     Quadrant.Q3.value: {
-        "name": "DEFER",
+        "name": "URGENT · LOW IMPACT",
         "icon": "fa6s.forward-step",
-        "subtitle": "Urgent, not important",
+        "subtitle": "Urgent, lower goal impact",
     },
     Quadrant.Q4.value: {
-        "name": "CONSIDER DROPPING",
+        "name": "BACKLOG / NOISE",
         "icon": "fa6s.trash",
         "subtitle": "Neither urgent nor important",
     },
@@ -120,10 +127,22 @@ def _ranked_task_payload(
     task_dict: dict,
     goals_by_id: dict[str, Goal],
     low_energy: bool,
+    suggested_match=None,
 ) -> dict:
     goal_id = task_dict.get("goal_id")
     goal = goals_by_id.get(goal_id) if goal_id else None
     goal_text = goal.text if goal is not None else None
+    sug_id = None
+    sug_name = None
+    sug_score = None
+    if (
+        suggested_match is not None
+        and suggested_match.outcome is MatchOutcome.SUGGEST
+        and suggested_match.goal_id in goals_by_id
+    ):
+        sug_id = suggested_match.goal_id
+        sug_name = goals_by_id[sug_id].text
+        sug_score = suggested_match.score
     return {
         "id": task_dict.get("id"),
         "title": scored.title or task_dict.get("title", "untitled"),
@@ -134,7 +153,11 @@ def _ranked_task_payload(
         "cognitive_weight": task_dict.get("cognitive_weight", "medium"),
         "goal_id": goal_id,
         "goal_source": task_dict.get("goal_source", "none"),
+        "goal_match_score": task_dict.get("goal_match_score"),
         "goal_name": goal_text,
+        "suggested_goal_id": sug_id,
+        "suggested_goal_name": sug_name,
+        "suggested_goal_score": sug_score,
         "rank": scored.rank,
         "importance": scored.importance,
         "urgency": scored.urgency,
@@ -281,12 +304,27 @@ def run_prioritization(
 
             by_id = {str(t["id"]): t for t in active_tasks}
             goals_by_id = {g.id: g for g in goal_list}
+            suggested_by_id = {}
+            if goal_list:
+                for t in active_tasks:
+                    if (
+                        t.get("goal_id") is None
+                        and t.get("goal_source", "none") not in ("confirmed", "manual")
+                        and t.get("vector")
+                    ):
+                        try:
+                            m = match_task_to_goal(t["vector"], goal_list, g_settings)
+                        except (TypeError, ValueError):
+                            m = None
+                        if m is not None and m.outcome is MatchOutcome.SUGGEST:
+                            suggested_by_id[str(t["id"])] = m
             payload_tasks = [
                 _ranked_task_payload(
                     scored,
                     by_id[scored.task_id],
                     goals_by_id,
                     ranking.low_energy,
+                    suggested_match=suggested_by_id.get(scored.task_id),
                 )
                 for scored in ranking.tasks
             ]

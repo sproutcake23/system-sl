@@ -51,6 +51,13 @@ def load_goal_settings(path=None) -> GoalSettings:
         return GoalSettings()
 
 
+def save_goal_settings(settings: GoalSettings, path=None) -> None:
+    """Persist ``goal_engine.Settings`` to ``goal_settings.json``."""
+    target = _resolve_path(path, GOAL_SETTINGS_FILE_PATH)
+    with file_lock(GOALS_LOCK_PATH):
+        settings.save(target)
+
+
 def load_priority_settings(path=None) -> PrioritySettings:
     """Load ``priority_engine.PrioritySettings`` from JSON, falling back to defaults."""
     target = _resolve_path(path, PRIORITY_SETTINGS_FILE_PATH)
@@ -59,6 +66,13 @@ def load_priority_settings(path=None) -> PrioritySettings:
     except Exception as exc:
         log.warning("Could not load priority settings from %s: %s", target, exc)
         return PrioritySettings()
+
+
+def save_priority_settings(settings: PrioritySettings, path=None) -> None:
+    """Persist ``priority_engine.PrioritySettings`` to ``priority_settings.json``."""
+    target = _resolve_path(path, PRIORITY_SETTINGS_FILE_PATH)
+    with file_lock(GOALS_LOCK_PATH):
+        settings.save(target)
 
 
 def load_goals(path=None) -> list[Goal]:

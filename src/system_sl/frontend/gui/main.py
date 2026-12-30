@@ -586,6 +586,7 @@ class MainWindow(QMainWindow):
         if kind == SETTINGS:
             pane = SettingsPane(self._general_settings(), self)
             pane.llm_saved.connect(self._on_llm_saved)
+            pane.engine_saved.connect(self._on_goals_changed)
             pane.set_llm_available(
                 not any(p.is_busy() for p in self.tab_workspace.chat_panels())
             )
