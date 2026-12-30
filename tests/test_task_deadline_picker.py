@@ -138,7 +138,7 @@ def panel(tmp_path, monkeypatch):
     memory_mod.close_checkpointer()
     model = FakeChatModel(replies=[])
 
-    def build_agent_for_model(_name, session_id=""):
+    def build_agent_for_model(_name, session_id="", config_override=None):
         from langchain.agents import create_agent
 
         agent = create_agent(

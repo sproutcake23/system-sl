@@ -68,6 +68,7 @@ datas = [(str(ROOT / "src/system_sl/assets"), "assets")]
 # worker binary itself is downloaded on first use (see
 # services/research_installer.py), like the ActivityWatch pair.
 datas.append((str(ROOT / "packaging/research/manifest.json"), "research"))
+datas.append((str(ROOT / "packaging/research/browser_manifest.json"), "research"))
 # SearXNG templates for the optional managed local search backend. The stack
 # itself is pulled/downloaded on demand (see services/searxng.py).
 datas.append((str(ROOT / "packaging/searxng"), "searxng"))
@@ -119,6 +120,7 @@ EXCLUDED_PACKAGES = [
     "en_core_web_md",
     "crawl4ai",
     "playwright",
+    "spider_rs",
     "patchright",
     "litellm",
     "unclecode-litellm",

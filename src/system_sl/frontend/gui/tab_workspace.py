@@ -591,6 +591,15 @@ class TabWorkspace(QWidget):
                 pane.set_current_tab(settings_tab)
         return widget
 
+    def close_page(self, kind: str) -> None:
+        """Close an open feature tab by kind, if present."""
+        widget = self._pages.get(kind)
+        if widget is None:
+            return
+        index = self._index_of_widget(widget)
+        if index >= 0:
+            self.close_tab(index)
+
     def close_tab(self, index: int) -> None:
         record = self._record_at(index)
         if record is None:

@@ -252,6 +252,40 @@ class _ResearchWorkerInstallWorker(QObject):
             self.failed.emit(f"{type(e).__name__}: {e}")
 
 
+class _ResearchBrowserInstallWorker(QObject):
+    """Background thread body for the optional Chrome Headless Shell download."""
+
+    finished = Signal(str)
+    failed = Signal(str)
+    progress = Signal(int, int)
+
+    def __init__(self):
+        super().__init__()
+        import threading
+
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self):
+        from system_sl.research.browser_install import (
+            BrowserInstallError,
+            ensure_browser_installed,
+        )
+
+        try:
+            path = ensure_browser_installed(
+                progress_cb=lambda done, total: self.progress.emit(done, total or 0),
+                cancel_event=self._cancel_event,
+            )
+            self.finished.emit(str(path))
+        except BrowserInstallError as e:
+            self.failed.emit(str(e))
+        except Exception as e:
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
 class _ClickableLabel(QLabel):
     """A label that reports left clicks.
 
@@ -355,10 +389,11 @@ class _AgentPrewarmWorker(QObject):
 
     done = Signal()
 
-    def __init__(self, model_name: str, session_id: str):
+    def __init__(self, model_name: str, session_id: str, config_override=None):
         super().__init__()
         self.model_name = model_name
         self.session_id = session_id
+        self.config_override = config_override
 
     def run(self) -> None:
         try:
@@ -367,9 +402,17 @@ class _AgentPrewarmWorker(QObject):
                 build_agent_for_model,
             )
 
-            if agent_is_cached(self.model_name, session_id=self.session_id):
+            if agent_is_cached(
+                self.model_name,
+                session_id=self.session_id,
+                config_override=self.config_override,
+            ):
                 return
-            build_agent_for_model(self.model_name, session_id=self.session_id)
+            build_agent_for_model(
+                self.model_name,
+                session_id=self.session_id,
+                config_override=self.config_override,
+            )
         except Exception:
             logger.debug("agent pre-warm failed", exc_info=True)
         finally:
@@ -996,9 +1039,8 @@ class LLMSettingsPage(QWidget):
             ),
             max_tokens=self.max_tokens_spin.value() or None,
             system_prompt_addendum=self.system_prompt_addendum_edit.toPlainText().strip(),
-            # Web search is toggled from the chat input button and its backend
-            # picker lives in General settings, not here. Keep the current
-            # values so saving the LLM form does not reset them.
+            # Web search is controlled from General settings, not here. Keep
+            # the current values so saving the LLM form does not reset them.
             web_search_enabled=self._config.web_search_enabled,
             web_search_backend=self._config.web_search_backend,
             searxng_url=self._config.searxng_url,
@@ -1068,14 +1110,18 @@ class LLMSettingsPage(QWidget):
 
     def _on_apply(self) -> bool:
         from system_sl.chatbot import save_config, validate_config
+        from system_sl.frontend.gui.toast import show_saved_toast
+
         config = self._collect_config()
         errors = validate_config(config)
         if errors:
             QMessageBox.warning(self, "Invalid Config", "\n".join(errors))
             return False
-        save_config(config)
+        preset_key = self.preset_combo.currentData() or "custom"
+        save_config(config, preset_key=preset_key)
         self._config = config
         self.saved.emit()
+        show_saved_toast(self, "Settings saved")
         return True
 
     def _on_accept(self) -> None:
@@ -1430,6 +1476,7 @@ class ChatPanel(QWidget):
     # the title and remember the thread id in the saved session.
     conversation_titled = Signal(str)
     thread_changed = Signal(str)
+    settings_preset_requested = Signal(str)
 
     def __init__(self, parent=None, thread_id: str | None = None):
         super().__init__(parent)
@@ -1443,6 +1490,11 @@ class ChatPanel(QWidget):
         self._session: "ChatSession | None" = None
         self._thread_id: str = ""
         self._current_model: str = ""
+        # Per-conversation provider/endpoint chosen from the chat dropdown.
+        # Never written into the global llm_config.json.
+        self._provider_override: "ChatConfig | None" = None
+        self._override_preset: str = ""
+        self._pending_provider_entry: dict | None = None
         self._thread: QThread | None = None
         self._worker: _ChatWorker | None = None
         # Background history read for a restored tab (first show) and the
@@ -1791,24 +1843,14 @@ class ChatPanel(QWidget):
         self.attach_btn.setAccessibleName("Attach document")
         self.attach_btn.setAccessibleDescription("Attach a file to include in your message")
         self.attach_btn.clicked.connect(self._on_attach_clicked)
-        # Checkable globe button for live web search. Kept next to the input
-        # so the feature is discoverable; its state is persisted in ChatConfig.
-        self.web_btn = QPushButton()
-        self.web_btn.setIcon(get_icon("web"))
-        self.web_btn.setFixedWidth(36)
-        self.web_btn.setFixedHeight(36)
-        self.web_btn.setCheckable(True)
-        self.web_btn.setAccessibleName("Toggle live web search")
-        self.web_btn.setAccessibleDescription(
-            "Allow the AI to look up current information on the web when needed"
-        )
-        self._sync_web_button_from_config()
-        self.web_btn.toggled.connect(self._on_web_search_toggled)
         # Deep Research toggle (B2): recursive crawl via the standalone
         # worker binary, downloaded on first enable in frozen builds.
         self._research_thread: QThread | None = None
         self._research_worker: _ResearchWorkerInstallWorker | None = None
         self._research_dialog: QProgressDialog | None = None
+        self._browser_worker: _ResearchBrowserInstallWorker | None = None
+        self._browser_thread: QThread | None = None
+        self._browser_dialog: QProgressDialog | None = None
         self.research_btn = QPushButton()
         self.research_btn.setIcon(get_icon("research"))
         self.research_btn.setFixedWidth(36)
@@ -1839,7 +1881,6 @@ class ChatPanel(QWidget):
         self.stop_button.clicked.connect(self._on_stop)
         input_row.addWidget(self.input_box, stretch=1)
         input_row.addWidget(self.attach_btn)
-        input_row.addWidget(self.web_btn)
         input_row.addWidget(self.research_btn)
         input_row.addWidget(self.send_button)
         input_row.addWidget(self.stop_button)
@@ -1894,6 +1935,9 @@ class ChatPanel(QWidget):
             self.refresh_theme(tokens)
         if not self._model_list_ready:
             self._model_list_ready = True
+            if self._pending_provider_entry is not None:
+                self._apply_conversation_provider(self._pending_provider_entry)
+                self._pending_provider_entry = None
             self._populate_model_list()
         self._load_pending_history()
 
@@ -1975,17 +2019,73 @@ class ChatPanel(QWidget):
 
     # ----- Model Management -----
 
+    def _effective_config(self, base: "ChatConfig | None" = None) -> "ChatConfig":
+        """Return the config that will actually answer this conversation."""
+        from dataclasses import replace
+        from system_sl.chatbot import load_config
+
+        config = base if base is not None else load_config()
+        if self._provider_override is not None:
+            config = replace(
+                config,
+                provider=self._provider_override.provider,
+                base_url=self._provider_override.base_url,
+                api_key=self._provider_override.api_key,
+            )
+        if self._current_model:
+            config = replace(config, system_model=self._current_model)
+        return config
+
+    def _apply_conversation_provider(self, entry: dict) -> None:
+        """Restore the provider/endpoint saved with a conversation, if usable."""
+        from dataclasses import replace
+
+        from system_sl.chatbot import load_config
+        from system_sl.chatbot.model_catalog import ModelChoice, choice_config
+
+        self._provider_override = None
+        self._override_preset = ""
+        preset = entry.get("last_preset") or ""
+        base_config = load_config()
+        if preset and preset != "custom" and self._current_model:
+            effective = choice_config(
+                ModelChoice("", self._current_model, preset=preset), base_config
+            )
+            if effective is not None:
+                self._provider_override = effective
+                self._override_preset = preset
+                return
+        provider = entry.get("last_provider") or ""
+        base_url = entry.get("last_base_url") or ""
+        if (provider or base_url) and (provider, base_url) != (
+            base_config.provider,
+            base_config.base_url,
+        ):
+            # No API keys are stored in the conversation index; the active
+            # key belongs to a different endpoint, so do not reuse it here.
+            self._provider_override = replace(
+                base_config,
+                provider=provider or base_config.provider,
+                base_url=base_url or None,
+                api_key="",
+            )
+            self._override_preset = "custom"
+
     def _populate_model_list(self) -> None:
-        """Populate the model dropdown with configured + discovered + cached models.
+        """Populate the model dropdown with every configured provider's models.
 
-        Local-server discovery is slow (up to ~11s of timeouts), so it runs
-        in a background worker. This method only renders whatever the last
-        discovery produced and shows a placeholder while a scan is running.
-
-        Each model ID is added only once, preferring the richest source entry:
-        current configured > discovered local > cached OpenRouter > cloud presets.
+        Includes the active conversation model, the saved default, discovered
+        local models, cached fetched models, and the default model of every
+        named provider preset (so all 7 provider choices are selectable).
+        Local-server discovery is slow (up to ~11s of timeouts), so it runs in
+        a background worker and shows a placeholder while a scan is running.
         """
-        from system_sl.chatbot import load_config, get_model_cache, get_preset_models
+        from system_sl.chatbot import load_config
+        from system_sl.chatbot.model_catalog import (
+            build_dropdown_choices,
+            matching_preset_key,
+        )
+
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
 
@@ -1996,62 +2096,31 @@ class ChatPanel(QWidget):
         # A per-conversation choice survives discovery refreshes; only fall
         # back to the configured default when nothing has been picked yet.
         current_model = self._current_model or config.system_model
+        active = self._provider_override or config
+        active_preset = self._override_preset or matching_preset_key(
+            active.provider, active.base_url
+        )
 
-        has_config = bool(current_model and config.provider)
-
-        # Each group is a list of (display, model_id, enabled). Groups are
-        # added in priority order with a separator between non-empty ones; a
-        # model already listed by an earlier group is skipped.
-        groups: list[list[tuple[str, str, bool]]] = []
-
-        # 1. Current configured model, or a placeholder when nothing is set.
-        if has_config:
-            groups.append([(f"✦ {current_model}", current_model, True)])
-        else:
-            groups.append([("⚙ Configure LLM in Settings…", "", False)])
-
-        # 2. Discovered local models — a placeholder while the scan runs,
-        #    otherwise the models found by the last scan.
-        if self._discovery_running:
-            groups.append([("🔍 Discovering local models…", "", False)])
-        else:
-            groups.append([(d, m, True) for d, m in self._local_models])
-
-        # 3. Cached models from OpenRouter (if any). provider is only ever
-        #    "google" or "openai"; the endpoint is what identifies OpenRouter.
-        if config.base_url and "openrouter.ai" in config.base_url.lower():
-            cached = get_model_cache("openrouter") or []
-            groups.append([
-                (f"☁️ {'✨ ' if m.is_free else ''}{m.name} ({m.id})", m.id, True)
-                for m in cached
-            ])
-
-        # 4. Cloud preset models (lowest priority).
-        groups.append([(d, m, True) for d, m in get_preset_models()])
-
-        seen_models: set[str] = set()
+        groups = build_dropdown_choices(
+            config,
+            current_model=current_model,
+            active_preset=active_preset,
+            local_models=self._local_models,
+            discovery_running=self._discovery_running,
+        )
         for group in groups:
-            entries = []
-            for display, model_id, enabled in group:
-                if model_id:
-                    if model_id in seen_models:
-                        continue
-                    seen_models.add(model_id)
-                entries.append((display, model_id, enabled))
-            if not entries:
-                continue
             if self.model_combo.count():
                 self.model_combo.insertSeparator(self.model_combo.count())
-            for display, model_id, enabled in entries:
-                self.model_combo.addItem(display, model_id)
-                if not enabled:
+            for choice in group:
+                self.model_combo.addItem(choice.display, choice)
+                if not choice.enabled:
                     last = self.model_combo.count() - 1
                     self.model_combo.model().item(last).setEnabled(False)
 
         # Select current model
         self.model_combo.blockSignals(False)
         self._current_model = current_model
-        if has_config:
+        if current_model and config.provider:
             # Reuses the restored conversation's model even when discovery has
             # not returned it yet, so the dropdown matches what will answer.
             self._select_model_in_combo(current_model)
@@ -2096,18 +2165,64 @@ class ChatPanel(QWidget):
         self._start_discovery()
 
     def _on_model_changed(self, index: int) -> None:
-        """Handle model selection change for this conversation only."""
+        """Handle model selection change for this conversation only.
+
+        A choice from another provider switches the effective provider, base
+        URL and API key for this conversation without touching llm_config.json.
+        """
+        from system_sl.chatbot import load_config
+        from system_sl.chatbot.model_catalog import ModelChoice, choice_config
+
         if index < 0:
             return
 
-        model_id = self.model_combo.itemData(index)
-        if not model_id or model_id == self._current_model:
+        choice = self.model_combo.itemData(index)
+        if not isinstance(choice, ModelChoice) or not choice.model:
             return
+        if choice.action == "configure":
+            self._select_model_in_combo(
+                self._current_model or load_config(include_secret=False).system_model
+            )
+            self._open_settings()
+            return
+
+        config = load_config()
+        effective = choice_config(
+            choice, config, active_override=self._provider_override
+        )
+        if effective is None:
+            QMessageBox.information(
+                self,
+                "API key needed",
+                f"An API key is required for {choice.preset}.\n"
+                "Add one in Settings → LLM to use this model.",
+            )
+            self._select_model_in_combo(self._current_model or config.system_model)
+            self.settings_preset_requested.emit(choice.preset)
+            return
+
+        current = self._effective_config(config)
+        if choice.model == self._current_model and (
+            effective.provider,
+            effective.base_url,
+            effective.api_key,
+        ) == (current.provider, current.base_url, current.api_key):
+            return
+
+        if choice.use_active_config:
+            # Keep the conversation's own provider/endpoint (or the default).
+            preset_key = self._override_preset
+        elif choice.preset and choice.preset != "custom":
+            self._provider_override = effective
+            self._override_preset = choice.preset
+            preset_key = choice.preset
+        else:
+            preset_key = self._override_preset
 
         # Deliberately not saved to the global config: browsing the dropdown
         # must not change the default for every future conversation. The
         # "Set as default" button is the explicit way to persist it.
-        self._current_model = model_id
+        self._current_model = choice.model
         self._clear_proposals()
         # Queued messages were composed for the previous model; sending them
         # to a different one would surprise the Player.
@@ -2118,37 +2233,61 @@ class ChatPanel(QWidget):
             self._append_alert(f"dropped {dropped} queued message(s) — model changed")
 
         # The conversation (thread) and its transcript stay exactly as they
-        # are: the new model answers from the same message history. Only the
-        # agent behind the session is replaced.
+        # are: the new model/provider answers from the same message history.
         from system_sl.chatbot.memory import update_conversation
 
-        update_conversation(self._thread_id, last_model=model_id)
+        update_conversation(
+            self._thread_id,
+            last_model=choice.model,
+            last_preset=preset_key,
+            last_provider=effective.provider,
+            last_base_url=effective.base_url,
+        )
         self._refresh_history_combo()
         self._update_default_button()
-        self._append_note(f"Switched to {model_id} — the conversation continues")
+        self._append_note(f"Switched to {choice.model} — the conversation continues")
 
     def _update_default_button(self) -> None:
         """Offer to save the current model only when it is not the default."""
         from system_sl.chatbot import load_config
 
+        saved = load_config(include_secret=False)
+        current = self._effective_config(saved)
         is_default = bool(
             self._current_model
-            and self._current_model == load_config(include_secret=False).system_model
+            and self._current_model == saved.system_model
+            and current.provider == saved.provider
+            and current.base_url == saved.base_url
         )
         self.default_model_btn.setEnabled(bool(self._current_model) and not is_default)
 
     def _set_model_as_default(self) -> None:
-        """Persist the current model as the default, on explicit request."""
+        """Persist the current model/provider as the default, on explicit request."""
         if not self._current_model:
             return
 
+        from dataclasses import replace
+
         from system_sl.chatbot import load_config, save_config, reload_agent
 
-        config = load_config()
-        if config.system_model == self._current_model:
+        effective = self._effective_config()
+        current = load_config()
+        if (
+            current.system_model == self._current_model
+            and current.provider == effective.provider
+            and current.base_url == effective.base_url
+        ):
             return
-        config.system_model = self._current_model
-        save_config(config)
+        config = replace(
+            current,
+            provider=effective.provider,
+            base_url=effective.base_url,
+            api_key=effective.api_key,
+            system_model=self._current_model,
+        )
+        save_config(config, preset_key=self._override_preset or None)
+        self._provider_override = None
+        self._override_preset = ""
         # The shared agent was built for the old default; rebuild it and drop
         # the session so the next turn uses the newly saved configuration.
         reload_agent()
@@ -2216,6 +2355,10 @@ class ChatPanel(QWidget):
             except Exception:
                 model = ""
         self._current_model = last_model if last_model is not None else model
+        if load_history:
+            self._apply_conversation_provider(entry)
+        else:
+            self._pending_provider_entry = entry
         self._refresh_history_combo()
         if load_history:
             self._history_pending = False
@@ -2369,10 +2512,11 @@ class ChatPanel(QWidget):
 
         entry = get_conversation(thread_id) or {}
         last_model = entry.get("last_model")
-        if last_model and last_model != self._current_model:
+        if last_model:
             self._current_model = last_model
-            self._select_model_in_combo(last_model)
-            self._update_default_button()
+        self._apply_conversation_provider(entry)
+        self._select_model_in_combo(self._current_model)
+        self._update_default_button()
 
         messages = self._messages_for_thread(thread_id)
         self._render_transcript(messages)
@@ -2385,12 +2529,29 @@ class ChatPanel(QWidget):
 
     def _select_model_in_combo(self, model_name: str) -> None:
         """Show ``model_name`` in the dropdown without triggering a switch."""
-        index = self.model_combo.findData(model_name)
+        from system_sl.chatbot.model_catalog import ModelChoice
+
+        index = -1
+        for i in range(self.model_combo.count()):
+            choice = self.model_combo.itemData(i)
+            if isinstance(choice, ModelChoice) and choice.model == model_name:
+                index = i
+                break
         self.model_combo.blockSignals(True)
         if index < 0:
             # The model is not in the list (discovery has not found it, or it
             # is not in the cached presets). Still show what will answer.
-            self.model_combo.insertItem(0, f"✦ {model_name}", model_name)
+            active_key = self._override_preset or "custom"
+            self.model_combo.insertItem(
+                0,
+                f"✦ {model_name}",
+                ModelChoice(
+                    f"✦ {model_name}",
+                    model_name,
+                    preset=active_key,
+                    use_active_config=True,
+                ),
+            )
             index = 0
         self.model_combo.setCurrentIndex(index)
         self.model_combo.blockSignals(False)
@@ -2604,49 +2765,18 @@ class ChatPanel(QWidget):
             reload_agent()
         # The session holds an agent built from the previous config.
         self._session = None
-        self._sync_web_button_from_config()
         self._sync_research_button_from_config()
         self._populate_model_list()
         self._start_discovery()
 
-    def _sync_web_button_from_config(self) -> None:
-        """Reflect the saved web-search setting in the input-row button."""
-        from system_sl.chatbot import load_config
+    def reload_tool_settings(self, *, reload_global: bool = True) -> None:
+        """Drop this tab's agent after a tool toggle in General settings."""
+        if reload_global:
+            from system_sl.chatbot import reload_agent
 
-        enabled = bool(load_config().web_search_enabled)
-        if self.web_btn.isChecked() != enabled:
-            self.web_btn.setChecked(enabled)
-        self._update_web_button_tooltip()
-
-    def _update_web_button_tooltip(self) -> None:
-        from system_sl.chatbot import load_config
-
-        state = "ON" if self.web_btn.isChecked() else "OFF"
-        try:
-            backend = load_config(include_secret=False).web_search_backend
-        except Exception:
-            backend = "ddgs"
-        destination = (
-            "the local SearXNG instance" if backend == "searxng" else "public search engines"
-        )
-        self.web_btn.setToolTip(
-            f"Live web search: {state}\n"
-            f"Click to toggle. Queries go to {destination}."
-        )
-
-    def _on_web_search_toggled(self, checked: bool) -> None:
-        """Persist the toggle and rebuild the agent with/without the tool."""
-        from system_sl.chatbot import load_config, reload_agent, save_config
-
-        config = load_config()
-        if config.web_search_enabled == checked:
-            return  # a programmatic refresh, not a Player click
-        config.web_search_enabled = checked
-        save_config(config)
-        reload_agent()
-        # The session holds an agent built with the previous tool set.
+            reload_agent()
         self._session = None
-        self._update_web_button_tooltip()
+        self._sync_research_button_from_config()
 
     def _sync_research_button_from_config(self) -> None:
         """Reflect the saved Deep Research setting in the input-row button."""
@@ -2689,6 +2819,113 @@ class ChatPanel(QWidget):
         # The session holds an agent built with the previous tool set.
         self._session = None
         self._update_research_button_tooltip()
+        if checked:
+            self._maybe_offer_browser_download()
+
+    def _maybe_offer_browser_download(self) -> None:
+        """Offer the optional headless-shell download when no Chromium exists."""
+        from system_sl.chatbot import load_config
+        from system_sl.research import browser_install, browser_detect, browser_launch
+
+        if self._browser_worker is not None:
+            return
+        choice = browser_detect.detect_system_browser()
+        override = str(getattr(load_config(), "research_browser_executable", "") or "").strip()
+        if override:
+            choice = browser_detect.BrowserChoice(
+                kind="executable", executable_path=override, label=f"Configured browser ({override})"
+            )
+        if browser_launch.resolve_browser_executable(choice) is not None:
+            return
+        info = browser_install.browser_status()
+        if not info["configured"] or info["installed"]:
+            return
+        size = info.get("download_size")
+        size_text = f" (~{size / (1024 * 1024):.0f} MB)" if size else ""
+        answer = QMessageBox.question(
+            self,
+            "Download optional browser?",
+            "No Chromium-family browser (Chrome, Chromium, Brave, Edge) was found. "
+            "Deep Research still works on ordinary web pages, but JavaScript-heavy "
+            "pages need one.\n\nDownload Chrome Headless Shell"
+            f"{size_text} now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._start_research_browser_download()
+
+    def _start_research_browser_download(self) -> None:
+        self._browser_worker = _ResearchBrowserInstallWorker()
+        self._browser_thread = QThread(self)
+        self._browser_worker.moveToThread(self._browser_thread)
+        self._browser_thread.started.connect(self._browser_worker.run)
+        self._browser_worker.finished.connect(self._on_research_browser_ready)
+        self._browser_worker.failed.connect(self._on_research_browser_failed)
+        self._browser_worker.progress.connect(self._on_research_browser_progress)
+        self._browser_worker.finished.connect(self._browser_thread.quit)
+        self._browser_worker.failed.connect(self._browser_thread.quit)
+        thread = self._browser_thread
+        thread.finished.connect(lambda: self._cleanup_research_browser_thread(thread))
+        dialog = QProgressDialog(
+            "Downloading Chrome Headless Shell...", "Cancel", 0, 0, self
+        )
+        dialog.setWindowTitle("Deep Research browser")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._browser_worker.cancel)
+        dialog.show()
+        self._browser_dialog = dialog
+        self._browser_thread.start()
+
+    def _on_research_browser_progress(self, done: int, total: int) -> None:
+        if self.sender() is not self._browser_worker or self._browser_dialog is None:
+            return
+        if total > 0:
+            self._browser_dialog.setMaximum(total)
+            self._browser_dialog.setValue(done)
+        else:
+            self._browser_dialog.setMaximum(0)
+
+    def _close_research_browser_dialog(self) -> None:
+        if self._browser_dialog is not None:
+            self._browser_dialog.close()
+            self._browser_dialog.deleteLater()
+            self._browser_dialog = None
+
+    def _on_research_browser_ready(self, _path: str) -> None:
+        if self.sender() is not self._browser_worker:
+            return
+        self._close_research_browser_dialog()
+        self._update_research_button_tooltip()
+        QMessageBox.information(
+            self,
+            "Optional browser ready",
+            "Chrome Headless Shell is installed. Deep Research can now render "
+            "JavaScript-heavy pages.",
+        )
+
+    def _on_research_browser_failed(self, error: str) -> None:
+        if self.sender() is not self._browser_worker:
+            return
+        self._close_research_browser_dialog()
+        if "cancel" in error.lower():
+            QMessageBox.information(
+                self, "Deep Research browser", "Browser download cancelled."
+            )
+        else:
+            QMessageBox.warning(self, "Optional browser download failed", error)
+
+    def _cleanup_research_browser_thread(self, thread: QThread | None = None) -> None:
+        if thread is not None and thread is not self._browser_thread:
+            return
+        self._close_research_browser_dialog()
+        if self._browser_worker is not None:
+            self._browser_worker.deleteLater()
+            self._browser_worker = None
+        if self._browser_thread is not None:
+            self._browser_thread.deleteLater()
+            self._browser_thread = None
 
     def _ensure_research_worker_prompt(self) -> bool:
         """True if a worker is runnable now; otherwise prompt/download and False."""
@@ -2775,6 +3012,7 @@ class ChatPanel(QWidget):
         self._session = None
         self.research_btn.setChecked(True)
         self._update_research_button_tooltip()
+        self._maybe_offer_browser_download()
         QMessageBox.information(
             self,
             "Deep Research ready",
@@ -3179,7 +3417,9 @@ class ChatPanel(QWidget):
         model_name = self._current_model
         if not model_name:
             return
-        worker = _AgentPrewarmWorker(model_name, self._thread_id)
+        worker = _AgentPrewarmWorker(
+            model_name, self._thread_id, config_override=self._provider_override
+        )
         thread = QThread(self)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -3207,19 +3447,22 @@ class ChatPanel(QWidget):
         from system_sl.chatbot.system import build_agent_for_model
 
         model_name = self._current_model or load_config().system_model
+        override = self._provider_override
 
         try:
             if self._session is not None and self._session.thread_id == self._thread_id:
                 # Asked every time: the agent is rebuilt when the config file
                 # changed, and the open session must pick that up too.
                 agent, llm = build_agent_for_model(
-                    model_name, session_id=self._thread_id
+                    model_name, session_id=self._thread_id, config_override=override
                 )
                 if self._session.model_name != model_name or self._session.agent is not agent:
                     self._session.switch_model(model_name, agent=agent, llm=llm)
                 return self._session
 
-            agent, llm = build_agent_for_model(model_name, session_id=self._thread_id)
+            agent, llm = build_agent_for_model(
+                model_name, session_id=self._thread_id, config_override=override
+            )
             self._session = ChatSession(
                 thread_id=self._thread_id,
                 model_name=model_name,
@@ -5012,7 +5255,6 @@ class ChatPanel(QWidget):
     def _set_busy(self, busy: bool) -> None:
         self.send_button.setEnabled(not busy)
         # Toggling mid-turn would rebuild the agent under the running worker.
-        self.web_btn.setEnabled(not busy)
         self.research_btn.setEnabled(not busy and self._research_thread is None)
         # The input stays enabled while the assistant works: the Player can
         # compose the next message and queue it.
@@ -5122,7 +5364,11 @@ class ChatPanel(QWidget):
         from system_sl.chatbot import ChatSession
         from system_sl.chatbot.system import build_agent_for_model
 
-        agent, llm = build_agent_for_model(model_name, session_id=self._thread_id)
+        agent, llm = build_agent_for_model(
+            model_name,
+            session_id=self._thread_id,
+            config_override=self._provider_override,
+        )
         return ChatSession(
             thread_id=self._thread_id,
             model_name=model_name,
@@ -5160,6 +5406,7 @@ class ChatPanel(QWidget):
         from system_sl.chatbot.memory import (
             ensure_conversation,
             title_from_message,
+            update_conversation,
         )
         from system_sl.chatbot.system import agent_is_cached
 
@@ -5171,14 +5418,17 @@ class ChatPanel(QWidget):
             self.input_box.setFocus()
             return
 
-        model = self._current_model or config.system_model
+        effective = self._effective_config(config)
+        model = effective.system_model
 
         # A cold agent build imports the provider SDK (1–2 s) and would freeze
         # the GUI. Only build it here when it is already cached; otherwise hand
         # the build to the worker. The config is still validated here, while
         # the input box still has the text, so a missing key or model shows the
         # "configure me" prompt instead of becoming a failed turn.
-        warm = agent_is_cached(model, self._thread_id)
+        warm = agent_is_cached(
+            model, self._thread_id, config_override=self._provider_override
+        )
         session = None
         session_factory = None
         if warm:
@@ -5189,9 +5439,7 @@ class ChatPanel(QWidget):
                 self.input_box.setFocus()
                 return
         else:
-            from dataclasses import replace
-
-            errors = validate_config(replace(config, system_model=model))
+            errors = validate_config(effective)
             if errors:
                 self._prompt_llm_config("; ".join(errors))
                 self.input_box.setPlainText(text)
@@ -5224,6 +5472,13 @@ class ChatPanel(QWidget):
             self._thread_id,
             model_name=model,
             title=title,
+        )
+        update_conversation(
+            self._thread_id,
+            last_preset=self._override_preset,
+            last_provider=effective.provider,
+            last_base_url=effective.base_url,
+            touch=False,
         )
         self._refresh_history_combo()
         self.conversation_titled.emit(title)

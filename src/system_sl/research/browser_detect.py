@@ -1,21 +1,18 @@
 """Find a usable Chromium-family browser already installed on this machine.
 
-Deep Research prefers the user's own browser (zero download) and only falls
-back to a Playwright-managed Chromium download when none is found. Two
-shapes of "found" matter, because Crawl4AI's ``BrowserConfig`` has no
-``executable_path`` (only ``chrome_channel``):
+Deep Research prefers the user's own browser (zero download) and only offers
+an optional Chrome Headless Shell download when none is found. Two shapes of
+"found" matter, because the worker launches the browser itself and then hands
+Spider a CDP endpoint (see ``research.browser_launch``):
 
-- ``kind="channel"``: branded Chrome/Edge, launched by Playwright channel
-  name (``chrome`` / ``msedge``). Crawl4AI can drive these directly.
-- ``kind="executable"``: a distro Chromium/Brave binary. Playwright can
-  launch it via ``executable_path``, so the worker's direct-Playwright
-  engine drives these (see ``research.worker``).
+- ``kind="channel"``: branded Chrome/Edge, resolved to its executable path.
+- ``kind="executable"``: a distro Chromium/Brave/... binary.
 
 Detection is intentionally shallow — PATH lookup plus the standard install
 locations — and never raises: "nothing found" is a normal result that the
-caller turns into the bundled-download offer. Firefox is deliberately not
-a candidate: Playwright cannot drive a stock Firefox (its build is
-patched), so a Firefox-only machine takes the download path.
+caller turns into the optional-download offer. Firefox is deliberately not a
+candidate: Spider drives Chrome DevTools Protocol, which stock Firefox does
+not speak.
 """
 
 from __future__ import annotations
@@ -26,7 +23,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-# Branded browsers Playwright can launch by channel name, in preference
+# Branded Chromium browsers resolved by executable name, in preference
 # order. Edge first on Windows (it is guaranteed present there).
 _CHANNEL_CANDIDATES = (
     # (channel, PATH names, Windows relative install paths)
@@ -35,8 +32,8 @@ _CHANNEL_CANDIDATES = (
     ("chrome", ("google-chrome", "google-chrome-stable", "chrome"),
      (r"Google\Chrome\Application\chrome.exe",)),
 )
-# Chromium-family binaries, launched by executable path via Playwright
-# (any Chromium fork speaks CDP; stock Firefox/WebKit deliberately absent).
+# Chromium-family binaries, launched by executable path for Spider's CDP
+# connection (any Chromium fork speaks CDP; stock Firefox/WebKit deliberately absent).
 # Labels are for display/diagnostics; order is the preference order.
 _EXECUTABLE_CANDIDATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Chromium", ("chromium", "chromium-browser")),
@@ -118,17 +115,42 @@ class BrowserChoice:
             kind=kind,
             channel=str(data.get("channel") or ""),
             executable_path=str(data.get("executable_path") or ""),
-            label=str(data.get("label") or "Playwright Chromium (download required)"),
+            label=str(data.get("label") or "Chrome Headless Shell (download required)"),
         )
 
 
 def bundled_choice() -> BrowserChoice:
-    """The fallback: Playwright-managed Chromium, downloaded on first use."""
+    """The fallback: optional Chrome Headless Shell download (Spider/CDP)."""
+    label = "Chrome Headless Shell (download required)"
+    try:
+        from system_sl.research.browser_install import installed_browser_path
+
+        if installed_browser_path() is not None:
+            label = "Chrome Headless Shell (optional download)"
+    except Exception:
+        pass
     return BrowserChoice(
         kind="bundled",
-        label="Playwright Chromium (download required)",
+        label=label,
         channel="chromium",
     )
+
+
+def resolve_channel_path(channel: str) -> Path | None:
+    """Resolve a branded channel name ("chrome"/"msedge") to an executable path."""
+    for name, path_names, windows_rel in _CHANNEL_CANDIDATES:
+        if name != channel:
+            continue
+        for path_name in path_names:
+            found = shutil.which(path_name)
+            if found:
+                return Path(found)
+        if sys.platform.startswith("win"):
+            for rel in windows_rel:
+                found_path = _windows_app_path(rel)
+                if found_path is not None:
+                    return found_path
+    return None
 
 
 def research_data_dir() -> Path:
@@ -142,7 +164,7 @@ def research_data_dir() -> Path:
 
 
 def browsers_dir() -> Path:
-    """Where Playwright browser downloads are redirected (PLAYWRIGHT_BROWSERS_PATH)."""
+    """Per-user directory for the optional Chrome Headless Shell download."""
     return research_data_dir() / "browsers"
 
 

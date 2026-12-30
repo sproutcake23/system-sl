@@ -1,8 +1,8 @@
 """Run a Deep Research crawl through the standalone worker subprocess.
 
 The worker is a separate frozen binary (B2 packaging, see
-``services/research_installer.py``) so Crawl4AI/Playwright never enter the
-main application artifact and a browser crash or hang can be killed
+``services/research_installer.py``) so the Spider crawler/browser never
+enter the main application artifact and a browser crash or hang can be killed
 without touching the GUI. In a source checkout the same worker module runs
 under the current interpreter instead.
 
@@ -30,9 +30,9 @@ from pathlib import Path
 
 from system_sl.research.browser_detect import (
     BrowserChoice,
-    browsers_dir,
     detect_system_browser,
 )
+from system_sl.utils.logging_setup import bound_payload
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +210,13 @@ def run_deep_research(
         "browser": browser.to_dict(),
         "engine": "auto",
     }
+    logger.debug(
+        "[deep_research] REQ target=%r seeds=%s browser=%s job=%s",
+        target,
+        seeds,
+        browser.label,
+        job,
+    )
 
     try:
         with tempfile.TemporaryDirectory(prefix="system-sl-research-") as tmp:
@@ -220,7 +227,6 @@ def run_deep_research(
             job_path.write_text(json.dumps(job), encoding="utf-8")
 
             env = dict(os.environ)
-            env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir())
             log_handle = open(log_path, "wb")
             try:
                 process = subprocess.Popen(
@@ -264,6 +270,9 @@ def run_deep_research(
                     _emit_progress_line(raw_line)
 
             def _emit_progress_line(raw_line: bytes) -> None:
+                text = raw_line.decode("utf-8", "replace").strip()
+                if text:
+                    logger.debug("[deep_research] worker: %s", text[:500])
                 if progress_cb is None:
                     return
                 try:
@@ -310,11 +319,15 @@ def run_deep_research(
                     "Tell the Player it could not run and answer from your own knowledge."
                 )
             result = json.loads(out_path.read_text(encoding="utf-8"))
+            logger.debug("[deep_research] RESULT %s", bound_payload(result))
     except Exception as exc:
+        logger.debug("[deep_research] ERROR target=%r", target, exc_info=True)
         logger.warning("deep research failed for %r: %s", target, exc)
         return (
             f"Deep research failed ({type(exc).__name__}). Tell the Player the "
             "crawl could not run and answer from your own knowledge."
         )
 
-    return _format_pack(target, result if isinstance(result, dict) else {})
+    rendered = _format_pack(target, result if isinstance(result, dict) else {})
+    logger.debug("[deep_research] RESP target=%r\n%s", target, rendered)
+    return rendered

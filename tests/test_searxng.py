@@ -1,6 +1,7 @@
 """SearXNG web-search backend, config, probing, and managed installer."""
 
 import json
+import logging
 import sys
 import threading
 import types
@@ -350,3 +351,26 @@ def test_web_search_reads_configured_backend(monkeypatch):
     assert "Configured" in out
     assert "https://example.com" in out
     assert calls == [("configured query", "http://127.0.0.1:9999", 2)]
+
+
+def test_searxng_logs_request_and_results_at_debug(monkeypatch, caplog):
+    payload = {
+        "results": [
+            {"title": "Debug Title", "url": "https://example.com", "content": "Debug body"}
+        ]
+    }
+    monkeypatch.setattr(
+        searxng.requests,
+        "get",
+        lambda url, params=None, headers=None, timeout=None: _FakeResponse(200, payload),
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="system_sl.services.searxng"):
+        results = searxng.search("debug query", "http://127.0.0.1:8080")
+
+    assert len(results) == 1
+    logs = "\n".join(record.getMessage() for record in caplog.records)
+    assert "[searxng] REQ GET http://127.0.0.1:8080/search" in logs
+    assert "'q': 'debug query'" in logs
+    assert "[searxng] RESULTS q='debug query' count=1" in logs
+    assert "Debug Title" in logs and "Debug body" in logs

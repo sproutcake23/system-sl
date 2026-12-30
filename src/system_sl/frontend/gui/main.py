@@ -549,6 +549,9 @@ class MainWindow(QMainWindow):
             panel.settings_requested.connect(
                 lambda: self.open_settings(SettingsPane.LLM_TAB)
             )
+            panel.settings_preset_requested.connect(
+                lambda key: self.open_settings(SettingsPane.LLM_TAB, preset_key=key)
+            )
             panel.goals_changed.connect(self._on_goals_changed)
             panel.busy_changed.connect(self._on_chat_busy_changed)
             return panel
@@ -587,6 +590,7 @@ class MainWindow(QMainWindow):
             pane = SettingsPane(self._general_settings(), self)
             pane.llm_saved.connect(self._on_llm_saved)
             pane.engine_saved.connect(self._on_goals_changed)
+            pane.close_requested.connect(self._close_settings_tab)
             pane.set_llm_available(
                 not any(p.is_busy() for p in self.tab_workspace.chat_panels())
             )
@@ -601,6 +605,10 @@ class MainWindow(QMainWindow):
             # One global agent reload is enough; the other panels only need to
             # drop their local session and repopulate their model dropdowns.
             panel.reload_llm_settings(reload_global=index == 0)
+
+    def _close_settings_tab(self) -> None:
+        """Close the embedded Settings tab when the LLM form's OK/Cancel is hit."""
+        self.tab_workspace.close_page(SETTINGS)
 
     def _on_chat_busy_changed(self, _busy: bool) -> None:
         busy = any(p.is_busy() for p in self.tab_workspace.chat_panels())
@@ -730,8 +738,18 @@ class MainWindow(QMainWindow):
             ws_config = load_config(include_secret=False)
             ws_backend = ws_config.web_search_backend
             ws_url = ws_config.searxng_url
+            ws_enabled = bool(ws_config.web_search_enabled)
         except Exception:
-            ws_backend, ws_url = "ddgs", ""
+            ws_backend, ws_url, ws_enabled = "ddgs", "", True
+
+        self.web_search_toggle = QCheckBox("Allow live web search")
+        self.web_search_toggle.setChecked(ws_enabled)
+        self.web_search_toggle.setToolTip(
+            "Let the AI search the live web for current facts when needed.\n"
+            "Turn off to keep every conversation offline-only: the web search\n"
+            "and page-fetch tools are removed from the model."
+        )
+        self.web_search_toggle.toggled.connect(self._toggle_web_search)
 
         self.web_search_combo = QComboBox()
         self.web_search_combo.setMinimumWidth(170)
@@ -861,7 +879,10 @@ class MainWindow(QMainWindow):
         sections = (
             ("Notifications", (self.notifications_check, self.check_box, self.sound_button)),
             ("ActivityWatch", (self.activitywatch_check, aw_mode_row, self.aw_url_row, break_row)),
-            ("Web Search", (web_search_row, self.web_search_status)),
+            (
+                "Web Search",
+                (self.web_search_toggle, web_search_row, self.web_search_status),
+            ),
             ("Appearance", (self.theme_combo, self.theme_preview, self.theme_status)),
             ("Player", (self.profile_button,)),
             (
@@ -1003,6 +1024,39 @@ class MainWindow(QMainWindow):
         if index >= 0:
             self.web_search_combo.setCurrentIndex(index)
         self._searxng_combo_guard = False
+
+    def _toggle_web_search(self, checked: bool) -> None:
+        """Persist the web-search setting and refresh every Agent tab."""
+        from system_sl.chatbot import load_config, reload_agent, save_config
+
+        try:
+            config = load_config()
+        except Exception as exc:
+            QMessageBox.warning(self, "Web search", f"Could not read settings: {exc}")
+            self._revert_web_search_toggle(not checked)
+            return
+        if config.web_search_enabled == checked:
+            return
+        config.web_search_enabled = checked
+        try:
+            save_config(config)
+        except Exception as exc:
+            QMessageBox.warning(self, "Web search", f"Could not save settings: {exc}")
+            self._revert_web_search_toggle(not checked)
+            return
+
+        panels = self.tab_workspace.chat_panels()
+        for index, panel in enumerate(panels):
+            # One global agent reload is enough; the other tabs only need to
+            # drop the session built with the previous tool set.
+            panel.reload_tool_settings(reload_global=index == 0)
+        if not panels:
+            reload_agent()
+
+    def _revert_web_search_toggle(self, checked: bool) -> None:
+        self.web_search_toggle.blockSignals(True)
+        self.web_search_toggle.setChecked(checked)
+        self.web_search_toggle.blockSignals(False)
 
     def _on_web_search_backend_changed(self, _index: int) -> None:
         if self._searxng_combo_guard:
@@ -1380,9 +1434,15 @@ class MainWindow(QMainWindow):
             ),
         )
 
-    def open_settings(self, tab: int = SettingsPane.GENERAL_TAB) -> None:
+    def open_settings(
+        self, tab: int = SettingsPane.GENERAL_TAB, *, preset_key: str | None = None
+    ) -> None:
         """Focus the Settings tab (and optionally the LLM page within it)."""
         self.tab_workspace.open_or_focus(SETTINGS, settings_tab=tab)
+        if preset_key:
+            pane = self.tab_workspace.get_page(SETTINGS)
+            if pane is not None and hasattr(pane, "select_llm_preset"):
+                pane.select_llm_preset(preset_key)
         self.raise_()
         self.activateWindow()
 
@@ -2283,7 +2343,7 @@ def _run_research_check():
     """Verify B2 packaging: manifest present, crawler stack NOT bundled.
 
     The Deep Research worker is a separate downloadable binary, so in a
-    frozen main build crawl4ai/playwright/litellm must be absent — their
+    frozen main build crawl4ai/playwright/spider_rs/litellm must be absent — their
     presence would mean the payload leaked into the app artifact. In a
     source checkout their presence is normal (the research extra), so the
     absence assertion only applies when frozen.
@@ -2302,7 +2362,7 @@ def _run_research_check():
         status = worker_status()
         browser_label = detect_system_browser().label
         if getattr(sys, "frozen", False):
-            for module_name in ("crawl4ai", "playwright", "patchright", "litellm"):
+            for module_name in ("crawl4ai", "playwright", "patchright", "spider_rs", "litellm"):
                 if importlib.util.find_spec(module_name) is not None:
                     problems.append(f"{module_name} must not be bundled in the main app (B2)")
         configured_note = (

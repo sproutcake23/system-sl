@@ -575,9 +575,12 @@ def update_conversation(
     title: str | None = None,
     title_if_empty: str | None = None,
     last_model: str | None = None,
+    last_preset: str | None = None,
+    last_provider: str | None = None,
+    last_base_url: str | None = None,
     touch: bool = True,
 ) -> dict | None:
-    """Update a conversation's title/model and bump its ``updated`` stamp."""
+    """Update a conversation's title/model/provider and bump its ``updated`` stamp."""
     with _index_transaction():
         index = load_conversation_index()
         entry = next(
@@ -596,6 +599,14 @@ def update_conversation(
         if last_model is not None and entry.get("last_model") != last_model:
             entry["last_model"] = last_model
             changed = True
+        for field, value in (
+            ("last_preset", last_preset),
+            ("last_provider", last_provider),
+            ("last_base_url", last_base_url),
+        ):
+            if value is not None and entry.get(field) != value:
+                entry[field] = value
+                changed = True
         if touch:
             entry["updated"] = _now()
             changed = True

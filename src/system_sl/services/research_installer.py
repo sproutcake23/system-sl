@@ -1,6 +1,6 @@
 """Download, verify, and install the standalone research worker (B2).
 
-The Deep Research crawler (Crawl4AI + Playwright) is **not** part of the
+The Deep Research crawler (Spider) is **not** part of the
 main application artifact. It ships as a separate frozen binary published
 as a per-platform release asset — the same operational shape as the
 managed ActivityWatch pair: the app bundles only
@@ -16,8 +16,9 @@ turns that manifest into an executable under the per-user data dir:
 
 No pip or system Python is involved on the user's machine: the worker
 archive is a self-contained PyInstaller build produced in CI. Browsers are
-separate again — see ``research.browser_detect`` (system browser preferred,
-Playwright CDN download as fallback).
+separate again — see ``research.browser_detect`` (system Chromium-family
+browser preferred) and ``research.browser_install`` (optional pinned Chrome
+Headless Shell download when no browser exists).
 """
 
 from __future__ import annotations
@@ -163,10 +164,11 @@ def download(
     cancel_event: threading.Event | None = None,
     max_bytes: int = MAX_ARCHIVE_BYTES,
     max_attempts: int = 6,
+    user_agent: str = "system-sl/research-worker-installer",
 ) -> Path:
     """Fetch ``url`` to ``dest``, reporting (done_bytes, total_bytes|None).
 
-    The worker archive is ~200 MB, so a dropped connection must not restart
+    The worker archive is tens of MB, so a dropped connection must not restart
     it from zero: failed attempts resume with an HTTP Range request. The
     socket timeout (30 s of silence) only detects a stall; the retry is
     what makes progress. Integrity is unaffected — the caller still
@@ -178,7 +180,7 @@ def download(
     for _attempt in range(max_attempts):
         if cancel_event is not None and cancel_event.is_set():
             raise ResearchInstallError("Download cancelled")
-        headers = {"User-Agent": "system-sl/research-worker-installer"}
+        headers = {"User-Agent": user_agent}
         if done:
             headers["Range"] = f"bytes={done}-"
         request = urllib.request.Request(url, headers=headers)
@@ -260,8 +262,8 @@ def _safe_join(dest: Path, name: str) -> Path:
 def _safe_extract(archive: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     def _apply_mode(target: Path, mode: int) -> None:
-        # Keep the archived executable bits (Playwright's bundled Node
-        # driver must stay executable or the worker cannot launch it),
+        # Keep the archived executable bits (the worker binary must stay
+        # executable or it cannot be launched),
         # but strip setuid/setgid/sticky and group/other write bits.
         try:
             target.chmod(mode & 0o755)
@@ -300,14 +302,12 @@ def _safe_extract(archive: Path, dest: Path) -> None:
                     shutil.copyfileobj(source, out)
                 _apply_mode(target, member.mode)
     # Belt and braces for archives created without modes (Windows zips):
-    # the worker binary and Playwright's driver binaries must be executable.
+    # the worker binary must be executable.
     for candidate in dest.rglob("*"):
         if not candidate.is_file():
             continue
-        parts = candidate.relative_to(dest).parts
         if (
             candidate.name == worker_binary_name()
-            or "playwright" in parts and "driver" in parts
             or candidate.name in ("node", "node.exe")
         ):
             candidate.chmod(candidate.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)

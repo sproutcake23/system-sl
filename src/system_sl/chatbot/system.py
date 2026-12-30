@@ -6,6 +6,7 @@ using a configurable LLM backend (Google Gemini or OpenAI-compatible).
 
 import logging
 import threading
+import time
 from dataclasses import replace
 from datetime import date
 from typing import Any, Callable, Optional
@@ -40,7 +41,7 @@ from system_sl.utils import (
     get_tasks_file_path,
 )
 
-from system_sl.chatbot.system_prompts import SYSTEM_MENTOR_PROMPT
+from system_sl.chatbot.system_prompts import build_system_prompt
 from system_sl.chatbot.deep_research import run_deep_research
 from system_sl.chatbot.web_fetch import run_web_fetch
 from system_sl.chatbot.web_search import run_web_search
@@ -48,6 +49,7 @@ from system_sl.chatbot.agent_middleware import make_context_middleware
 from system_sl.chatbot.config import load_config, validate_config
 from system_sl.chatbot.llm_factory import create_llm_from_config, LLMFactoryError
 from system_sl.chatbot.memory import get_checkpointer
+from system_sl.utils.logging_setup import bound_payload
 
 
 # =============================================================================
@@ -857,6 +859,46 @@ SYSTEM_TOOLS = [
 ]
 
 
+def _logged_tool(tool):
+    """Wrap a StructuredTool so every model tool call is visible in verbose mode.
+
+    Keeps the tool's name, description and argument schema intact; only the
+    callable is traced. Logging stays at DEBUG so it is silent unless verbose
+    logging is enabled.
+    """
+    original = getattr(tool, "func", None)
+    if original is None or not hasattr(tool, "model_copy"):
+        return tool
+    name = tool.name
+
+    def traced(*args, **kwargs):
+        started = time.monotonic()
+        logger.debug(
+            "[tool] CALL %s args=%s",
+            name,
+            bound_payload(kwargs if kwargs else args),
+        )
+        try:
+            result = original(*args, **kwargs)
+        except Exception:
+            logger.debug(
+                "[tool] ERROR %s after %.0f ms",
+                name,
+                (time.monotonic() - started) * 1000,
+                exc_info=True,
+            )
+            raise
+        logger.debug(
+            "[tool] RETURN %s after %.0f ms result=%s",
+            name,
+            (time.monotonic() - started) * 1000,
+            bound_payload(result),
+        )
+        return result
+
+    return tool.model_copy(update={"func": traced})
+
+
 # =============================================================================
 # LAZY INITIALIZATION
 # =============================================================================
@@ -880,7 +922,22 @@ def _session_key(session_id: str | None) -> str:
     return session_id or ""
 
 
-def agent_is_cached(model_name: str, session_id: str = "") -> bool:
+def _agent_cache_key(
+    model_name: str, session_id: str = "", config_override=None
+) -> tuple[str, str, str, str]:
+    """Cache key including the provider/endpoint, not just the model name.
+
+    The same model id on two endpoints (e.g. a local server and OpenRouter)
+    must never share an LLM or its HTTP clients.
+    """
+    provider = getattr(config_override, "provider", "") or ""
+    base_url = getattr(config_override, "base_url", "") or ""
+    return (provider, base_url, model_name, _session_key(session_id))
+
+
+def agent_is_cached(
+    model_name: str, session_id: str = "", config_override=None
+) -> bool:
     """Return True when ``build_agent_for_model`` would be a cache hit.
 
     The chat panel uses this to decide whether building the agent for a turn
@@ -895,28 +952,37 @@ def agent_is_cached(model_name: str, session_id: str = "") -> bool:
     if not _agent_cache_lock.acquire(blocking=False):
         return False
     try:
-        return (model_name, _session_key(session_id)) in _agent_cache
+        return _agent_cache_key(model_name, session_id, config_override) in _agent_cache
     finally:
         _agent_cache_lock.release()
 
 
-def build_agent_for_model(model_name: str, session_id: str = ""):
+def build_agent_for_model(model_name: str, session_id: str = "", config_override=None):
     """Return ``(agent, llm)`` for ``model_name`` in conversation ``session_id``.
 
-    Built once per model *and* session and cached. The config file is checked
-    first on every call: if it was changed outside the app (another window, an
-    editor), all caches are dropped so the new settings take effect. The check
-    has to sit in front of the cache — inside a cached builder it would only
-    ever run on the first build.
+    Built once per model *and* session and cached. ``config_override`` lets a
+    single conversation use a different provider/base URL/key than the saved
+    global default without writing it to ``llm_config.json``. The config file
+    is checked first on every call: if it was changed outside the app (another
+    window, an editor), all caches are dropped so the new settings take effect.
+    The check has to sit in front of the cache — inside a cached builder it
+    would only ever run on the first build.
     """
     _maybe_reset_on_config_change()
-    key = (model_name, _session_key(session_id))
+    key = _agent_cache_key(model_name, session_id, config_override)
     with _agent_cache_lock:
         cached = _agent_cache.get(key)
     if cached is not None:
         return cached
 
     config = load_config()
+    if config_override is not None:
+        config = replace(
+            config,
+            provider=config_override.provider,
+            base_url=config_override.base_url,
+            api_key=config_override.api_key,
+        )
     # A model picked in the dropdown is a per-conversation override; it must
     # never be written into the saved default. Building the default this way
     # too gives it exactly one LLM per session (with session-owned clients).
@@ -931,12 +997,6 @@ def build_agent_for_model(model_name: str, session_id: str = ""):
     else:
         llm = create_llm_from_config(override)
 
-    # Build system prompt with optional addendum
-    system_prompt = SYSTEM_MENTOR_PROMPT
-    addendum = config.system_prompt_addendum.strip()
-    if addendum:
-        system_prompt += "\n\n--- Additional Instructions ---\n" + addendum
-
     tools = list(SYSTEM_TOOLS)
     # getattr: config-like objects predating these toggles mean "off".
     web_enabled = bool(getattr(config, "web_search_enabled", False))
@@ -947,6 +1007,13 @@ def build_agent_for_model(model_name: str, session_id: str = ""):
         tools.append(web_fetch)
     if research_enabled:
         tools.append(deep_research)
+    tools = [_logged_tool(item) for item in tools]
+    # Only describe the tools that are actually bound for this session.
+    system_prompt = build_system_prompt(
+        web_search_enabled=web_enabled,
+        deep_research_enabled=research_enabled,
+        addendum=config.system_prompt_addendum,
+    )
 
     agent = create_agent(
         model=llm,

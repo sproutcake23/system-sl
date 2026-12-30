@@ -157,8 +157,14 @@ class ThemeManager(QObject):
         self._probe_thread: Optional[_ProbeThread] = None
         self._extract_thread: Optional[_ExtractThread] = None
         self._probe_running = False
+        self._probe_again = False
         self._extract_running = False
         self._pending_state: Optional[WallpaperState] = None
+        self._desired_fingerprint: Optional[str] = None
+        # Identifies the extraction currently allowed to commit; bumped when
+        # dynamic mode stops so an in-flight result is treated as stale.
+        self._extract_serial = 0
+        self._active_extract_serial: Optional[int] = None
         # The wallpaper whose extraction last failed, how many times in a row,
         # and when it may be tried again (time.monotonic()).
         self._failed_fingerprint: Optional[str] = None
@@ -403,6 +409,9 @@ class ThemeManager(QObject):
         self._retry_timer.stop()
         self._wallust_timer.stop()
         self._pending_state = None
+        self._probe_again = False
+        self._desired_fingerprint = None
+        self._extract_serial += 1
         self._failed_fingerprint = None
         self._failures = 0
         if self._watcher.files() or self._watcher.directories():
@@ -411,8 +420,15 @@ class ThemeManager(QObject):
                 self._watcher.removePaths(paths)
 
     def _probe(self) -> None:
-        if self._mode != "dynamic" or self._probe_running:
+        if self._mode != "dynamic":
             return
+        if self._probe_running:
+            # A watch event or debounce arrived while a probe was in flight.
+            # Remember it so the new wallpaper isn't missed until the next
+            # (60 s) poll.
+            self._probe_again = True
+            return
+        self._probe_again = False
         override = self.wallpaper_override
         if override:
             # A chosen file needs only a stat, not the desktop probes.
@@ -433,6 +449,14 @@ class ThemeManager(QObject):
 
     def _on_state(self, state: Optional[WallpaperState]) -> None:
         self._probe_running = False
+        try:
+            self._apply_state(state)
+        finally:
+            if self._probe_again and self._mode == "dynamic":
+                self._probe_again = False
+                QTimer.singleShot(0, self._probe)
+
+    def _apply_state(self, state: Optional[WallpaperState]) -> None:
         if self._mode != "dynamic":
             return
 
@@ -449,6 +473,7 @@ class ThemeManager(QObject):
             self._set_status(error or "Could not detect the wallpaper.")
             return
         self._detected_path = state.image_path or ""
+        self._desired_fingerprint = state.fingerprint
         if state.fingerprint == self._fingerprint and self._last_good_tokens is not None:
             # Same wallpaper, palette already applied. Detection may have
             # failed on an earlier poll, so put back the status the last
@@ -485,6 +510,9 @@ class ThemeManager(QObject):
 
     def _start_extract(self, state: WallpaperState) -> None:
         self._extract_running = True
+        self._extract_serial += 1
+        self._active_extract_serial = self._extract_serial
+        self._desired_fingerprint = state.fingerprint
         if self._last_good_tokens is None:
             self._set_status(READING_STATUS)
         thread = _ExtractThread(state, self)
@@ -500,43 +528,55 @@ class ThemeManager(QObject):
 
     def _on_result(self, fingerprint: str, result: ExtractionResult) -> None:
         self._extract_running = False
+        serial = self._active_extract_serial
+        self._active_extract_serial = None
         if self._mode != "dynamic" or result.cancelled:
             return
 
-        if result.ok:
-            # Only a real palette is committed: the fingerprint, the last good
-            # tokens and the colours on screen all move together.
-            self._fingerprint = fingerprint
-            self._last_good_tokens = result.tokens
-            self._failed_fingerprint = None
-            self._failures = 0
-            self._retry_timer.stop()
-            self._apply(result.tokens)
-            # Success is shown by the preview caption, not the status line,
-            # which is kept for problems and progress.
-            self._palette_status = ""
-        else:
-            # Keep whatever is on screen and try this wallpaper again later.
-            # Committing the fingerprint here used to pin the built-in navy
-            # palette until the wallpaper changed or the app restarted.
-            if fingerprint == self._failed_fingerprint:
-                self._failures += 1
+        # Ignore a palette for a wallpaper the user has already moved past
+        # (or a run invalidated by leaving Dynamic mode). The newer state is
+        # either already applied from cache or queued as _pending_state.
+        stale = (serial is not None and serial != self._extract_serial) or (
+            self._desired_fingerprint is not None
+            and fingerprint != self._desired_fingerprint
+        )
+
+        if not stale:
+            if result.ok:
+                # Only a real palette is committed: the fingerprint, the last
+                # good tokens and the colours on screen all move together.
+                self._fingerprint = fingerprint
+                self._last_good_tokens = result.tokens
+                self._failed_fingerprint = None
+                self._failures = 0
+                self._retry_timer.stop()
+                self._apply(result.tokens)
+                # Success is shown by the preview caption, not the status line,
+                # which is kept for problems and progress.
+                self._palette_status = ""
             else:
-                self._failed_fingerprint = fingerprint
-                self._failures = 1
-            delay = retry_delay_ms(self._failures)
-            self._retry_at = time.monotonic() + delay / 1000
-            self._retry_timer.start(delay)
-            reason = result.error or "Could not refresh the wallpaper palette."
-            self._palette_status = (
-                f"{reason} Keeping the current colours; "
-                f"trying again in {_describe_delay(delay)}."
-            )
-        self._set_status(self._palette_status)
+                # Keep whatever is on screen and try this wallpaper again
+                # later. Committing the fingerprint here used to pin the
+                # built-in navy palette until the wallpaper changed or the app
+                # restarted.
+                if fingerprint == self._failed_fingerprint:
+                    self._failures += 1
+                else:
+                    self._failed_fingerprint = fingerprint
+                    self._failures = 1
+                delay = retry_delay_ms(self._failures)
+                self._retry_at = time.monotonic() + delay / 1000
+                self._retry_timer.start(delay)
+                reason = result.error or "Could not refresh the wallpaper palette."
+                self._palette_status = (
+                    f"{reason} Keeping the current colours; "
+                    f"trying again in {_describe_delay(delay)}."
+                )
+            self._set_status(self._palette_status)
 
         pending = self._pending_state
         self._pending_state = None
-        if pending is not None and pending.fingerprint != fingerprint:
+        if pending is not None and (stale or pending.fingerprint != fingerprint):
             self._start_extract(pending)
 
     @property

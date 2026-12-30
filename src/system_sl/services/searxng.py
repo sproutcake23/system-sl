@@ -40,6 +40,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from system_sl.utils.logging_setup import bound_payload
+
 log = logging.getLogger(__name__)
 
 DEFAULT_HOST = "127.0.0.1"
@@ -303,30 +305,58 @@ def search(
     """Query SearXNG's JSON API and return its raw result dicts."""
     base = normalize_url(base_url)
     if not base:
+        log.debug("[searxng] REQ invalid base_url=%r", base_url)
         raise SearxngSearchError(
             f"Invalid SearXNG URL: {base_url!r}",
         )
+    params = {"q": query, "format": "json"}
+    log.debug(
+        "[searxng] REQ GET %s/search params=%s max_results=%s timeout=%s",
+        base,
+        params,
+        max_results,
+        timeout,
+    )
+    started = time.monotonic()
     try:
         response = requests.get(
             f"{base}/search",
-            params={"q": query, "format": "json"},
+            params=params,
             headers={"User-Agent": "system-sl/web-search"},
             timeout=timeout,
         )
     except requests.RequestException as exc:
+        log.debug(
+            "[searxng] ERROR %s after %.0f ms (%s: %s)",
+            base,
+            (time.monotonic() - started) * 1000,
+            type(exc).__name__,
+            exc,
+            exc_info=True,
+        )
         raise SearxngSearchError(
             f"SearXNG at {base} is not reachable ({type(exc).__name__}: {exc}). "
             "Start it from Settings → General → Web Search, or check searxng_url.",
             connection_error=True,
         ) from exc
 
+    elapsed_ms = (time.monotonic() - started) * 1000
+    log.debug(
+        "[searxng] RESP %s status=%s after %.0f ms",
+        base,
+        response.status_code,
+        elapsed_ms,
+    )
+
     if response.status_code == 403:
+        log.debug("[searxng] BODY %s", bound_payload(getattr(response, "text", "")))
         raise SearxngSearchError(
             f"SearXNG at {base} returned HTTP 403: JSON output is disabled "
             "(add 'json' to search.formats in settings.yml and restart it)",
             status_code=403,
         )
     if response.status_code != 200:
+        log.debug("[searxng] BODY %s", bound_payload(getattr(response, "text", "")))
         raise SearxngSearchError(
             f"SearXNG at {base} returned HTTP {response.status_code}",
             status_code=response.status_code,
@@ -334,19 +364,28 @@ def search(
     try:
         payload = response.json()
     except ValueError as exc:
+        log.debug("[searxng] BODY %s", bound_payload(getattr(response, "text", "")))
         raise SearxngSearchError(
             f"SearXNG at {base} did not return JSON",
             status_code=response.status_code,
         ) from exc
     results = payload.get("results") if isinstance(payload, dict) else None
     if not isinstance(results, list):
+        log.debug("[searxng] BODY %s", bound_payload(payload))
         raise SearxngSearchError(
             f"SearXNG at {base} returned an unexpected response",
             status_code=response.status_code,
         )
     if max_results > 0:
         results = results[:max_results]
-    return [item for item in results if isinstance(item, dict)]
+    kept = [item for item in results if isinstance(item, dict)]
+    log.debug(
+        "[searxng] RESULTS q=%r count=%d body=%s",
+        query,
+        len(kept),
+        bound_payload(payload),
+    )
+    return kept
 
 
 def _root_looks_like_searxng(base: str, timeout: float) -> bool:
@@ -363,12 +402,15 @@ def probe_instance(url: str, timeout: float = PROBE_TIMEOUT_SECONDS) -> ProbeRes
     """Classify what is listening at ``url`` without changing anything."""
     base = normalize_url(url)
     if not base:
+        log.debug("[searxng] PROBE %r -> invalid", url)
         return ProbeResult(str(url or ""), "invalid", "URL must start with http:// or https://")
     try:
         search("python", base, max_results=1, timeout=timeout)
+        log.debug("[searxng] PROBE %s -> ok", base)
         return ProbeResult(base, "ok")
     except SearxngSearchError as exc:
         if exc.connection_error:
+            log.debug("[searxng] PROBE %s -> unreachable: %s", base, exc)
             return ProbeResult(base, "unreachable", str(exc))
         # Only an actual JSON-disabled response (403) from a SearXNG page is
         # "json_disabled". A foreign service that happens to mention SearXNG
@@ -377,11 +419,13 @@ def probe_instance(url: str, timeout: float = PROBE_TIMEOUT_SECONDS) -> ProbeRes
             exc.status_code == 200 and "did not return JSON" in str(exc)
         )
         if json_disabled and _root_looks_like_searxng(base, timeout):
+            log.debug("[searxng] PROBE %s -> json_disabled", base)
             return ProbeResult(
                 base,
                 "json_disabled",
                 f"SearXNG at {base} is running but its JSON output format is disabled.",
             )
+        log.debug("[searxng] PROBE %s -> port_in_use: %s", base, exc)
         return ProbeResult(
             base,
             "port_in_use",
@@ -453,6 +497,7 @@ def _run_command(
 ) -> str:
     """Run ``docker compose <args>`` in ``cwd``, streaming output to progress."""
     cmd = ["docker", "compose", *args]
+    log.debug("[searxng] CMD %s (cwd=%s)", " ".join(cmd), cwd)
     try:
         proc = subprocess.Popen(
             cmd,
@@ -498,6 +543,7 @@ def _run_command(
             if raw is None:
                 break
             for part in _record_line(raw, lines):
+                log.debug("[searxng] docker: %s", part[:500])
                 now = time.monotonic()
                 if now - last_emit >= 0.2:
                     last_emit = now
@@ -677,6 +723,7 @@ def auto_heal(url: str = DEFAULT_URL) -> bool:
     base = normalize_url(url)
     if not base:
         return False
+    log.debug("[searxng] AUTO_HEAL checking %s", base)
     try:
         if probe_instance(base, timeout=PROBE_TIMEOUT_SECONDS).state == "ok":
             return True

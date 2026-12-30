@@ -24,6 +24,7 @@ from system_sl.utils.theme_gen import IMAGE_EXTS, resolve_wallpaper_path
 
 OMARCHY_CURRENT = os.path.expanduser("~/.local/state/omarchy/current")
 OMARCHY_BACKGROUND = os.path.join(OMARCHY_CURRENT, "background")
+OMARCHY_BACKGROUNDS = os.path.join(OMARCHY_CURRENT, "theme", "backgrounds")
 
 
 @dataclass(frozen=True)
@@ -443,6 +444,20 @@ def _xfce_candidate() -> tuple[Optional[str], Optional[str]]:
     return None, "No XFCE wallpaper found."
 
 
+def _omarchy_still_candidate() -> Optional[str]:
+    """Pick a still background when the selected Omarchy background is a video."""
+    try:
+        names = sorted(os.listdir(OMARCHY_BACKGROUNDS))
+    except OSError:
+        return None
+    for name in names:
+        if name.lower().endswith(IMAGE_EXTS):
+            candidate = os.path.join(OMARCHY_BACKGROUNDS, name)
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
 def _linux_state() -> WallpaperState:
     desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
 
@@ -452,6 +467,11 @@ def _linux_state() -> WallpaperState:
         state = _state("omarchy", OMARCHY_BACKGROUND)
         if state.ok:
             return state
+        still = _omarchy_still_candidate()
+        if still:
+            state = _state("omarchy-still", still)
+            if state.ok:
+                return state
 
     candidate = None
     error = None

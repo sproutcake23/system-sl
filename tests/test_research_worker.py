@@ -83,33 +83,29 @@ def test_private_seed_is_skipped(monkeypatch):
     assert result["pages"] == []
 
 
-def test_engine_selection_never_picks_crawl4ai_for_executable_browser():
+def test_engine_selection_uses_spider_when_available(monkeypatch):
+    monkeypatch.setattr(worker.importlib.util, "find_spec", lambda name: object() if name == "spider_rs" else None)
     job = {
         "engine": "auto",
         "browser": {"kind": "executable", "executable_path": "/usr/bin/chromium", "label": "x"},
     }
-    assert worker.select_engine(job) in ("playwright", "static")
+    assert worker.select_engine(job) == "spider"
+    assert worker.select_engine({"engine": "static"}) == "static"
+    # Legacy job files that still name the retired engines fall back to auto.
+    assert worker.select_engine({"engine": "crawl4ai"}) == "spider"
+    assert worker.select_engine({"engine": "playwright"}) == "spider"
+
+
+def test_engine_selection_falls_back_to_static_without_spider(monkeypatch):
+    monkeypatch.setattr(worker.importlib.util, "find_spec", lambda name: None)
+    assert worker.select_engine({"engine": "auto"}) == "static"
+    assert worker.select_engine({"engine": "spider"}) == "static"
 
 
 def test_capability_report_shape():
     report = worker.capability_report()
-    assert set(report) >= {"python", "crawl4ai", "playwright", "browser"}
+    assert set(report) >= {"python", "spider_rs", "browser", "browser_executable"}
     assert report["python"]
-
-
-def test_crawl4ai_result_page_normalisation():
-    class Md:
-        fit_markdown = "fit text"
-        raw_markdown = "raw text"
-
-    class Result:
-        success = True
-        url = "https://example.com/"
-        markdown = Md()
-        metadata = {"title": "T"}
-
-    page = worker._result_page(Result(), max_chars=100)
-    assert page == {"url": "https://example.com/", "title": "T", "text": "fit text"}
 
 def test_clear_loader_path_env_removes_library_paths(monkeypatch):
     monkeypatch.setenv("LD_LIBRARY_PATH", "/bundle/_internal")
