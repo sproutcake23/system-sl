@@ -67,6 +67,101 @@ def test_failed_cache_write_leaves_no_temp_file(wallust, tmp_path):
     assert leftovers == []
 
 
+def test_large_wallpaper_is_downscaled_before_wallust(wallust, tmp_path, monkeypatch):
+    from PIL import Image
+
+    image = tmp_path / "big.png"
+    Image.new("RGB", (2000, 1000), (30, 60, 90)).save(image)
+    seen = []
+
+    def fake_run(binary, path):
+        with Image.open(path) as opened:
+            seen.append((opened.format, opened.size))
+        return None
+
+    monkeypatch.setattr(wallust, "find_wallust", lambda: "/bin/true")
+    monkeypatch.setattr(wallust, "_run_wallust_once", fake_run)
+
+    assert wallust._extract_palette(str(image)) is None
+    assert seen == [("PNG", (256, 128))]
+
+
+def test_undecodable_image_falls_back_to_wallust_original(wallust, tmp_path, monkeypatch):
+    image = tmp_path / "odd.bin"
+    image.write_bytes(b"not an image")
+    seen = []
+    monkeypatch.setattr(wallust, "find_wallust", lambda: "/bin/true")
+    monkeypatch.setattr(
+        wallust, "_run_wallust_once", lambda binary, path: seen.append(path) or None
+    )
+
+    assert wallust._extract_palette(str(image)) is None
+    assert seen == [str(image)]
+
+
+def test_stale_wallust_temp_dirs_are_removed(wallust, tmp_path):
+    cache = tmp_path / "cache" / "system-sl"
+    cache.mkdir(parents=True)
+    old = cache / "wallust-old"
+    old.mkdir()
+    os.utime(old, (0, 0))
+    fresh = cache / "wallust-fresh"
+    fresh.mkdir()
+
+    wallust._cleanup_stale_temp_dirs()
+
+    assert not old.exists()
+    assert fresh.exists()
+
+
+def test_video_wallpaper_is_not_treated_as_an_image(tmp_path):
+    from system_sl.utils.theme_gen import resolve_wallpaper_path
+    from system_sl.utils.wallpaper_path import state_for_image
+
+    video = tmp_path / "background.mp4"
+    video.write_bytes(b"video")
+
+    assert resolve_wallpaper_path(str(video)) is None
+    assert not state_for_image(str(video)).ok
+
+
+def test_extensionless_symlink_to_an_image_is_accepted(tmp_path):
+    from PIL import Image
+
+    from system_sl.utils.theme_gen import resolve_wallpaper_path
+
+    image = tmp_path / "real.png"
+    Image.new("RGB", (4, 4), (1, 2, 3)).save(image)
+    link = tmp_path / "background"
+    link.symlink_to(image)
+
+    assert resolve_wallpaper_path(str(link)) == str(link)
+
+
+def test_video_omarchy_background_falls_back_to_a_still(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from system_sl.utils import wallpaper_path as wp
+
+    current = tmp_path / "current"
+    backgrounds = current / "theme" / "backgrounds"
+    backgrounds.mkdir(parents=True)
+    video = current / "background.mp4"
+    video.write_bytes(b"video")
+    still = backgrounds / "still.png"
+    Image.new("RGB", (8, 8), (30, 60, 90)).save(still)
+
+    monkeypatch.setattr(wp, "OMARCHY_BACKGROUND", str(video))
+    monkeypatch.setattr(wp, "OMARCHY_BACKGROUNDS", str(backgrounds))
+    monkeypatch.setattr(wp, "OMARCHY_CURRENT", str(current))
+
+    state = wp._linux_state()
+
+    assert state.ok
+    assert state.source == "omarchy-still"
+    assert state.image_path == str(still)
+
+
 def test_private_config_survives_quotes_in_the_path(wallust, tmp_path):
     target = Path(tmp_path / "it's \"here\"" / "palette.json")
     wallust._write_private_config(tmp_path / "config", target)

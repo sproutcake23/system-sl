@@ -232,6 +232,82 @@ def test_chosen_wallpaper_is_used_without_detection(manager, tmp_path, monkeypat
     assert probes == [1]
 
 
+def test_probe_requested_during_probe_runs_again(manager, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    manager._probe_running = True
+    manager._probe()
+    assert manager._probe_again
+
+    calls = []
+    monkeypatch.setattr(manager, "_probe", lambda: calls.append(1))
+    manager._on_state(None)
+    QApplication.instance().processEvents()
+
+    assert calls == [1]
+    assert not manager._probe_again
+
+
+def test_stale_extraction_does_not_override_a_newer_wallpaper(manager, monkeypatch):
+    from system_sl.frontend.gui import theme_manager as tm
+    from system_sl.utils.theme_gen import DEFAULT_TOKENS
+    from system_sl.utils.wallust_theme import ExtractionResult
+
+    monkeypatch.setattr(tm, "cached_tokens_for", lambda path: None)
+    monkeypatch.setattr(manager, "_start_extract", lambda state: None)
+    manager._on_state(_state("fp-new", "/walls/new.png"))
+    before = manager.tokens
+
+    manager._on_result(
+        "fp-old",
+        ExtractionResult(tokens=dict(DEFAULT_TOKENS, sys_color_surface="#111111")),
+    )
+
+    assert manager.tokens == before
+    assert manager._failed_fingerprint is None
+
+
+def test_cached_new_wallpaper_is_not_overwritten_by_inflight_extraction(
+    manager, monkeypatch
+):
+    from system_sl.frontend.gui import theme_manager as tm
+    from system_sl.utils.theme_gen import DEFAULT_TOKENS
+    from system_sl.utils.wallust_theme import ExtractionResult
+
+    cached = dict(DEFAULT_TOKENS, sys_color_surface="#222222")
+    monkeypatch.setattr(tm, "cached_tokens_for", lambda path: cached)
+    manager._extract_running = True
+
+    manager._on_state(_state("fp-new", "/walls/new.png"))
+    assert manager.tokens["sys_color_surface"] == "#222222"
+
+    manager._on_result(
+        "fp-old",
+        ExtractionResult(tokens=dict(DEFAULT_TOKENS, sys_color_surface="#111111")),
+    )
+
+    assert manager.tokens["sys_color_surface"] == "#222222"
+    assert not manager._extract_running
+
+
+def test_pending_wallpaper_is_extracted_after_a_stale_result(manager, monkeypatch):
+    from system_sl.frontend.gui import theme_manager as tm
+    from system_sl.utils.wallust_theme import ExtractionResult
+
+    monkeypatch.setattr(tm, "cached_tokens_for", lambda path: None)
+    started = []
+    monkeypatch.setattr(manager, "_start_extract", lambda state: started.append(state))
+    manager._extract_running = True
+    manager._on_state(_state("fp-b", "/walls/b.png"))
+    assert manager._pending_state is not None
+
+    manager._on_result("fp-a", ExtractionResult(tokens=None, error="old"))
+
+    assert [state.fingerprint for state in started] == ["fp-b"]
+    assert not manager._retry_timer.isActive()
+    assert manager._failed_fingerprint is None
+
+
 def test_refresh_forgets_the_failure_backoff(manager, monkeypatch):
     from system_sl.utils.wallust_theme import ExtractionResult
 

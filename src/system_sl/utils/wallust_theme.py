@@ -25,25 +25,32 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional
 
 from system_sl.utils.theme_gen import (
     DEFAULT_TOKENS,
-    PRECONVERT_EXTS,
     open_image,
     resolve_wallpaper_path,
 )
 
 LOG = logging.getLogger(__name__)
 
-WALLUST_CONFIG_VERSION = "1"
+WALLUST_CONFIG_VERSION = "2"
 # Bump whenever palette_to_tokens() changes how colours are derived, so cached
 # palettes made by the old mapping are not served after an upgrade.
 PALETTE_MAPPING_VERSION = "2"
 WALLUST_BIN_ENV = "SYSTEM_SL_WALLUST"
 WALLUST_TIMEOUT = 25.0
+# wallust's salience colour space scales with pixel count and can run for
+# minutes on a 5K wallpaper. Scaling the image down first keeps extraction to
+# roughly a second while preserving the palette wallust would pick anyway.
+EXTRACTION_MAX_EDGE = 256
+# Temp directories left behind by a killed run are only removed once they are
+# this old, so a run in another process is never deleted mid-write.
+STALE_TEMP_AGE_SECONDS = 3600
 
 # Running wallust processes, so a shutdown can end them. Without this a worker
 # thread blocked in communicate() can outlive the 5 s shutdown wait (the
@@ -304,16 +311,40 @@ def _write_private_config(config_dir: Path, target: Path) -> None:
     (config_dir / "wallust.toml").write_text(config, encoding="utf-8")
 
 
-def _convert_to_png(image_path: str, directory: Path) -> Optional[str]:
-    """Convert a format wallust may not decode (JXL/AVIF/HEIC) to PNG."""
+def _prepare_image(image_path: str, directory: Path) -> Optional[str]:
+    """Downscale and decode the wallpaper into a small PNG for wallust.
+
+    Besides handling formats wallust may not decode (JXL/AVIF/HEIC), this
+    bounds the pixel count so ``color_space = "salience"`` stays fast. The
+    original path is only passed to wallust when Pillow cannot read the image.
+    """
     target = directory / "wallpaper.png"
     try:
         with open_image(image_path) as image:
-            image.convert("RGB").save(target, format="PNG")
+            image = image.convert("RGB")
+            image.thumbnail((EXTRACTION_MAX_EDGE, EXTRACTION_MAX_EDGE))
+            image.save(target, format="PNG")
         return str(target)
     except Exception as exc:
-        LOG.debug("Could not convert %s for wallust: %s", image_path, exc)
+        LOG.debug("Could not prepare %s for wallust: %s", image_path, exc)
         return None
+
+
+def _cleanup_stale_temp_dirs(max_age: float = STALE_TEMP_AGE_SECONDS) -> None:
+    """Remove wallust working directories abandoned by a killed process."""
+    try:
+        entries = list(cache_dir().iterdir())
+    except OSError:
+        return
+    cutoff = time.time() - max_age
+    for entry in entries:
+        if not entry.name.startswith("wallust-") or not entry.is_dir():
+            continue
+        try:
+            if entry.stat().st_mtime < cutoff:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def _run_wallust_once(binary: str, image_path: str) -> Optional[Dict[str, str]]:
@@ -442,33 +473,16 @@ def _extract_palette(image_path: str) -> Optional[Dict[str, str]]:
             LOG.warning(_MISSING_WALLUST_MESSAGE)
         return None
 
-    # wallust's image decoder may not handle JXL/AVIF/HEIC. Convert those first.
-    if image_path.lower().endswith(PRECONVERT_EXTS):
-        directory = Path(tempfile.mkdtemp(prefix="wallust-convert-", dir=str(_ensure_cache_dir())))
-        try:
-            converted = _convert_to_png(image_path, directory)
-            if converted:
-                palette = _run_wallust_once(binary, converted)
-                if palette:
-                    return palette
-        finally:
-            shutil.rmtree(directory, ignore_errors=True)
-
-    palette = _run_wallust_once(binary, image_path)
-    if palette:
-        return palette
-
-    # Some other format failed to decode: let Pillow try once as PNG, unless the
-    # extension already said it needed conversion.
-    if not image_path.lower().endswith(PRECONVERT_EXTS):
-        directory = Path(tempfile.mkdtemp(prefix="wallust-convert-", dir=str(_ensure_cache_dir())))
-        try:
-            converted = _convert_to_png(image_path, directory)
-            if converted:
-                return _run_wallust_once(binary, converted)
-        finally:
-            shutil.rmtree(directory, ignore_errors=True)
-    return None
+    _cleanup_stale_temp_dirs()
+    directory = Path(tempfile.mkdtemp(prefix="wallust-", dir=str(_ensure_cache_dir())))
+    try:
+        prepared = _prepare_image(image_path, directory)
+        if prepared is not None:
+            return _run_wallust_once(binary, prepared)
+        # Pillow could not decode the image; wallust may still be able to.
+        return _run_wallust_once(binary, image_path)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 @dataclass(frozen=True)
