@@ -69,6 +69,9 @@ datas = [(str(ROOT / "src/system_sl/assets"), "assets")]
 # services/research_installer.py), like the ActivityWatch pair.
 datas.append((str(ROOT / "packaging/research/manifest.json"), "research"))
 datas.append((str(ROOT / "packaging/research/browser_manifest.json"), "research"))
+# Goal Research (B2): only the pinned model manifest ships here; the GGUF is
+# fetched directly from Hugging Face on demand and never bundled (license).
+datas.append((str(ROOT / "packaging/models/manifest.json"), "models"))
 # SearXNG templates for the optional managed local search backend. The stack
 # itself is pulled/downloaded on demand (see services/searxng.py).
 datas.append((str(ROOT / "packaging/searxng"), "searxng"))

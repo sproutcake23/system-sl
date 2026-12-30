@@ -132,6 +132,9 @@ class ChatConfig:
         deep_research_enabled: Whether the agent may run recursive deep-research crawls
         research_browser_executable: Optional browser binary override for research
             (empty means auto-detect a system browser)
+        goal_research_enabled: Whether the agent may run the Goal Research pipeline
+        goal_research_allow_download: Whether Goal Research may download the pinned
+            local GGUF from Hugging Face when no local endpoint is configured
     """
     provider: Provider = "google"
     base_url: Optional[str] = None
@@ -145,6 +148,8 @@ class ChatConfig:
     searxng_url: str = DEFAULT_SEARXNG_URL
     deep_research_enabled: bool = False
     research_browser_executable: str = ""
+    goal_research_enabled: bool = False
+    goal_research_allow_download: bool = False
 
 
 class ChatConfigError(RuntimeError):
@@ -298,6 +303,8 @@ def load_config(*, include_secret: bool = True) -> ChatConfig:
     research_browser_executable = data.get("research_browser_executable", "")
     if not isinstance(research_browser_executable, str):
         research_browser_executable = ""
+    goal_research_enabled = data.get("goal_research_enabled", False) is True
+    goal_research_allow_download = data.get("goal_research_allow_download", False) is True
 
     return ChatConfig(
         provider=provider,  # type: ignore[arg-type]
@@ -312,6 +319,8 @@ def load_config(*, include_secret: bool = True) -> ChatConfig:
         searxng_url=searxng_url,
         deep_research_enabled=deep_research_enabled,
         research_browser_executable=research_browser_executable.strip(),
+        goal_research_enabled=goal_research_enabled,
+        goal_research_allow_download=goal_research_allow_download,
     )
 
 
@@ -402,6 +411,8 @@ def save_config(config: ChatConfig, *, preset_key: str | None = None) -> None:
             "searxng_url": _normalize_searxng_url(config.searxng_url),
             "deep_research_enabled": bool(config.deep_research_enabled),
             "research_browser_executable": str(config.research_browser_executable or ""),
+            "goal_research_enabled": bool(config.goal_research_enabled),
+            "goal_research_allow_download": bool(config.goal_research_allow_download),
         }
         with open(path, "w", encoding="utf-8") as f:
             json.dump(non_secret, f, indent=2)

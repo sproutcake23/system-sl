@@ -286,6 +286,40 @@ class _ResearchBrowserInstallWorker(QObject):
             self.failed.emit(f"{type(e).__name__}: {e}")
 
 
+class _LocalModelInstallWorker(QObject):
+    """Download + SHA-256 verify the pinned local GGUF from Hugging Face."""
+
+    finished = Signal(str)
+    failed = Signal(str)
+    progress = Signal(int, int)
+
+    def __init__(self):
+        super().__init__()
+        import threading
+
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self):
+        from system_sl.services.model_installer import (
+            ModelInstallError,
+            ensure_installed,
+        )
+
+        try:
+            path = ensure_installed(
+                progress_cb=lambda done, total: self.progress.emit(done, total or 0),
+                cancel_event=self._cancel_event,
+            )
+            self.finished.emit(str(path))
+        except ModelInstallError as e:
+            self.failed.emit(str(e))
+        except Exception as e:
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
 class _ClickableLabel(QLabel):
     """A label that reports left clicks.
 
@@ -1300,6 +1334,11 @@ class _ChatWorker(QObject):
 
         def on_research_progress(payload: dict) -> None:
             url = str(payload.get("url") or "")
+            message = str(payload.get("message") or "")
+            tool = str(payload.get("tool") or "deep_research")
+            if message:
+                self.tool_activity.emit(tool, "progress", message)
+                return
             detail = f"Crawling {url}" if url else "Crawling…"
             pages = payload.get("pages")
             if isinstance(pages, int) and pages:
@@ -1862,6 +1901,21 @@ class ChatPanel(QWidget):
         )
         self._sync_research_button_from_config()
         self.research_btn.toggled.connect(self._on_deep_research_toggled)
+        # Goal Research toggle: tasks/goals -> local LLM -> search -> Spider -> Markdown.
+        self._model_thread: QThread | None = None
+        self._model_worker: _LocalModelInstallWorker | None = None
+        self._model_dialog: QProgressDialog | None = None
+        self.goal_research_btn = QPushButton()
+        self.goal_research_btn.setIcon(get_icon("goals"))
+        self.goal_research_btn.setFixedWidth(36)
+        self.goal_research_btn.setFixedHeight(36)
+        self.goal_research_btn.setCheckable(True)
+        self.goal_research_btn.setAccessibleName("Toggle Goal Research")
+        self.goal_research_btn.setAccessibleDescription(
+            "Research your goals and tasks on the web and save a Markdown brief"
+        )
+        self._sync_goal_research_button_from_config()
+        self.goal_research_btn.toggled.connect(self._on_goal_research_toggled)
         self.send_button = QPushButton()
         self.send_button.setIcon(get_icon("send"))
         self.send_button.setFixedWidth(36)
@@ -1882,6 +1936,7 @@ class ChatPanel(QWidget):
         input_row.addWidget(self.input_box, stretch=1)
         input_row.addWidget(self.attach_btn)
         input_row.addWidget(self.research_btn)
+        input_row.addWidget(self.goal_research_btn)
         input_row.addWidget(self.send_button)
         input_row.addWidget(self.stop_button)
         input_row.setAlignment(Qt.AlignmentFlag.AlignBottom)
@@ -3042,6 +3097,167 @@ class ChatPanel(QWidget):
             self._research_thread.deleteLater()
             self._research_thread = None
         self.research_btn.setEnabled(True)
+
+    # ------------------------------------------------------------------
+    # Goal Research (on-demand Hugging Face GGUF download, never bundled)
+    # ------------------------------------------------------------------
+
+    def _sync_goal_research_button_from_config(self) -> None:
+        from system_sl.chatbot import load_config
+
+        enabled = bool(load_config().goal_research_enabled)
+        if self.goal_research_btn.isChecked() != enabled:
+            self.goal_research_btn.setChecked(enabled)
+        self._update_goal_research_tooltip()
+
+    def _update_goal_research_tooltip(self) -> None:
+        from system_sl.chatbot import load_config
+        from system_sl.services import local_llm, model_installer
+
+        config = load_config()
+        state = "ON" if self.goal_research_btn.isChecked() else "OFF"
+        status = model_installer.model_status()
+        runtime = "llama-server present" if local_llm.find_llama_server() else "llama-server missing"
+        endpoint = "local endpoint configured" if local_llm.is_local_base_url(config.base_url) else "no local endpoint"
+        installed = "model installed" if status["installed"] else "model downloads on demand (~1.85 GB)"
+        self.goal_research_btn.setToolTip(
+            f"Goal Research: {state}\n"
+            "Click to toggle. Researches your goals/tasks via a local model and "
+            "saves a Markdown brief.\n"
+            f"{endpoint.capitalize()}; {installed}; {runtime}."
+        )
+
+    def _on_goal_research_toggled(self, checked: bool) -> None:
+        from system_sl.chatbot import load_config, reload_agent, save_config
+        from system_sl.services import local_llm, model_installer
+
+        config = load_config()
+        if config.goal_research_enabled == checked:
+            return
+        if checked and not local_llm.is_local_base_url(config.base_url):
+            status = model_installer.model_status()
+            size_mb = round(status.get("size", 0) / (1024 * 1024))
+            answer = QMessageBox.question(
+                self,
+                "Download local LLM model?",
+                "Goal Research runs strictly on a local model. No model weights "
+                "are bundled with the app: the pinned GGUF is fetched directly "
+                f"from Hugging Face ({status.get('display_name', 'LFM3 1.7B')}, "
+                f"~{size_mb} MB, {status.get('license', 'LFM Open License v1.0')}) "
+                "and verified by SHA-256 before use. A local endpoint (Ollama, "
+                "LM Studio, OpenAI-compatible server) is used instead if one is "
+                "configured in Settings → LLM.\n\n"
+                "The GGUF needs llama-server (llama.cpp) to run; "
+                "it is not redistributed with this app.\n\n"
+                "Allow the download now?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self.goal_research_btn.setChecked(False)
+                return
+            config.goal_research_allow_download = True
+            if not status["installed"]:
+                self._start_local_model_download()
+                return
+            if local_llm.find_llama_server() is None:
+                QMessageBox.warning(
+                    self,
+                    "llama-server not found",
+                    "The model weights are installed, but llama-server (llama.cpp) "
+                    "was not found on PATH. Install llama.cpp or configure a local "
+                    "OpenAI-compatible endpoint in Settings → LLM.",
+                )
+        config.goal_research_enabled = checked
+        save_config(config)
+        reload_agent()
+        self._session = None
+        self._update_goal_research_tooltip()
+
+    def _start_local_model_download(self) -> None:
+        self.goal_research_btn.setEnabled(False)
+        self._model_worker = _LocalModelInstallWorker()
+        self._model_thread = QThread(self)
+        self._model_worker.moveToThread(self._model_thread)
+        self._model_thread.started.connect(self._model_worker.run)
+        self._model_worker.finished.connect(self._on_local_model_ready)
+        self._model_worker.failed.connect(self._on_local_model_failed)
+        self._model_worker.progress.connect(self._on_local_model_progress)
+        self._model_worker.finished.connect(self._model_thread.quit)
+        self._model_worker.failed.connect(self._model_thread.quit)
+        thread = self._model_thread
+        thread.finished.connect(lambda: self._cleanup_local_model_thread(thread))
+
+        dialog = QProgressDialog("Downloading local LLM from Hugging Face…", "Cancel", 0, 0, self)
+        dialog.setWindowTitle("Goal Research")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._model_worker.cancel)
+        dialog.show()
+        self._model_dialog = dialog
+        self._model_thread.start()
+
+    def _on_local_model_progress(self, done: int, total: int) -> None:
+        if self.sender() is not self._model_worker or self._model_dialog is None:
+            return
+        if total > 0:
+            self._model_dialog.setMaximum(total)
+            self._model_dialog.setValue(done)
+        else:
+            self._model_dialog.setMaximum(0)
+
+    def _close_local_model_dialog(self) -> None:
+        if self._model_dialog is not None:
+            self._model_dialog.close()
+            self._model_dialog.deleteLater()
+            self._model_dialog = None
+
+    def _on_local_model_ready(self, _path: str) -> None:
+        if self.sender() is not self._model_worker:
+            return
+        self._close_local_model_dialog()
+        from system_sl.chatbot import load_config, reload_agent, save_config
+        from system_sl.services import local_llm
+
+        config = load_config()
+        config.goal_research_enabled = True
+        config.goal_research_allow_download = True
+        save_config(config)
+        reload_agent()
+        self._session = None
+        self.goal_research_btn.setChecked(True)
+        self._update_goal_research_tooltip()
+        if local_llm.find_llama_server() is None:
+            QMessageBox.warning(
+                self,
+                "llama-server not found",
+                "The model was downloaded and verified, but llama-server (llama.cpp) "
+                "was not found on PATH. Install llama.cpp or configure a local "
+                "OpenAI-compatible endpoint in Settings → LLM to run Goal Research.",
+            )
+
+    def _on_local_model_failed(self, error: str) -> None:
+        if self.sender() is not self._model_worker:
+            return
+        self._close_local_model_dialog()
+        self.goal_research_btn.setChecked(False)
+        self._update_goal_research_tooltip()
+        if "cancel" in error.lower():
+            QMessageBox.information(self, "Goal Research", "Model download cancelled.")
+        else:
+            QMessageBox.critical(self, "Local model download failed", error)
+
+    def _cleanup_local_model_thread(self, thread: QThread | None = None) -> None:
+        if thread is not None and thread is not self._model_thread:
+            return
+        self._close_local_model_dialog()
+        if self._model_worker is not None:
+            self._model_worker.deleteLater()
+            self._model_worker = None
+        if self._model_thread is not None:
+            self._model_thread.deleteLater()
+            self._model_thread = None
+        self.goal_research_btn.setEnabled(True)
 
     def eventFilter(self, obj: QObject, event) -> bool:
         """Handle Enter/Shift+Enter in the input box."""
@@ -4289,6 +4505,7 @@ class ChatPanel(QWidget):
             "web_search": "Searching the web…",
             "web_fetch": "Reading web page…",
             "deep_research": "Deep Research crawl…",
+            "goal_research": "Researching your goals and tasks…",
         }
 
         if status == "end" and tool_name in {
@@ -5851,6 +6068,18 @@ class ChatPanel(QWidget):
             _retire_thread(research_thread, research_worker)
         else:
             _delete_later_safely(research_worker)
+        model_worker, self._model_worker = self._model_worker, None
+        model_thread, self._model_thread = self._model_thread, None
+        if model_worker is not None:
+            try:
+                model_worker.cancel()
+            except Exception:
+                logger.debug("could not cancel the local model download", exc_info=True)
+        self._close_local_model_dialog()
+        if model_thread is not None:
+            _retire_thread(model_thread, model_worker)
+        else:
+            _delete_later_safely(model_worker)
         self._redraw_timer.stop()
 
         goal_thread = self._goal_write_thread

@@ -22,6 +22,7 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 - [Features](Features)
 - [Daily Intel](Daily-Intel)
 - [Web Search](Web-Search)
+- [Goal Research](Goal-Research)
 - [Google Tasks Sync](Google-Tasks-Sync)
 - [Command-Line Flags](Command-Line-Flags)
 - [Background Service](Background-Service)

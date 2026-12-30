@@ -2352,7 +2352,10 @@ def _run_research_check():
     try:
         import importlib.util
 
+        from pathlib import Path
+
         from system_sl.research.browser_detect import detect_system_browser
+        from system_sl.services import model_installer
         from system_sl.services.research_installer import load_manifest, worker_status
 
         manifest = load_manifest()
@@ -2360,10 +2363,15 @@ def _run_research_check():
             problems.append("research manifest pins no worker version")
         status = worker_status()
         browser_label = detect_system_browser().label
+        model_asset = model_installer.asset_for()
+        model_status = model_installer.model_status()
         if getattr(sys, "frozen", False):
             for module_name in ("crawl4ai", "playwright", "patchright", "spider_rs", "litellm"):
                 if importlib.util.find_spec(module_name) is not None:
                     problems.append(f"{module_name} must not be bundled in the main app (B2)")
+            bundle_models = Path(getattr(sys, "_MEIPASS", "")) / "models"
+            if bundle_models.is_dir() and any(bundle_models.rglob("*.gguf")):
+                problems.append("LLM weights must not be bundled in the main app (license)")
         configured_note = (
             "worker download configured"
             if status["configured"]
@@ -2371,7 +2379,9 @@ def _run_research_check():
         )
         details = (
             f"worker {manifest.get('worker_version') or '?'}; {configured_note}; "
-            f"installed={status['installed']}; browser: {browser_label}"
+            f"installed={status['installed']}; browser: {browser_label}; "
+            f"model {model_asset['key']} ({model_status['size'] // (1024 * 1024)} MB, "
+            f"installed={model_status['installed']})"
         )
     except Exception as e:
         problems.append(f"{type(e).__name__}: {e}")

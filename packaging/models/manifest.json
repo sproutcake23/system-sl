@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "default_model": "lfm3-1.7b-q8_0",
+  "models": {
+    "lfm3-1.7b-q8_0": {
+      "display_name": "LFM3 1.7B (Q8_0)",
+      "repo_id": "LiquidAI/LFM3-1.7B-GGUF",
+      "revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+      "filename": "LFM3-1.7B-Q8_0.gguf",
+      "sha256": "8f6b24182258205e9e01e21f1f24a1f208c1e8115578825d202ce39976af20b6",
+      "size": 1846238496,
+      "license": "LFM Open License v1.0",
+      "license_url": "https://huggingface.co/LiquidAI/LFM3-1.7B/blob/main/LICENSE",
+      "runtime": "llama-server",
+      "context_size": 8192,
+      "download_url": "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-Q8_0.gguf"
+    }
+  }
+}
