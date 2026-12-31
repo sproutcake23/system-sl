@@ -78,6 +78,30 @@ jobs:
           for arch in ("x86_64", "aarch64"):
               for name in ("aw-server-rust", "aw-awatcher"):
                   assert len(m["binaries"][arch][name]["sha256"]) == 64
+                  assert m["binaries"][arch][name]["size"] > 0
               assert m["release"]["assets"][arch]["url"].startswith("https://")
-          print("ActivityWatch manifest OK:", m["release"]["tag"])
+              assert len(m["release"]["assets"][arch]["sha256"]) == 64
+
+          windows = m["windows"]
+          assert windows["aw_version"], windows
+          assert windows["upstream"]["url"].startswith("https://")
+          assert len(windows["upstream"]["sha256"]) == 64
+          assert windows["upstream"]["size"] > 0
+          assert windows["release"]["tag"].startswith("aw-v")
+          asset = windows["release"]["assets"]["x86_64"]
+          assert asset["url"].startswith("https://")
+          assert len(asset["sha256"]) == 64
+          assert asset["size"] > 0
+          for name in ("aw-server-rust.exe", "aw-watcher-window.exe", "aw-watcher-afk.exe"):
+              entry = windows["binaries"]["x86_64"][name]
+              assert len(entry["sha256"]) == 64
+              assert entry["size"] > 0
+              assert entry["version"]
+              assert entry["files"], name
+              assert len(entry["files"][name]) == 64
+              for relative, digest in entry["files"].items():
+                  assert ".." not in relative.replace("\\", "/").split("/")
+                  assert not relative.startswith(("/", "\\"))
+                  assert len(digest) == 64
+          print("ActivityWatch manifest OK:", m["release"]["tag"], "+ windows", windows["aw_version"])
           EOF

@@ -107,6 +107,9 @@ Section "Uninstall"
     ; Remove sounds directory
     RMDir /r "$INSTDIR\sounds"
 
+    ; Remove managed ActivityWatch downloads (binaries and local database)
+    RMDir /r "$LOCALAPPDATA\system-sl\activitywatch"
+
     ; Remove main directory
     RMDir "$INSTDIR"
 
@@ -116,8 +119,18 @@ Section "Uninstall"
     RMDir "$SMPROGRAMS\THE SYSTEM"
     Delete "$DESKTOP\THE SYSTEM.lnk"
 
-    ; Remove the autostart entry, or Windows keeps launching a deleted exe
+    ; Remove the autostart entries, or Windows keeps launching a deleted exe
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SL-Notifier"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SL-ActivityWatch"
+
+    ; Remove ActivityWatch settings, lock/PID files and rotating supervisor log
+    Delete "$APPDATA\system-sl\aw_settings.json"
+    Delete "$APPDATA\system-sl\aw_settings.json.lock"
+    Delete "$APPDATA\system-sl\aw_daemon.pid"
+    Delete "$APPDATA\system-sl\aw_daemon.lock"
+    Delete "$APPDATA\system-sl\system-sl-aw.log*"
+    ; Only removes the directory when no other application files remain.
+    RMDir "$APPDATA\system-sl"
 
     ; Remove registry
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\system-sl"

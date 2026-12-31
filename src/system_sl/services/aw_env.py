@@ -1,12 +1,13 @@
-"""Detect the Linux desktop environment ActivityWatch has to run in.
+"""Detect the desktop environment ActivityWatch has to run in.
 
-The ActivityWatch daemon can be started by a systemd user unit before the
-compositor exists, and a user's systemd manager usually does not have
+On Linux the ActivityWatch daemon can be started by a systemd user unit before
+the compositor exists, and a user's systemd manager usually does not have
 ``WAYLAND_DISPLAY``/``DISPLAY``/``XDG_CURRENT_DESKTOP`` in its environment.
 This module does the discovery: it reads the process environment when it is
 available, falls back to logind, and finally reads the compositor's own
-``/proc/<pid>/environ``.  Nothing here imports Qt or starts a process that
-would outlive the call.
+``/proc/<pid>/environ``.  On Windows the official watchers use Win32 APIs, so
+the graphical session check is satisfied by the desktop platform itself.
+Nothing here imports Qt or starts a process that would outlive the call.
 """
 
 from __future__ import annotations
@@ -113,8 +114,12 @@ class SessionInfo:
         return self.session_type == "x11" or bool(self.display)
 
     @property
+    def is_windows(self) -> bool:
+        return self.session_type == "windows" or self.compositor == "windows"
+
+    @property
     def has_graphics(self) -> bool:
-        return self.is_wayland or self.is_x11
+        return self.is_wayland or self.is_x11 or self.is_windows
 
     @property
     def is_gnome(self) -> bool:
@@ -152,6 +157,42 @@ class SupportStatus:
     details: dict = field(default_factory=dict)
 
 
+def is_windows() -> bool:
+    return sys.platform.startswith("win") or os.name == "nt"
+
+
+def windows_watcher_queue_dir() -> Path:
+    """The shared aw-client queue directory of the official Windows watchers."""
+    base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+    return (
+        Path(base) / "activitywatch" / "activitywatch" / "aw-client" / "queued"
+    )
+
+
+def prepare_watcher_runtime_dirs() -> None:
+    """Pre-create the directory the two Windows watchers race to create.
+
+    aw-client's RequestQueue does a non-atomic ``exists()`` then ``makedirs()``
+    for its queue directory. The window and AFK watchers start together, so
+    one can lose that race with FileExistsError and exit. Creating the shared
+    directory first removes the race; failures are left to the watcher itself.
+    """
+    if not is_windows():
+        return
+    try:
+        windows_watcher_queue_dir().mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+
+def is_linux() -> bool:
+    return sys.platform.startswith("linux")
+
+
+def is_supported_platform() -> bool:
+    return is_linux() or is_windows()
+
+
 def arch_key() -> str | None:
     """Return the canonical architecture key, or None when unsupported."""
     return _ARCH_ALIASES.get(platform.machine().lower())
@@ -170,6 +211,8 @@ def glibc_version() -> tuple[int, ...] | None:
 
 
 def libc_description() -> str:
+    if is_windows():
+        return "Windows"
     version = glibc_version()
     if version is not None:
         return "glibc " + ".".join(map(str, version))
@@ -183,7 +226,7 @@ def systemd_user_available() -> bool:
     the runtime-directory check. The ``systemctl`` probe is a fallback for
     containers and unusual setups where the private socket lives elsewhere.
     """
-    if not Path("/run/systemd/system").is_dir():
+    if is_windows() or not Path("/run/systemd/system").is_dir():
         return False
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
     if runtime_dir and (Path(runtime_dir) / "systemd" / "private").exists():
@@ -333,6 +376,13 @@ def _loginctl_session() -> dict[str, str]:
 
 def detect_session() -> SessionInfo:
     """Combine environment, logind and process discovery into one session."""
+    if is_windows():
+        return SessionInfo(
+            session_type="windows",
+            desktop="windows",
+            compositor="windows",
+            source="platform",
+        )
     env = os.environ
     compositor, compositor_env = _compositor_from_processes()
     logind = _loginctl_session()
@@ -426,6 +476,8 @@ def detect_session() -> SessionInfo:
 def session_environment(session: SessionInfo | None = None) -> dict[str, str]:
     """Return the variables a child process needs to reach the compositor."""
     session = session or detect_session()
+    if session.is_windows:
+        return {}
     env: dict[str, str] = {}
     if session.wayland_display:
         env["WAYLAND_DISPLAY"] = session.wayland_display
@@ -449,12 +501,13 @@ def session_environment(session: SessionInfo | None = None) -> dict[str, str]:
 
 
 def wait_for_session(timeout: float = 180.0, poll: float = 1.0) -> SessionInfo:
-    """Block until a Wayland or X11 socket exists, or ``timeout`` elapses.
+    """Block until a graphical session exists, or ``timeout`` elapses.
 
-    A systemd user unit at ``default.target`` starts before the compositor.
+    A systemd user unit at ``default.target`` can start before the compositor.
     Waiting here is deliberate: exiting immediately would make login races
     look like a broken install, and starting the watcher without a compositor
-    makes it fall back to a backend that cannot see anything.
+    makes it fall back to a backend that cannot see anything. On Windows the
+    user session is already graphical, so this returns immediately.
     """
     deadline = time.monotonic() + max(0.0, timeout)
     session = detect_session()
@@ -470,10 +523,32 @@ def support_status() -> SupportStatus:
     libc = libc_description()
     systemd = systemd_user_available()
 
-    if not sys.platform.startswith("linux"):
+    if is_windows():
+        session = detect_session()
+        if arch_key() != "x86_64":
+            return SupportStatus(
+                supported=False,
+                reason=(
+                    "ActivityWatch on Windows currently supports x86_64 only "
+                    f"(detected {platform.machine()})."
+                ),
+                arch=arch,
+                libc=libc,
+                systemd=False,
+                session=session,
+            )
+        return SupportStatus(
+            supported=True,
+            reason="",
+            arch=arch,
+            libc=libc,
+            systemd=False,
+            session=session,
+        )
+    if not is_linux():
         return SupportStatus(
             supported=False,
-            reason="ActivityWatch tracking is only bundled for Linux.",
+            reason="ActivityWatch tracking is only supported on Linux and Windows.",
             arch=arch,
             libc=libc,
             systemd=systemd,
@@ -509,7 +584,9 @@ def support_status() -> SupportStatus:
 
 def autostart_mechanism(session: SessionInfo | None = None) -> str:
     """Return the mechanism that will start the tracker at the next login."""
-    if not sys.platform.startswith("linux"):
+    if is_windows():
+        return "registry-startup"
+    if not is_linux():
         return "unsupported"
     if systemd_user_available():
         return "systemd-user"

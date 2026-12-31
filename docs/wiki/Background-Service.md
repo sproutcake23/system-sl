@@ -58,4 +58,4 @@ The GUI lets you preview sounds and set the one used for notifications. Files ar
 
 ## ActivityWatch supervisor
 
-ActivityWatch tracking is a separate long-lived process, `system-sl --aw-bg`. It starts the bundled `aw-server-rust` (on a private per-user port) and `aw-awatcher`, then restarts either child if it exits. It does not use the notifier's lock, database or settings. See [ActivityWatch Tracking](ActivityWatch).
+ActivityWatch tracking is a separate long-lived process, `system-sl --aw-bg`. It starts the managed `aw-server-rust` (on a private per-user port) and then supervises the platform watcher(s): `aw-awatcher` on Linux, or the separate official `aw-watcher-window.exe` and `aw-watcher-afk.exe` on Windows x86_64. Either child is restarted if it exits. It does not use the notifier's lock, database or settings. On Linux login it is started by a systemd user unit or XDG autostart; on Windows it is registered under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SL-ActivityWatch`. See [ActivityWatch Tracking](ActivityWatch).

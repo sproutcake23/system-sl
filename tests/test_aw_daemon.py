@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -23,8 +24,13 @@ def test_enabled_by_default_on_linux(daemon, monkeypatch):
     assert daemon.is_aw_user_enabled() is True
 
 
-def test_disabled_on_windows(daemon, monkeypatch):
+def test_enabled_by_default_on_windows(daemon, monkeypatch):
     monkeypatch.setattr(daemon.sys, "platform", "win32")
+    assert daemon.is_aw_user_enabled() is True
+
+
+def test_disabled_on_unsupported_platform(daemon, monkeypatch):
+    monkeypatch.setattr(daemon.sys, "platform", "darwin")
     assert daemon.is_aw_user_enabled() is False
 
 
@@ -200,3 +206,217 @@ def test_external_server_is_not_started_or_restarted(daemon, monkeypatch):
 
     child.supervise(100.0)
     assert started == []
+
+
+def test_windows_default_config_dir_uses_appdata(tmp_path, monkeypatch):
+    monkeypatch.setattr(aw_daemon.sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    assert aw_daemon.default_config_dir() == tmp_path / "roaming" / "system-sl"
+
+
+def test_windows_default_port_uses_username_not_uid(daemon, monkeypatch):
+    monkeypatch.setattr(daemon.sys, "platform", "win32")
+    monkeypatch.setenv("USERNAME", "alice")
+    monkeypatch.setattr(
+        daemon.os, "getuid", lambda: (_ for _ in ()).throw(AssertionError("getuid")),
+        raising=False,
+    )
+    port = daemon.default_port()
+    assert daemon.PORT_RANGE_START <= port <= daemon.PORT_RANGE_END
+    assert port != 5600
+    assert daemon.default_port() == port
+
+
+def test_windows_pid_identity_checks_process_image(daemon, monkeypatch):
+    monkeypatch.setattr(daemon.sys, "platform", "win32")
+    monkeypatch.setattr(
+        daemon.os,
+        "kill",
+        lambda *args: (_ for _ in ()).throw(AssertionError("os.kill on Windows")),
+    )
+    images = {
+        10: r"C:\Users\me\AppData\Local\system-sl\system-sl.exe",
+        11: r"C:\Python\python.exe",
+        12: r"C:\Windows\System32\notepad.exe",
+    }
+    monkeypatch.setattr(daemon, "_windows_process_image", lambda pid: images.get(pid))
+    assert daemon._pid_is_our_daemon(10) is True
+    assert daemon._pid_is_our_daemon(11) is True
+    assert daemon._pid_is_our_daemon(12) is False
+    assert daemon._pid_is_our_daemon(99) is False
+
+
+def test_windows_stop_background_process_kills_child_tree(daemon, monkeypatch):
+    daemon.CONFIG_DIR.mkdir(parents=True)
+    daemon.PID_FILE.write_text("4321")
+    monkeypatch.setattr(daemon.sys, "platform", "win32")
+    monkeypatch.setattr(daemon, "_pid_is_our_daemon", lambda pid: pid == 4321)
+    calls = []
+
+    def fake_terminate(pid, timeout=5.0, *, tree=False):
+        calls.append((pid, timeout, tree))
+        return True
+
+    monkeypatch.setattr(daemon, "_windows_terminate_process", fake_terminate)
+    assert daemon.stop_background_process(timeout=2.0) is True
+    assert calls == [(4321, 2.0, True)]
+    assert not daemon.PID_FILE.exists()
+
+
+def test_windows_settings_lock_uses_msvcrt(daemon, monkeypatch):
+    monkeypatch.setattr(daemon.sys, "platform", "win32")
+    calls = []
+
+    class FakeMsvcrt:
+        LK_LOCK = 3
+        LK_UNLCK = 4
+
+        @staticmethod
+        def locking(fd, mode, size):
+            calls.append((mode, size))
+
+    import sys as _sys
+
+    monkeypatch.setitem(_sys.modules, "msvcrt", FakeMsvcrt)
+    with daemon._settings_file_lock():
+        pass
+    assert calls == [(FakeMsvcrt.LK_LOCK, 1), (FakeMsvcrt.LK_UNLCK, 1)]
+
+
+def test_windows_instance_lock_uses_msvcrt(daemon, monkeypatch):
+    monkeypatch.setattr(daemon.sys, "platform", "win32")
+    state = {"locked": False}
+    calls = []
+
+    class FakeMsvcrt:
+        LK_NBLCK = 1
+        LK_UNLCK = 2
+
+        @staticmethod
+        def locking(fd, mode, size):
+            if mode == FakeMsvcrt.LK_NBLCK:
+                if state["locked"]:
+                    raise OSError("locked")
+                state["locked"] = True
+            else:
+                state["locked"] = False
+            calls.append((mode, size))
+
+    import sys as _sys
+
+    monkeypatch.setitem(_sys.modules, "msvcrt", FakeMsvcrt)
+    first = daemon._acquire_instance_lock()
+    assert first is not None
+    try:
+        assert daemon._acquire_instance_lock() is None
+    finally:
+        daemon._release_instance_lock()
+    assert state["locked"] is False
+    assert calls[0] == (FakeMsvcrt.LK_NBLCK, 1)
+    assert calls[-1] == (FakeMsvcrt.LK_UNLCK, 1)
+    assert daemon._lock_handle is None
+
+
+def test_windows_daemon_starts_server_and_two_watchers(daemon, monkeypatch, tmp_path):
+    state = {"enabled": True}
+    db = tmp_path / "activity" / "sqlite.db"
+    binaries = {
+        "aw-server-rust.exe": Path("/aw/aw-server-rust/aw-server-rust.exe"),
+        "aw-watcher-window.exe": Path("/aw/aw-watcher-window/aw-watcher-window.exe"),
+        "aw-watcher-afk.exe": Path("/aw/aw-watcher-afk/aw-watcher-afk.exe"),
+    }
+
+    class FakeChild:
+        instances: list = []
+
+        def __init__(self, name, args, env):
+            self.name = name
+            self.args = args
+            self.env = env
+            self.process = None
+            self.external = False
+            self.started = False
+            self.stopped = False
+            FakeChild.instances.append(self)
+
+        def start(self):
+            self.started = True
+            if self.name == "aw-server-rust":
+                state["server_alive"] = True
+
+        def stop(self, timeout=5.0):
+            self.stopped = True
+
+        def supervise(self, now):
+            pass
+
+    monkeypatch.setattr(daemon.sys, "platform", "win32")
+    monkeypatch.setattr(daemon, "is_aw_user_enabled", lambda: state["enabled"])
+    monkeypatch.setattr(daemon, "_acquire_instance_lock", lambda: object())
+    monkeypatch.setattr(daemon, "_release_instance_lock", lambda: state.update(released=True))
+    monkeypatch.setattr(daemon, "harden_permissions", lambda: None)
+    monkeypatch.setattr(
+        daemon.aw_env,
+        "support_status",
+        lambda: daemon.aw_env.SupportStatus(True, "", "x86_64", "Windows", False),
+    )
+    session = daemon.aw_env.SessionInfo(
+        session_type="windows", desktop="windows", compositor="windows"
+    )
+    monkeypatch.setattr(daemon.aw_env, "wait_for_session", lambda timeout=180: session)
+    monkeypatch.setattr(daemon.aw_env, "session_environment", lambda session=None: {})
+    monkeypatch.setattr(
+        daemon.aw_env, "prepare_watcher_runtime_dirs", lambda: None
+    )
+    monkeypatch.setattr(
+        daemon,
+        "runtime_config",
+        lambda: {"port": 5611, "db_path": str(db), "idle_timeout": 180},
+    )
+    monkeypatch.setattr(daemon, "ensure_gnome_wayland_extension", lambda: "not_needed")
+    monkeypatch.setattr(daemon.aw_binaries, "ensure_binaries", lambda **kwargs: binaries)
+    monkeypatch.setattr(daemon, "upstream_activitywatch_running", lambda: False)
+    monkeypatch.setattr(
+        daemon, "is_aw_server_alive", lambda port=None: state.get("server_alive", False)
+    )
+    monkeypatch.setattr(daemon, "_Child", FakeChild)
+    monkeypatch.setattr(daemon.signal, "signal", lambda *args: None)
+
+    def fake_sleep(_seconds):
+        state["enabled"] = False
+
+    monkeypatch.setattr(daemon.time, "sleep", fake_sleep)
+
+    assert daemon.run_activitywatch_daemon() == 0
+    assert [child.name for child in FakeChild.instances] == [
+        "aw-server-rust",
+        "aw-watcher-window",
+        "aw-watcher-afk",
+    ]
+    server, window, afk = FakeChild.instances
+    assert all(child.started and child.stopped for child in FakeChild.instances)
+    assert "--dbpath" in server.args and str(db) in server.args
+    assert "--timeout" not in window.args
+    assert afk.args[afk.args.index("--timeout") + 1] == "180"
+    assert window.args[-4:] == ["--host", "127.0.0.1", "--port", "5611"]
+    assert state.get("released") is True
+    assert not daemon.PID_FILE.exists()
+
+
+def test_windows_terminate_process_uses_taskkill_tree(monkeypatch):
+    import subprocess
+
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append((args, kwargs))
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(
+        aw_daemon.shutil,
+        "which",
+        lambda name: "/usr/bin/taskkill" if name == "taskkill" else None,
+    )
+    monkeypatch.setattr(aw_daemon.subprocess, "run", fake_run)
+    assert aw_daemon._windows_terminate_process(4242, tree=True) is True
+    assert calls[0][0] == ["/usr/bin/taskkill", "/PID", "4242", "/T", "/F"]

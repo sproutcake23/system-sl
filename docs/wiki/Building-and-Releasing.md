@@ -11,7 +11,7 @@ uv run build-sl
 This runs PyInstaller with `packaging/system-sl.spec`, which the release workflow also uses, to produce a single one-file executable named `system-sl` in `dist/`:
 
 - `--windowed --noconsole` — no terminal window on launch
-- Bundles `assets/`, the `all-MiniLM-L6-v2` embedding model (from `vendor/models/` when present), and the spellchecker dictionary
+- Bundles `assets/`, `packaging/activitywatch/manifest.json` and its license texts (no ActivityWatch binaries or extension on Windows; the GNOME extension is Linux-only), the `all-MiniLM-L6-v2` embedding model (from `vendor/models/` when present), and the spellchecker dictionary
 - On Linux, bundles the `tesseract` and `poppler` binaries from `/usr/bin`, so install them first. On Windows, this script skips OCR; the release workflow collects those tools itself
 - Bundles `vendor/wallust/wallust` (or `wallust.exe`) when the release workflow has downloaded it. A local build without it warns, and Dynamic mode then needs `wallust` on `PATH` or `SYSTEM_SL_WALLUST` set
 - Leaves out parts of Qt and the Google API library that the app doesn't use
@@ -47,7 +47,11 @@ The tag triggers the workflow, which builds on Linux and Windows and publishes a
 
 Users with **Auto Update** on receive it at their next launch.
 
-Pull requests that change the build also run the workflow, without publishing anything. Both platforms must pass checks in the built binary: `--check-ocr` reads a generated scanned PDF using only the bundled tools, `--check-gui` opens the main window, loads a sound, and confirms the Google Tasks API description is present, `--check-theme` runs the bundled wallust on a generated image and verifies Dynamic mode produces a complete palette, `--check-vector` loads the bundled embedding model with the network disabled and confirms it produces a normalized 384-dim vector, `--check-web-search` confirms DDGS/primp and the bundled SearXNG templates are present, and `--check-research` confirms the Deep Research manifest is bundled while the crawler stack is not. The Linux job also extracts the AppImage and fails if any Crawl4AI/Playwright/Spider/litellm/browser payload leaked into it.
+Pull requests that change the build also run the workflow, without publishing anything. Both platforms must pass checks in the built binary: `--check-ocr` reads a generated scanned PDF using only the bundled tools, `--check-gui` opens the main window, loads a sound, and confirms the Google Tasks API description is present, `--check-theme` runs the bundled wallust on a generated image and verifies Dynamic mode produces a complete palette, `--check-vector` loads the bundled embedding model with the network disabled and confirms it produces a normalized 384-dim vector, `--check-web-search` confirms DDGS/primp and the bundled SearXNG templates are present, and `--check-research` confirms the Deep Research manifest is bundled while the crawler stack is not. Both platforms also confirm that the ActivityWatch manifest and licenses are bundled and no ActivityWatch binaries (or GNOME extension on Windows) leaked into the app. The Linux job also extracts the AppImage and fails if any Crawl4AI/Playwright/Spider/litellm/browser payload leaked into it.
+
+## ActivityWatch releases
+
+Managed ActivityWatch components are published separately from app releases by `.github/workflows/activitywatch-release.yml` from an `aw-v*` tag as a pre-release (pre-release is load-bearing: the auto-updater polls `/releases/latest`, the same constraint as Deep Research). The workflow builds the static Linux `aw-server-rust` + `aw-awatcher` tarballs for x86_64 and aarch64 with `packaging/activitywatch/build-musl.sh`, and repackages the pinned official ActivityWatch v0.14.6 Windows x86_64 release into `aw-windows-x86_64.zip` with `packaging/activitywatch/build-windows.py`. The Windows job verifies the archive hashes and deterministic output, and uploads `manifest-windows.json` alongside the Linux manifests. Copy the hashes from those assets into `packaging/activitywatch/manifest.json` (keep the Linux top-level schema unchanged and update the `windows` block), while CI validates both platforms. The app itself ships only the manifest and license texts; it downloads, checksum-verifies and installs the components per user at runtime.
 
 ## Deep Research worker
 

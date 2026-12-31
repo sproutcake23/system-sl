@@ -1,9 +1,12 @@
-"""Start ActivityWatch at login on every supported Linux desktop.
+r"""Start ActivityWatch at login on every supported Linux desktop and Windows.
 
-XDG autostart works on GNOME, Plasma, XFCE and friends.  It does not work on
-sway, Hyprland, river, Wayfire or any other bare wlroots compositor, because
-those sessions do not implement the XDG autostart specification.  Editing
-each user's window-manager config is not an option for an installer.
+On Windows the supervisor is registered in the per-user Registry ``Run`` key
+(``HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SL-ActivityWatch``).
+
+On Linux, XDG autostart works on GNOME, Plasma, XFCE and friends.  It does not
+work on sway, Hyprland, river, Wayfire or any other bare wlroots compositor,
+because those sessions do not implement the XDG autostart specification.
+Editing each user's window-manager config is not an option for an installer.
 
 A systemd *user* unit at ``default.target`` is the one trigger every Linux
 desktop on a systemd distribution honours, so it is the primary mechanism.
@@ -33,7 +36,26 @@ log = logging.getLogger(__name__)
 
 UNIT_NAME = "sl-activitywatch.service"
 XDG_APP_NAME = "SL-ActivityWatch"
+WINDOWS_STARTUP_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 SYSTEMD_CONFIG_HOME = Path(".config")
+
+
+def _is_windows() -> bool:
+    return sys.platform.startswith("win") or os.name == "nt"
+
+
+def _windows_autostart() -> CrossPlatformAutostart:
+    entry = CrossPlatformAutostart(XDG_APP_NAME, ["--aw-bg"])
+    if getattr(entry, "os_type", None) != "Windows":
+        entry.os_type = "Windows"
+    # Keep the registry Run value in lockstep with command_args(), the same
+    # vector Linux unit and XDG entries use.
+    entry._get_exec_args = command_args
+    return entry
+
+
+def windows_entry_description() -> str:
+    return f"HKCU\\{WINDOWS_STARTUP_KEY}\\{XDG_APP_NAME}"
 
 
 def config_home() -> Path:
@@ -168,19 +190,31 @@ def enable_unit() -> bool:
 
 
 def is_enabled() -> bool:
-    """True when either mechanism will start the tracker at the next login."""
+    """True when the login mechanism will start the tracker."""
+    if _is_windows():
+        try:
+            return bool(_windows_autostart().is_enabled())
+        except Exception as exc:
+            log.debug("Could not read the Windows startup entry: %s", exc)
+            return False
     if unit_path().is_file() and wants_link().is_symlink():
         return True
     return xdg_entry_path().is_file()
 
 
 def is_active() -> bool:
+    if _is_windows():
+        from system_sl.services.aw_daemon import is_daemon_running
+
+        return bool(is_daemon_running())
     result = _systemctl("is-active", "--quiet", UNIT_NAME, timeout=3)
     return bool(result is not None and result.returncode == 0)
 
 
 def start_now() -> bool:
     """Start the tracker immediately through the unit, or by spawning it."""
+    if _is_windows():
+        return _spawn_daemon()
     if unit_path().is_file() and wants_link().is_symlink():
         result = _systemctl("start", "--no-block", UNIT_NAME)
         if result is not None and result.returncode == 0:
@@ -189,6 +223,10 @@ def start_now() -> bool:
 
 
 def stop_now() -> bool:
+    if _is_windows():
+        from system_sl.services.aw_daemon import stop_background_process
+
+        return bool(stop_background_process())
     if unit_path().is_file():
         result = _systemctl("stop", UNIT_NAME)
         if result is not None and result.returncode == 0:
@@ -199,8 +237,8 @@ def stop_now() -> bool:
 def _spawn_daemon() -> bool:
     args = command_args()
     kwargs: dict = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    if _is_windows():
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     else:
         kwargs["start_new_session"] = True
     try:
@@ -219,6 +257,12 @@ def _spawn_daemon() -> bool:
 
 def disable() -> None:
     """Remove both autostart mechanisms and stop the running unit."""
+    if _is_windows():
+        try:
+            _windows_autostart().disable()
+        except Exception as exc:
+            log.debug("Could not remove the Windows startup entry: %s", exc)
+        return
     _systemctl("disable", "--now", UNIT_NAME)
     try:
         wants_link().unlink(missing_ok=True)
@@ -255,6 +299,16 @@ def sync(enabled: bool) -> str:
     Returns the mechanism in use: ``systemd-user``, ``xdg-autostart``,
     ``manual``, ``disabled`` or ``unsupported``.
     """
+    if _is_windows():
+        if not enabled:
+            disable()
+            return "disabled"
+        try:
+            if _windows_autostart().ensure_synced():
+                return "registry-startup"
+        except Exception as exc:
+            log.debug("Could not write the Windows startup entry: %s", exc)
+        return "unsupported"
     if not sys.platform.startswith("linux"):
         return "unsupported"
     if not enabled:
@@ -285,6 +339,18 @@ def repair_paths() -> bool:
     can restart a running supervisor that still points at the old executable.
     """
     changed = False
+    if _is_windows():
+        try:
+            autostart = _windows_autostart()
+            if not autostart.is_enabled():
+                return False
+            before = autostart.recorded_args()
+            ok = autostart.ensure_synced()
+            after = autostart.recorded_args()
+            return bool(ok and after != before)
+        except Exception as exc:
+            log.debug("Could not repair the Windows startup entry: %s", exc)
+            return False
     if not sys.platform.startswith("linux"):
         return False
     if unit_path().is_file():
@@ -307,6 +373,11 @@ def restart_now() -> bool:
     executable. Desktops without systemd stop the pid-tracked daemon and spawn
     a new one.
     """
+    if _is_windows():
+        from system_sl.services.aw_daemon import stop_background_process
+
+        stop_background_process()
+        return _spawn_daemon()
     if unit_path().is_file() and wants_link().is_symlink():
         result = _systemctl("restart", "--no-block", UNIT_NAME)
         if result is not None and result.returncode == 0:
@@ -319,6 +390,8 @@ def restart_now() -> bool:
 
 def mechanism(session=None) -> str:
     """Describe which mechanism will be used after the next login."""
+    if _is_windows():
+        return "registry-startup" if is_enabled() else "registry-startup (not enabled)"
     if not sys.platform.startswith("linux"):
         return "unsupported"
     if unit_path().is_file() and wants_link().is_symlink():

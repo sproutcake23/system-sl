@@ -1,22 +1,27 @@
-"""Supervise the bundled ActivityWatch server and watcher.
+"""Supervise the managed ActivityWatch server and watcher(s).
 
-The public entry point is ``system-sl --aw-bg``.  It is started by a systemd
-user unit (or an XDG autostart entry on non-systemd desktops), which means it
-may run before the compositor, without ``WAYLAND_DISPLAY``/``DISPLAY`` in its
-environment and, on a shared laptop, as one of several users.
+The public entry point is ``system-sl --aw-bg``.  On Linux it is started by a
+systemd user unit (or an XDG autostart entry on non-systemd desktops), which
+means it may run before the compositor, without ``WAYLAND_DISPLAY``/``DISPLAY``
+in its environment and, on a shared laptop, as one of several users.  On
+Windows it is registered in the per-user Registry ``Run`` key and supervises
+the official ``aw-watcher-window.exe`` and ``aw-watcher-afk.exe`` instead of
+``aw-awatcher``.
 
 Everything here is therefore explicit:
 
-* a ``flock`` makes the daemon a true singleton per user;
+* an exclusive lock makes the daemon a true singleton per user;
 * the session is discovered and waited for instead of assumed;
 * the port and SQLite file are per user, so two accounts never share a DB;
-* the bundled static binaries are installed and checksum-verified per user;
-* stale PID files are validated against ``/proc/<pid>/cmdline``.
+* the managed binaries are installed and checksum-verified per user;
+* stale PID files are validated against the live process identity
+  (``/proc/<pid>/cmdline`` on Linux, Win32 process image on Windows).
 """
 
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -54,14 +59,25 @@ MAX_RESTART_DELAY = 60.0
 EXT_UUID = "focused-window-dbus@flexagoon.com"
 DBUS_OBJECT_PATH = "/org/gnome/shell/extensions/FocusedWindow"
 
-CONFIG_DIR = (
-    Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "system-sl"
-)
+def _is_windows() -> bool:
+    return sys.platform.startswith("win") or os.name == "nt"
+
+
+def default_config_dir() -> Path:
+    if _is_windows():
+        base = os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(base) / "system-sl"
+
+
+CONFIG_DIR = default_config_dir()
 SETTINGS_FILE = CONFIG_DIR / "aw_settings.json"
 PID_FILE = CONFIG_DIR / "aw_daemon.pid"
 LOCK_FILE = CONFIG_DIR / "aw_daemon.lock"
 
 _lock_handle = None
+_lock_kind: str | None = None
 _settings_lock = threading.Lock()
 
 
@@ -95,19 +111,37 @@ def _settings_file_lock():
     handle = open(lock_path, "a+b")
     locked = False
     try:
-        try:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            locked = "fcntl"
-        except ImportError:
+        windows_first = _is_windows()
+        if windows_first:
             try:
                 import msvcrt
 
+                # msvcrt locks a byte range; make sure the byte exists.
+                handle.seek(0)
+                if handle.read(1) == b"":
+                    handle.seek(0)
+                    handle.write(b"\0")
+                    handle.flush()
                 handle.seek(0)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
                 locked = "msvcrt"
+            except ImportError:
+                try:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                    locked = "fcntl"
+                except ImportError:
+                    locked = ""
             except Exception:
+                locked = ""
+        if not locked and not windows_first:
+            try:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                locked = "fcntl"
+            except ImportError:
                 locked = ""
         yield
     finally:
@@ -171,13 +205,13 @@ def update_aw_settings(values: dict) -> None:
 
 
 def is_aw_user_enabled() -> bool:
-    """Defaults to True on a supported Linux install.
+    """Defaults to True on supported Linux and Windows installs.
 
     The user explicitly asked for default-on behaviour for now. Unsupported
     platforms return False so the GUI does not offer a toggle that cannot do
     anything.
     """
-    if not sys.platform.startswith("linux"):
+    if not (sys.platform.startswith("linux") or _is_windows()):
         return False
     enabled = _read_settings().get("enabled", True)
     return bool(enabled)
@@ -219,10 +253,30 @@ def _port_free(port: int) -> bool:
     return True
 
 
+def _port_seed() -> int:
+    if not _is_windows() and hasattr(os, "getuid"):
+        try:
+            return int(os.getuid())
+        except OSError:
+            pass
+    identity = (
+        os.environ.get("USERNAME")
+        or os.environ.get("USER")
+        or os.environ.get("LOGNAME")
+        or ""
+    )
+    if not identity:
+        try:
+            identity = str(Path.home())
+        except Exception:
+            identity = ""
+    digest = hashlib.sha256(identity.encode("utf-8", "replace")).digest()
+    return int.from_bytes(digest[:4], "big")
+
+
 def default_port() -> int:
     """A stable per-user port, deliberately away from upstream's 5600."""
-    uid = os.getuid() if hasattr(os, "getuid") else 0
-    return PORT_RANGE_START + (uid % 99)
+    return PORT_RANGE_START + (_port_seed() % 99)
 
 
 def configured_port() -> int | None:
@@ -313,16 +367,157 @@ def _read_cmdline(pid: int) -> list[str]:
     return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
 
 
+def _windows_process_image(pid: int) -> str | None:
+    """Live Windows process image path, or None when absent/unqueryable."""
+    if pid <= 0:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        ]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = kernel32.OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid)
+        )
+        if not handle:
+            return None
+        try:
+            exit_code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return None
+            if exit_code.value != STILL_ACTIVE:
+                return None
+            size = wintypes.DWORD(32768)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            if not kernel32.QueryFullProcessImageNameW(
+                handle, 0, buffer, ctypes.byref(size)
+            ):
+                return None
+            return buffer.value or None
+        finally:
+            kernel32.CloseHandle(handle)
+    except (AttributeError, ImportError, OSError, TypeError, ValueError):
+        return None
+
+
+def _windows_terminate_process(
+    pid: int, timeout: float = 5.0, *, tree: bool = False
+) -> bool:
+    """Terminate a Windows process without os.kill (which kills on Windows).
+
+    With ``tree=True`` the whole child tree is terminated first, so stopping
+    the supervisor does not leave orphaned server/watcher processes behind.
+    """
+    if pid <= 0:
+        return False
+    if tree:
+        taskkill = shutil.which("taskkill")
+        if not taskkill and os.name == "nt":
+            candidate = (
+                Path(os.environ.get("SystemRoot", r"C:\Windows"))
+                / "System32"
+                / "taskkill.exe"
+            )
+            if candidate.is_file():
+                taskkill = str(candidate)
+        if taskkill:
+            try:
+                run_kwargs: dict = {
+                    "capture_output": True,
+                    "timeout": max(5.0, timeout + 5.0),
+                    "check": False,
+                }
+                if os.name == "nt":
+                    run_kwargs["creationflags"] = getattr(
+                        subprocess, "CREATE_NO_WINDOW", 0
+                    )
+                result = subprocess.run(
+                    [taskkill, "/PID", str(int(pid)), "/T", "/F"],
+                    **run_kwargs,
+                )
+                if result.returncode == 0:
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                pass
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        ]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateProcess.restype = wintypes.BOOL
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        PROCESS_TERMINATE = 0x0001
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        SYNCHRONIZE = 0x00100000
+        handle = kernel32.OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+            False,
+            int(pid),
+        )
+        if not handle:
+            return False
+        try:
+            if not kernel32.TerminateProcess(handle, 1):
+                return False
+            kernel32.WaitForSingleObject(handle, int(max(0.0, timeout) * 1000))
+            return True
+        finally:
+            kernel32.CloseHandle(handle)
+    except (AttributeError, ImportError, OSError, TypeError, ValueError):
+        return False
+
+
 def _pid_is_our_daemon(pid: int) -> bool:
     """Check liveness and identity, not just ``kill(pid, 0)``.
 
     A stale PID file left by a test session made the old code believe a
     tracker was running when the PID had been recycled by an unrelated
-    process. ``/proc/<pid>/cmdline`` is authoritative on Linux.
+    process. ``/proc/<pid>/cmdline`` is authoritative on Linux. On Windows
+    ``os.kill(pid, 0)`` terminates the target, so use OpenProcess instead and
+    check the live process image.
     """
-    if os.name == "nt":
-        # os.kill(pid, 0) on Windows terminates the target, so never use it.
-        return False
+    if _is_windows():
+        image = _windows_process_image(pid)
+        if not image:
+            return False
+        name = image.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if "system-sl" in name:
+            return True
+        return name in {"python.exe", "pythonw.exe", "python3.exe"}
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -352,12 +547,32 @@ def is_daemon_running() -> bool:
 
 def _acquire_instance_lock():
     """Take a non-blocking exclusive lock for the lifetime of the process."""
-    global _lock_handle
-    if os.name == "nt":
-        return None
+    global _lock_handle, _lock_kind
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    if _is_windows():
+        try:
+            import msvcrt
+        except ImportError:
+            msvcrt = None  # test hosts only; real Windows always has msvcrt
+        if msvcrt is not None:
+            handle = open(LOCK_FILE, "a+b")
+            try:
+                handle.seek(0)
+                if handle.read(1) == b"":
+                    handle.seek(0)
+                    handle.write(b"\0")
+                    handle.flush()
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                handle.close()
+                return None
+            _lock_handle = handle
+            _lock_kind = "msvcrt"
+            return handle
+
     import fcntl
 
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     handle = open(LOCK_FILE, "a+")
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -367,19 +582,29 @@ def _acquire_instance_lock():
             return None
         raise
     _lock_handle = handle
+    _lock_kind = "fcntl"
     return handle
 
 
 def _release_instance_lock() -> None:
-    global _lock_handle
+    global _lock_handle, _lock_kind
     if _lock_handle is not None:
         try:
-            import fcntl
+            if _lock_kind == "msvcrt":
+                import msvcrt
 
-            fcntl.flock(_lock_handle, fcntl.LOCK_UN)
+                _lock_handle.seek(0)
+                msvcrt.locking(_lock_handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(_lock_handle, fcntl.LOCK_UN)
+        except Exception:
+            pass
         finally:
             _lock_handle.close()
             _lock_handle = None
+            _lock_kind = None
 
 
 # ---------------------------------------------------------------------------
@@ -570,8 +795,8 @@ def stop_background_process(timeout: float = 5.0) -> bool:
 
     Used by the update path to replace a supervisor that is already running
     with a freshly installed binary, and by :func:`disable_activitywatch`.
-    Only a process whose ``/proc`` cmdline still matches ours is signalled, so
-    a recycled pid is never killed. Returns True when a live daemon was
+    Only a process whose identity still matches ours is signalled, so a
+    recycled pid is never killed. Returns True when a live daemon was
     signalled.
     """
     if not PID_FILE.exists():
@@ -585,6 +810,8 @@ def stop_background_process(timeout: float = 5.0) -> bool:
         PID_FILE.unlink(missing_ok=True)
         return False
     try:
+        if _is_windows():
+            return _windows_terminate_process(pid, timeout, tree=True)
         os.kill(pid, signal.SIGTERM)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -624,14 +851,17 @@ class _Child:
         self.external = False
 
     def start(self) -> None:
-        self.process = subprocess.Popen(
-            self.args,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=self.env,
-            start_new_session=True,
-        )
+        kwargs: dict = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "env": self.env,
+        }
+        if _is_windows():
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            kwargs["start_new_session"] = True
+        self.process = subprocess.Popen(self.args, **kwargs)
         log.info("Started %s (pid %s)", self.name, self.process.pid)
         self.next_start = 0.0
 
@@ -681,8 +911,8 @@ def run_activitywatch_daemon(port: int | None = None) -> int:
     """Entrypoint for ``system-sl --aw-bg``. Returns an exit code."""
     dprint("=== run_activitywatch_daemon starting ===")
 
-    if not sys.platform.startswith("linux"):
-        log.info("ActivityWatch tracking is only available on Linux; exiting.")
+    if not (sys.platform.startswith("linux") or _is_windows()):
+        log.info("ActivityWatch tracking is only available on Linux and Windows; exiting.")
         return 0
     if not is_aw_user_enabled():
         log.info("ActivityWatch disabled by user, exiting")
@@ -694,7 +924,7 @@ def run_activitywatch_daemon(port: int | None = None) -> int:
 
     # New files (raw database, WAL, derived index) are private to the user.
     # The umask applies to every child started below.
-    previous_umask = os.umask(0o077)
+    previous_umask = os.umask(0o077) if hasattr(os, "umask") else None
 
     try:
         status = aw_env.support_status()
@@ -724,12 +954,22 @@ def run_activitywatch_daemon(port: int | None = None) -> int:
                 "window title tracking."
             )
 
+        windows = _is_windows()
         binaries = aw_binaries.ensure_binaries()
-        server_bin = binaries.get("aw-server-rust")
-        watcher_bin = binaries.get("aw-awatcher")
-        if server_bin is None or watcher_bin is None:
-            log.error("ActivityWatch binaries are unavailable; not starting.")
-            return 1
+        server_bin = binaries.get(aw_binaries.server_binary_name())
+        if windows:
+            window_bin = binaries.get(aw_binaries.window_watcher_binary_name())
+            afk_bin = binaries.get(aw_binaries.afk_watcher_binary_name())
+            watcher_bin = None
+            if server_bin is None or window_bin is None or afk_bin is None:
+                log.error("ActivityWatch binaries are unavailable; not starting.")
+                return 1
+        else:
+            watcher_bin = binaries.get(aw_binaries.window_watcher_binary_name())
+            window_bin = afk_bin = None
+            if server_bin is None or watcher_bin is None:
+                log.error("ActivityWatch binaries are unavailable; not starting.")
+                return 1
 
         if upstream_activitywatch_running():
             log.info(
@@ -789,27 +1029,57 @@ def run_activitywatch_daemon(port: int | None = None) -> int:
                 shutdown("server failed to start")
                 return 1
 
-        watcher = _Child(
-            "aw-awatcher",
-            [
-                str(watcher_bin),
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-                "--idle-timeout",
-                str(idle_timeout),
-            ],
-            child_env,
-        )
-        children.append(watcher)
-        watcher.start()
+        if windows:
+            aw_env.prepare_watcher_runtime_dirs()
+            window_watcher = _Child(
+                "aw-watcher-window",
+                [
+                    str(window_bin),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                ],
+                child_env,
+            )
+            afk_watcher = _Child(
+                "aw-watcher-afk",
+                [
+                    str(afk_bin),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--timeout",
+                    str(idle_timeout),
+                ],
+                child_env,
+            )
+            children.extend([window_watcher, afk_watcher])
+            window_watcher.start()
+            afk_watcher.start()
+        else:
+            watcher = _Child(
+                "aw-awatcher",
+                [
+                    str(watcher_bin),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--idle-timeout",
+                    str(idle_timeout),
+                ],
+                child_env,
+            )
+            children.append(watcher)
+            watcher.start()
 
-        # wlroots only reports the focused toplevel when focus *changes*.
-        # Re-focus the current window once so a tracker started after login
-        # (or after the user switches it on) records the window immediately.
-        time.sleep(1.5)
-        aw_env.nudge_focused_window(session)
+            # wlroots only reports the focused toplevel when focus *changes*.
+            # Re-focus the current window once so a tracker started after login
+            # (or after the user switches it on) records the window immediately.
+            time.sleep(1.5)
+            aw_env.nudge_focused_window(session)
 
         log.info(
             "ActivityWatch is running (port %s, db %s, idle %ss)",
@@ -837,7 +1107,8 @@ def run_activitywatch_daemon(port: int | None = None) -> int:
                 child.supervise(now)
         return 0
     finally:
-        os.umask(previous_umask)
+        if previous_umask is not None:
+            os.umask(previous_umask)
         if PID_FILE.exists():
             try:
                 if int(PID_FILE.read_text(encoding="utf-8").strip()) == os.getpid():

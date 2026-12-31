@@ -49,6 +49,7 @@ from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.frontend.gui.toast import show_toast
 from system_sl.services import activity_store
 from system_sl.services.background_tasks import get_background_task_manager
+from system_sl.utils.private_paths import activitywatch_dir
 from system_sl.utils.worker_threads import new_worker_thread, run_in_background
 
 log = logging.getLogger(__name__)
@@ -1241,7 +1242,7 @@ class ActivityWindow(QWidget):
             show_toast(
                 self,
                 "Some files could not be removed. Close the app and delete "
-                "~/.local/share/system-sl/activitywatch manually.",
+                f"{activitywatch_dir()} manually.",
                 level="warning",
                 title="Could not delete activity history",
             )

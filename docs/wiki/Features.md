@@ -57,7 +57,7 @@ Uses `all-MiniLM-L6-v2` (via ONNX Runtime) to embed your goal text and task titl
 
 ## ActivityWatch Tracking
 
-THE SYSTEM can run a bundled [ActivityWatch](https://activitywatch.net/) server and watcher to record the active window and AFK state. It is on by default on supported Linux desktops, isolates data per user, and starts at login through a systemd user unit (or XDG autostart where systemd is unavailable).
+THE SYSTEM can run a managed, checksum-verified [ActivityWatch](https://activitywatch.net/) server and watcher(s) to record the active window and AFK state. It is on by default on supported Linux desktops and Windows x86_64, isolates data per user, and starts at login through a systemd user unit or XDG autostart on Linux or the Registry `Run` key on Windows. Linux uses the combined `aw-awatcher`; Windows x86_64 uses the official separate window and AFK watchers because upstream `aw-awatcher` has no Windows backend.
 
 The **Activity** window is a digital-wellbeing dashboard: an app-share donut, a stacked day band, continuous app-level session rows with quiet away time, and expandable title detail for the day you pick. Short pauses stay inside one focus session, title switches no longer fragment the timeline, and gaps or away spans at or above the configurable break threshold (5–30 minutes, default 10) become breaks. Focus time includes short pauses; active time excludes every away minute. Chrome web apps are grouped under Google Chrome, browser suffixes are removed from titles, and reverse-DNS app ids are shown as readable names.
 

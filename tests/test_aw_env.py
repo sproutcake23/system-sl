@@ -66,11 +66,40 @@ def test_detect_session_uses_the_environment(tmp_path, monkeypatch):
     assert session.dbus_address == f"unix:path={runtime / 'bus'}"
 
 
-def test_support_status_rejects_non_linux(monkeypatch):
+def test_support_status_accepts_windows_x86_64(monkeypatch):
     monkeypatch.setattr(aw_env.sys, "platform", "win32")
+    monkeypatch.setattr(aw_env.platform, "machine", lambda: "AMD64")
+    status = aw_env.support_status()
+    assert status.supported is True
+    assert status.arch == "x86_64"
+    assert status.libc == "Windows"
+    assert status.systemd is False
+    assert status.session.is_windows
+    assert status.session.has_graphics
+
+
+def test_support_status_rejects_other_windows_architectures(monkeypatch):
+    monkeypatch.setattr(aw_env.sys, "platform", "win32")
+    monkeypatch.setattr(aw_env.platform, "machine", lambda: "ARM64")
     status = aw_env.support_status()
     assert not status.supported
-    assert "Linux" in status.reason
+    assert "x86_64 only" in status.reason
+
+
+def test_support_status_rejects_other_platforms(monkeypatch):
+    monkeypatch.setattr(aw_env.sys, "platform", "darwin")
+    status = aw_env.support_status()
+    assert not status.supported
+    assert "Linux and Windows" in status.reason
+
+
+def test_windows_session_and_autostart_are_platform_driven(monkeypatch):
+    monkeypatch.setattr(aw_env.sys, "platform", "win32")
+    session = aw_env.detect_session()
+    assert session.is_windows and session.has_graphics
+    assert aw_env.session_environment(session) == {}
+    assert aw_env.autostart_mechanism(session) == "registry-startup"
+    assert aw_env.wait_for_session(timeout=0).is_windows
 
 
 def test_support_status_requires_a_graphical_session(monkeypatch):
@@ -305,3 +334,21 @@ def test_extension_script_is_bundled():
     )
     assert (extension / "metadata.json").is_file()
     assert (extension / "extension.js").is_file()
+
+
+def test_prepare_watcher_runtime_dirs_creates_shared_queue_dir(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(aw_env.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    aw_env.prepare_watcher_runtime_dirs()
+    queue = tmp_path / "activitywatch" / "activitywatch" / "aw-client" / "queued"
+    assert queue.is_dir()
+
+
+def test_prepare_watcher_runtime_dirs_noop_off_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(aw_env.sys, "platform", "linux")
+    monkeypatch.setattr(aw_env.os, "name", "posix", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    aw_env.prepare_watcher_runtime_dirs()
+    assert not (tmp_path / "activitywatch").exists()
