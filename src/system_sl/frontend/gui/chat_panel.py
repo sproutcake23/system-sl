@@ -2692,17 +2692,18 @@ class ChatPanel(QWidget):
         chips = "".join(
             f'<a href="starter:{html.escape(prompt)}" '
             f'style="color:{t["sys_color_text_highlight"]};'
-            f'background-color:{t["sys_color_primary_soft"]};'
-            f'border:1px solid {t["sys_color_border_hairline"]};'
-            'border-radius:999px; padding:4px 10px; text-decoration:none;">'
+            f'background-color:{t["sys_color_data_soft"]};'
+            f'border:1px solid {t["sys_color_edge_light"]};'
+            'border-radius:999px; padding:5px 12px; text-decoration:none;">'
             f"{html.escape(prompt)}</a> &nbsp; "
             for prompt in starters
         )
         self.transcript.setHtml(
-            '<div style="text-align:center; margin-top:64px;">'
-            f'<div style="font-size:18px; font-weight:600; color:{t["sys_color_text_main"]};">'
+            '<div style="text-align:center; margin-top:52px;">'
+            f'<div style="font-size:20px; font-weight:300; letter-spacing:0.5px; '
+            f'color:{t["sys_color_text_main"]};">'
             "Ready when you are</div>"
-            f'<div style="font-size:12px; margin-top:6px; color:{t["sys_color_text_secondary"]};">'
+            f'<div style="font-size:12px; margin-top:8px; color:{t["sys_color_text_secondary"]};">'
             "Ask about your tasks, goals, schedule, or codebase.</div>"
             f'<div style="margin-top:22px;">{chips}</div>'
             "</div>"
@@ -3871,15 +3872,17 @@ class ChatPanel(QWidget):
 
         derived = derive_tokens(get_current_theme_tokens())
         code_bg = derived["sys_color_code_bg"]
-        code_border = derived["sys_color_border_subtle"]
+        code_border = derived["sys_color_edge_light"]
+        aqua = derived["sys_color_accent_data"]
 
-        # Enhance code blocks: add monospace, background, padding
+        # Enhance code blocks: rounded card with a subtle aqua top/left accent.
         # Qt markdown produces <pre><code>...</code></pre>
         def enhance_code_block(match):
             code_content = match.group(1)
             return (
                 f'<pre style="background:{code_bg}; color:{text_color}; '
-                f'border:1px solid {code_border}; border-radius:8px; padding:8px 12px; '
+                f'border:1px solid {code_border}; border-top:2px solid {aqua}; '
+                f'border-left:2px solid {aqua}; border-radius:8px; padding:8px 12px; '
                 f'overflow-x:auto; font-family:\'JetBrains Mono\',\'Fira Code\',\'Consolas\',monospace; '
                 f'font-size:12px; line-height:1.5; margin:6px 0;">{code_content}</pre>'
             )
