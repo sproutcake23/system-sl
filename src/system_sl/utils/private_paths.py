@@ -16,12 +16,16 @@ tests enforce).
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 
 def activitywatch_dir() -> Path:
     """The per-user directory holding the raw and derived activity data."""
-    base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    if sys.platform.startswith("win") or os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
     return Path(base) / "system-sl" / "activitywatch"
 
 

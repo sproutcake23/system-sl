@@ -1,12 +1,18 @@
 """Own the ActivityWatch binaries instead of trusting the host.
 
-The AppImage and the PyInstaller archives ship static musl builds of
+On Linux the AppImage and the PyInstaller archives ship static musl builds of
 ``aw-server-rust`` and ``aw-awatcher``.  A distribution package may also
 provide those names (often linked against a much newer glibc, or a different
 version), so the runtime never uses ``shutil.which`` first: it copies the
 bundled pair into the user's data directory, verifies the pinned SHA-256 and
 runs that copy.  The copy also keeps working when an AppImage is replaced,
 renamed or deleted after login.
+
+On Windows there are no bundled executables.  The managed copy is downloaded
+from the official ActivityWatch Windows release (repackaged by the ``aw-v*``
+workflow) and installed per user with the watcher runtime folders kept next
+to their executables.  Linux is likewise affected when an app update ships a
+newer pinned pair.
 """
 
 from __future__ import annotations
@@ -15,6 +21,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -25,19 +32,81 @@ from system_sl.services.aw_env import arch_key
 
 log = logging.getLogger(__name__)
 
-BINARY_NAMES = ("aw-server-rust", "aw-awatcher")
+# The Linux pair (kept as the historical public constant).
+LINUX_BINARY_NAMES = ("aw-server-rust", "aw-awatcher")
+# Windows ships separate official window and AFK watchers.  The PyInstaller
+# one-dir watchers need their sibling runtime files, installed in one folder
+# per component.
+WINDOWS_BINARY_NAMES = (
+    "aw-server-rust.exe",
+    "aw-watcher-window.exe",
+    "aw-watcher-afk.exe",
+)
+WINDOWS_COMPONENTS = {
+    "aw-server-rust.exe": "aw-server-rust",
+    "aw-watcher-window.exe": "aw-watcher-window",
+    "aw-watcher-afk.exe": "aw-watcher-afk",
+}
+BINARY_NAMES = LINUX_BINARY_NAMES
 MANIFEST_NAME = "manifest.json"
 MANIFEST_SCHEMA = 2
 
 
+def is_windows() -> bool:
+    """True on Windows (also when a test simulates ``sys.platform``)."""
+    return sys.platform.startswith("win") or os.name == "nt"
+
+
+def is_supported_platform() -> bool:
+    return is_windows() or sys.platform.startswith("linux")
+
+
+def binary_names(platform: str | None = None) -> tuple[str, ...]:
+    """Executable names for the current (or given) platform."""
+    if platform is None:
+        return WINDOWS_BINARY_NAMES if is_windows() else LINUX_BINARY_NAMES
+    if str(platform).lower().startswith(("win", "nt")):
+        return WINDOWS_BINARY_NAMES
+    return LINUX_BINARY_NAMES
+
+
+def server_binary_name(platform: str | None = None) -> str:
+    return binary_names(platform)[0]
+
+
+def window_watcher_binary_name(platform: str | None = None) -> str:
+    return binary_names(platform)[1]
+
+
+def afk_watcher_binary_name(platform: str | None = None) -> str | None:
+    names = binary_names(platform)
+    return names[2] if len(names) > 2 else None
+
+
 def data_dir() -> Path:
     """Per-user directory for the ActivityWatch runtime and database."""
-    base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    if is_windows():
+        base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
     return Path(base) / "system-sl" / "activitywatch"
 
 
 def installed_bin_dir() -> Path:
     return data_dir() / "bin"
+
+
+def binary_path(name: str, bin_dir: Path | None = None) -> Path:
+    """Location of an installed executable.
+
+    Linux uses the historical flat layout (``bin/<name>``).  Windows keeps
+    each component in its own folder so the watcher's DLLs and Python runtime
+    stay beside the executable.
+    """
+    root = Path(bin_dir) if bin_dir is not None else installed_bin_dir()
+    if is_windows() and name in WINDOWS_COMPONENTS:
+        return root / WINDOWS_COMPONENTS[name] / name
+    return root / name
 
 
 def database_path() -> Path:
@@ -83,21 +152,38 @@ def _bundle_roots() -> list[Path]:
 def find_bundled(name: str) -> Path | None:
     """Return the first bundled copy of ``name``, if any.
 
-    ``packaging/activitywatch/bin`` keeps one subdirectory per architecture
-    (``x86_64/``, ``aarch64/``) so one repository can ship both. A flat file
-    is still accepted for compatibility with older checkouts.
+    On Linux, ``packaging/activitywatch/bin`` keeps one subdirectory per
+    architecture (``x86_64/``, ``aarch64/``) so one repository can ship both.
+    A flat file is still accepted for compatibility with older checkouts.
+    Windows additionally accepts component directories (``<component>/<exe>``).
     """
-    if name not in BINARY_NAMES:
+    if name not in binary_names():
         raise ValueError(f"Unknown ActivityWatch binary: {name}")
     arch = arch_key()
+    windows = is_windows()
     for root in _bundle_roots():
-        if arch:
-            candidate = root / arch / name
+        candidates: list[Path] = []
+        if windows and name in WINDOWS_COMPONENTS:
+            component = WINDOWS_COMPONENTS[name]
+            if arch:
+                candidates += [
+                    root / "windows" / arch / component / name,
+                    root / "windows" / arch / name,
+                    root / arch / component / name,
+                    root / arch / name,
+                ]
+            candidates += [
+                root / "windows" / component / name,
+                root / component / name,
+                root / name,
+            ]
+        else:
+            if arch:
+                candidates.append(root / arch / name)
+            candidates.append(root / name)
+        for candidate in candidates:
             if candidate.is_file():
                 return candidate
-        candidate = root / name
-        if candidate.is_file():
-            return candidate
     return None
 
 
@@ -140,17 +226,112 @@ def load_manifest() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _expected_hash(manifest: dict, name: str) -> str | None:
+def platform_manifest(manifest: dict | None) -> dict:
+    """Return the platform-specific manifest block.
+
+    Linux keeps the historical top-level ``binaries``/``release`` layout.
+    Windows lives under ``windows`` so the same manifest can pin both
+    platforms without changing the Linux schema.
+    """
+    if not isinstance(manifest, dict):
+        return {}
+    if is_windows():
+        block = manifest.get("windows")
+        if isinstance(block, dict):
+            return block
+    return manifest
+
+
+def manifest_version(manifest: dict | None) -> str | None:
+    block = platform_manifest(manifest)
+    version = block.get("aw_version")
+    if isinstance(version, str) and version:
+        return version
+    release = block.get("release")
+    if isinstance(release, dict):
+        tag = release.get("tag")
+        if isinstance(tag, str) and tag:
+            return tag
+    return None
+
+
+def _expected_entry(manifest: dict, name: str) -> dict:
     arch = arch_key()
     if not arch:
-        return None
+        return {}
+    block = platform_manifest(manifest)
     entry = (
-        manifest.get("binaries", {})
+        block.get("binaries", {})
         .get(arch, {})
         .get(name, {})
     )
-    value = entry.get("sha256") if isinstance(entry, dict) else None
+    return entry if isinstance(entry, dict) else {}
+
+
+def _expected_hash(manifest: dict, name: str) -> str | None:
+    value = _expected_entry(manifest, name).get("sha256")
     return value.lower() if isinstance(value, str) and value else None
+
+
+def _expected_files(manifest: dict, name: str) -> dict[str, str]:
+    """Per-file checksums for a component's runtime tree, when pinned."""
+    files = _expected_entry(manifest, name).get("files")
+    if not isinstance(files, dict):
+        return {}
+    result: dict[str, str] = {}
+    for relative, value in files.items():
+        digest = value.get("sha256") if isinstance(value, dict) else value
+        if isinstance(relative, str) and isinstance(digest, str) and digest:
+            result[relative] = digest.lower()
+    return result
+
+
+_DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
+
+
+def safe_relative_parts(relative: str) -> tuple[str, ...] | None:
+    """Split a manifest/archive path if it stays inside its component root."""
+    if not isinstance(relative, str) or not relative:
+        return None
+    if relative.startswith(("/", "\\")) or _DRIVE_PREFIX.match(relative):
+        return None
+    normalized = relative.replace("\\", "/")
+    parts = tuple(part for part in normalized.split("/") if part not in ("", "."))
+    if not parts or any(part == ".." or ":" in part or "\x00" in part for part in parts):
+        return None
+    return parts
+
+
+def _files_present(directory: Path, files: dict[str, str]) -> bool:
+    for relative in files:
+        parts = safe_relative_parts(relative)
+        if parts is None or not directory.joinpath(*parts).is_file():
+            return False
+    return True
+
+
+def _files_match(directory: Path, files: dict[str, str]) -> bool:
+    for relative, digest in files.items():
+        parts = safe_relative_parts(relative)
+        if parts is None:
+            return False
+        candidate = directory.joinpath(*parts)
+        if not candidate.is_file():
+            return False
+        try:
+            if sha256_file(candidate) != digest:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def component_matches(directory: Path, name: str, manifest: dict) -> bool:
+    """True when an installed component executable and runtime files verify."""
+    expected = _expected_hash(manifest, name)
+    if not _matches(directory / name, expected):
+        return False
+    return _files_match(directory, _expected_files(manifest, name))
 
 
 def sha256_file(path: Path) -> str:
@@ -162,7 +343,20 @@ def sha256_file(path: Path) -> str:
 
 
 def _is_executable(path: Path) -> bool:
-    return path.is_file() and bool(path.stat().st_mode & stat.S_IXUSR)
+    if not path.is_file():
+        return False
+    if is_windows():
+        # Windows has no POSIX execute bit.  Downloaded tools are .exe files
+        # (and OS-level access checks work for them).
+        return path.suffix.lower() == ".exe" or os.access(path, os.X_OK)
+    try:
+        return bool(path.stat().st_mode & stat.S_IXUSR)
+    except OSError:
+        return False
+
+
+def is_executable(path: Path) -> bool:
+    return _is_executable(path)
 
 
 def _matches(path: Path, expected: str | None) -> bool:
@@ -173,6 +367,73 @@ def _matches(path: Path, expected: str | None) -> bool:
     try:
         return sha256_file(path) == expected
     except OSError:
+        return False
+
+
+def _replace_component_dir(stage: Path, target: Path) -> None:
+    """Swap a staged component directory into place, restoring on failure."""
+    old = target.with_name(target.name + ".old")
+    if old.exists():
+        shutil.rmtree(old, ignore_errors=True)
+    moved_old = False
+    try:
+        if target.exists():
+            os.replace(target, old)
+            moved_old = True
+        os.replace(stage, target)
+    except BaseException:
+        if moved_old and old.exists() and not target.exists():
+            try:
+                os.replace(old, target)
+            except OSError:
+                pass
+        raise
+    if moved_old:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def _install_windows_component(
+    name: str,
+    source: Path,
+    destination: Path,
+    expected: str | None,
+    files: dict[str, str] | None = None,
+) -> bool:
+    """Copy a Windows component (and its sibling files) beside the user copy."""
+    component = WINDOWS_COMPONENTS[name]
+    target_dir = destination.parent
+    target_dir.parent.mkdir(parents=True, exist_ok=True)
+    stage = target_dir.with_name(target_dir.name + ".new")
+    if stage.exists():
+        shutil.rmtree(stage, ignore_errors=True)
+    try:
+        if source.parent.name.lower() == component:
+            shutil.copytree(source.parent, stage)
+        else:
+            stage.mkdir(parents=True)
+            shutil.copy2(source, stage / name)
+        staged_exe = stage / name
+        if not staged_exe.is_file():
+            raise OSError(f"{name} was not copied")
+        if expected is not None and sha256_file(staged_exe) != expected:
+            shutil.rmtree(stage, ignore_errors=True)
+            log.error(
+                "Bundled %s failed checksum verification; keeping the installed copy",
+                name,
+            )
+            return False
+        if files and not _files_match(stage, files):
+            shutil.rmtree(stage, ignore_errors=True)
+            log.error(
+                "Bundled %s runtime files failed checksum verification; keeping the installed copy",
+                name,
+            )
+            return False
+        _replace_component_dir(stage, target_dir)
+        return True
+    except OSError as exc:
+        shutil.rmtree(stage, ignore_errors=True)
+        log.error("Could not install %s: %s", name, exc)
         return False
 
 
@@ -188,7 +449,10 @@ def ensure_binaries(*, force: bool = False) -> dict[str, Path]:
         machine = os.uname().machine if hasattr(os, "uname") else sys.platform
         log.error("ActivityWatch has no binary for architecture %s", machine)
         return {}
-    if not sys.platform.startswith("linux"):
+    if is_windows() and arch != "x86_64":
+        log.error("ActivityWatch on Windows supports x86_64 only (detected %s)", arch)
+        return {}
+    if not is_supported_platform():
         return {}
 
     manifest = load_manifest()
@@ -196,14 +460,16 @@ def ensure_binaries(*, force: bool = False) -> dict[str, Path]:
     destination_dir.mkdir(parents=True, exist_ok=True)
 
     ready: dict[str, Path] = {}
-    for name in BINARY_NAMES:
+    for name in binary_names():
         source = find_bundled(name)
-        destination = destination_dir / name
+        destination = binary_path(name)
         expected = _expected_hash(manifest, name)
+        files = _expected_files(manifest, name)
 
         if not force and _matches(destination, expected):
-            ready[name] = destination
-            continue
+            if not is_windows() or _files_match(destination.parent, files):
+                ready[name] = destination
+                continue
 
         # A bundled copy is preferred; if there is none, an already copied
         # binary can still be reused (for example on a source checkout).
@@ -211,6 +477,34 @@ def ensure_binaries(*, force: bool = False) -> dict[str, Path]:
             source = destination
         if source is None:
             log.error("Bundled ActivityWatch binary is missing: %s", name)
+            continue
+
+        if is_windows():
+            component_dir = destination.parent
+            if source.resolve() == destination.resolve():
+                if component_matches(component_dir, name, manifest):
+                    ready[name] = destination
+                    continue
+                # No bundled replacement exists (normal app installs download
+                # Windows components). Keep a working installed copy instead
+                # of deleting it, but only when its runtime files are present.
+                if _is_executable(destination) and _files_present(component_dir, files):
+                    log.warning(
+                        "Installed %s does not match the manifest checksum; keeping it because no bundled replacement is available",
+                        name,
+                    )
+                    ready[name] = destination
+                continue
+            installed = _install_windows_component(
+                name, source, destination, expected, files
+            )
+            if installed or component_matches(component_dir, name, manifest):
+                ready[name] = destination
+                continue
+            # Staging failed before replacing anything; keep an existing
+            # working copy, never delete it for an unverified replacement.
+            if _is_executable(destination) and _files_present(component_dir, files):
+                ready[name] = destination
             continue
 
         if source.resolve() != destination.resolve():
@@ -274,28 +568,48 @@ def stale_binaries() -> list[str]:
     example, an ``aw-server-rust`` that now carries the web UI). An empty list
     also means "cannot tell": with no manifest there is nothing to compare.
     """
-    if not sys.platform.startswith("linux"):
+    if not is_supported_platform():
         return []
     manifest = load_manifest()
     if not manifest:
         return []
     stale: list[str] = []
-    for name in BINARY_NAMES:
+    for name in binary_names():
         expected = _expected_hash(manifest, name)
         if expected is None:
             continue
-        if not _matches(installed_bin_dir() / name, expected):
+        destination = binary_path(name)
+        if is_windows():
+            fresh = component_matches(destination.parent, name, manifest)
+        else:
+            fresh = _matches(destination, expected)
+        if not fresh:
             stale.append(name)
     return stale
 
 
-def binary_version(path: Path) -> str:
+def binary_version(path: Path, name: str | None = None) -> str:
     """Ask the binary for its version without letting a hang block startup."""
+    kwargs: dict = {
+        "capture_output": True,
+        "text": True,
+        "timeout": 3,
+        "check": False,
+    }
+    windows = is_windows()
+    if windows:
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        result = subprocess.run(
-            [str(path), "--version"], capture_output=True, text=True, timeout=3, check=False
-        )
+        try:
+            result = subprocess.run([str(path), "--version"], **kwargs)
+        except ValueError:
+            # Tests can simulate Windows on a POSIX host where creationflags
+            # is rejected by the real Popen implementation.
+            kwargs.pop("creationflags", None)
+            result = subprocess.run([str(path), "--version"], **kwargs)
     except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    if result.returncode != 0:
         return "unknown"
     first = (result.stdout or result.stderr).strip().splitlines()
     return first[0] if first else "unknown"
@@ -303,9 +617,10 @@ def binary_version(path: Path) -> str:
 
 def binary_report() -> dict[str, dict[str, str]]:
     """Version and SHA-256 for the health report."""
+    manifest = load_manifest()
     report: dict[str, dict[str, str]] = {}
-    for name in BINARY_NAMES:
-        path = installed_bin_dir() / name
+    for name in binary_names():
+        path = binary_path(name)
         if not path.is_file():
             bundled = find_bundled(name)
             path = bundled if bundled is not None else path
@@ -316,9 +631,15 @@ def binary_report() -> dict[str, dict[str, str]]:
             digest = sha256_file(path)
         except OSError:
             digest = ""
+        version = binary_version(path, name)
+        if version == "unknown":
+            entry = _expected_entry(manifest, name)
+            declared = entry.get("version")
+            if isinstance(declared, str) and declared:
+                version = declared
         report[name] = {
             "path": str(path),
-            "version": binary_version(path),
+            "version": version,
             "sha256": digest,
         }
     return report

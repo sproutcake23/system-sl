@@ -58,3 +58,41 @@ def test_no_restart_when_tracking_is_disabled(monkeypatch, tmp_path):
     calls = _wire(monkeypatch, tmp_path, running=True, stale=True, enabled=False)
     install_cleanup._repair_activitywatch_autostart()
     assert not calls
+
+
+def test_windows_stale_component_restarts_tracker(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        aw_provider, "resolve_mode", lambda settings=None: aw_provider.MODE_MANAGED
+    )
+    monkeypatch.setattr(aw_autostart, "is_enabled", lambda: True)
+    monkeypatch.setattr(aw_autostart, "repair_paths", lambda: False)
+    monkeypatch.setattr(aw_autostart, "is_active", lambda: False)
+    monkeypatch.setattr(aw_daemon, "is_daemon_running", lambda: True)
+    monkeypatch.setattr(aw_daemon, "is_aw_user_enabled", lambda: True)
+    monkeypatch.setattr(
+        aw_binaries, "stale_binaries", lambda: ["aw-watcher-window.exe"]
+    )
+    calls = []
+    monkeypatch.setattr(aw_autostart, "restart_now", lambda: calls.append(True) or True)
+
+    install_cleanup._repair_activitywatch_autostart()
+    assert calls
+
+
+def test_windows_disabled_startup_entry_is_left_alone(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        aw_provider, "resolve_mode", lambda settings=None: aw_provider.MODE_MANAGED
+    )
+    monkeypatch.setattr(aw_autostart, "is_enabled", lambda: False)
+    monkeypatch.setattr(aw_autostart, "repair_paths", lambda: False)
+    monkeypatch.setattr(aw_autostart, "is_active", lambda: False)
+    monkeypatch.setattr(aw_daemon, "is_daemon_running", lambda: True)
+    monkeypatch.setattr(aw_daemon, "is_aw_user_enabled", lambda: True)
+    monkeypatch.setattr(aw_binaries, "stale_binaries", lambda: ["aw-server-rust.exe"])
+    calls = []
+    monkeypatch.setattr(aw_autostart, "restart_now", lambda: calls.append(True) or True)
+
+    install_cleanup._repair_activitywatch_autostart()
+    assert not calls

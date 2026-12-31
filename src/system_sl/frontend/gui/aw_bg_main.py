@@ -3,7 +3,8 @@
 Minimal entry point for the ActivityWatch background daemon (--aw-bg mode).
 
 Avoids importing PySide6 or the GUI stack so the supervisor stays lightweight
-while managing aw-server-rust, aw-awatcher, and GNOME Wayland D-Bus setup.
+while managing the ActivityWatch server and watcher(s) for the current
+platform (aw-awatcher on Linux, window + AFK watchers on Windows).
 """
 
 import logging

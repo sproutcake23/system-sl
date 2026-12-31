@@ -140,3 +140,176 @@ def test_stale_binaries_without_a_manifest_is_empty(bundle):
     """With no manifest there is nothing to compare, so never claim stale."""
     (bundle / aw_binaries.MANIFEST_NAME).unlink()
     assert aw_binaries.stale_binaries() == []
+
+
+@pytest.fixture
+def windows_bundle(tmp_path, monkeypatch):
+    data = tmp_path / "localappdata"
+    monkeypatch.setenv("LOCALAPPDATA", str(data))
+    monkeypatch.setattr(aw_binaries.sys, "platform", "win32")
+    monkeypatch.setattr(aw_binaries, "arch_key", lambda: "x86_64")
+    root = tmp_path / "bundle"
+    components = {
+        "aw-server-rust.exe": "aw-server-rust",
+        "aw-watcher-window.exe": "aw-watcher-window",
+        "aw-watcher-afk.exe": "aw-watcher-afk",
+    }
+    entries = {}
+    for name, component in components.items():
+        directory = root / "windows" / "x86_64" / component
+        exe_hash = _write_binary(directory / name, f"MZ-{name}")
+        files = {name: exe_hash}
+        if component != "aw-server-rust":
+            runtime = directory / "runtime.dll"
+            runtime.write_bytes(f"runtime-{component}".encode())
+            files["runtime.dll"] = hashlib.sha256(runtime.read_bytes()).hexdigest()
+        entries[name] = {
+            "sha256": exe_hash,
+            "version": f"{name} 0.14.6",
+            "size": (directory / name).stat().st_size,
+            "files": files,
+        }
+    manifest = {
+        "schema": aw_binaries.MANIFEST_SCHEMA,
+        "windows": {
+            "aw_version": "0.14.6",
+            "binaries": {"x86_64": entries},
+            "release": {
+                "tag": "aw-v1.0.0",
+                "assets": {
+                    "x86_64": {
+                        "url": "https://example.invalid/aw-windows-x86_64.zip",
+                        "sha256": "1" * 64,
+                        "size": 1,
+                    }
+                },
+            },
+        },
+    }
+    (root / aw_binaries.MANIFEST_NAME).write_text(json.dumps(manifest))
+    monkeypatch.setattr(aw_binaries, "_bundle_roots", lambda: [root])
+    monkeypatch.setattr(aw_binaries, "_repo_bin_dir", lambda: None)
+    return {"root": root, "manifest": manifest, "data": data}
+
+
+def test_windows_paths_use_localappdata_and_component_dirs(windows_bundle):
+    data = windows_bundle["data"]
+    assert aw_binaries.data_dir() == data / "system-sl" / "activitywatch"
+    assert aw_binaries.database_path() == (
+        data / "system-sl" / "activitywatch" / "sqlite.db"
+    )
+    assert aw_binaries.window_watcher_binary_name() == "aw-watcher-window.exe"
+    assert aw_binaries.afk_watcher_binary_name() == "aw-watcher-afk.exe"
+    assert aw_binaries.binary_path("aw-watcher-window.exe") == (
+        data
+        / "system-sl"
+        / "activitywatch"
+        / "bin"
+        / "aw-watcher-window"
+        / "aw-watcher-window.exe"
+    )
+
+
+def test_platform_manifest_and_version_prefer_windows_block(tmp_path, monkeypatch):
+    manifest = {
+        "aw_version": "linux-version",
+        "windows": {"aw_version": "0.14.6"},
+    }
+    monkeypatch.setattr(aw_binaries.sys, "platform", "linux")
+    assert aw_binaries.platform_manifest(manifest) == manifest
+    assert aw_binaries.manifest_version(manifest) == "linux-version"
+    monkeypatch.setattr(aw_binaries.sys, "platform", "win32")
+    assert aw_binaries.platform_manifest(manifest) == manifest["windows"]
+    assert aw_binaries.manifest_version(manifest) == "0.14.6"
+
+
+def test_windows_ensure_binaries_installs_component_trees(windows_bundle):
+    ready = aw_binaries.ensure_binaries()
+    assert set(ready) == set(aw_binaries.WINDOWS_BINARY_NAMES)
+    window = ready["aw-watcher-window.exe"]
+    afk = ready["aw-watcher-afk.exe"]
+    server = ready["aw-server-rust.exe"]
+    assert window.parent.name == "aw-watcher-window"
+    assert (window.parent / "runtime.dll").is_file()
+    assert (afk.parent / "runtime.dll").is_file()
+    assert not (server.parent / "runtime.dll").exists()
+    assert window.is_file() and afk.is_file() and server.is_file()
+    assert aw_binaries.stale_binaries() == []
+
+
+def test_windows_runtime_tamper_marks_component_stale_and_is_repaired(windows_bundle):
+    ready = aw_binaries.ensure_binaries()
+    runtime = ready["aw-watcher-window.exe"].parent / "runtime.dll"
+    runtime.write_text("corrupted")
+    assert "aw-watcher-window.exe" in aw_binaries.stale_binaries()
+
+    repaired = aw_binaries.ensure_binaries()
+    assert runtime.read_text() == "runtime-aw-watcher-window"
+    assert "aw-watcher-window.exe" in repaired
+
+
+def test_windows_bad_bundled_replacement_keeps_working_install(windows_bundle):
+    ready = aw_binaries.ensure_binaries()
+    installed = ready["aw-watcher-afk.exe"]
+    original = installed.read_bytes()
+
+    bundled = (
+        windows_bundle["root"]
+        / "windows"
+        / "x86_64"
+        / "aw-watcher-afk"
+        / "aw-watcher-afk.exe"
+    )
+    bundled.write_bytes(b"MZ-tampered")
+
+    again = aw_binaries.ensure_binaries(force=True)
+    assert again["aw-watcher-afk.exe"] == installed
+    assert installed.read_bytes() == original
+
+
+def test_windows_bad_runtime_replacement_keeps_working_install(windows_bundle):
+    ready = aw_binaries.ensure_binaries()
+    installed = ready["aw-watcher-window.exe"]
+    installed_runtime = installed.parent / "runtime.dll"
+    original = installed_runtime.read_bytes()
+
+    source_runtime = (
+        windows_bundle["root"]
+        / "windows"
+        / "x86_64"
+        / "aw-watcher-window"
+        / "runtime.dll"
+    )
+    source_runtime.write_text("bad replacement")
+
+    again = aw_binaries.ensure_binaries(force=True)
+    assert again["aw-watcher-window.exe"] == installed
+    assert installed_runtime.read_bytes() == original
+
+
+def test_windows_rejects_non_x86_64(windows_bundle, monkeypatch):
+    monkeypatch.setattr(aw_binaries, "arch_key", lambda: "aarch64")
+    assert aw_binaries.ensure_binaries() == {}
+
+
+def test_safe_relative_parts_rejects_escapes():
+    assert aw_binaries.safe_relative_parts("runtime/file.dll") == (
+        "runtime",
+        "file.dll",
+    )
+    assert aw_binaries.safe_relative_parts("runtime\\file.dll") == (
+        "runtime",
+        "file.dll",
+    )
+    for unsafe in (
+        "../evil",
+        "/abs",
+        "\\abs",
+        "C:/evil",
+        "sub/C:evil",
+        "a/../../b",
+        "a/\x00b",
+        "",
+        None,
+    ):
+        assert aw_binaries.safe_relative_parts(unsafe) is None

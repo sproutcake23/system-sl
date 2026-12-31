@@ -108,7 +108,7 @@ logger = logging.getLogger(__name__)
 
 
 class _AWInstallWorker(QObject):
-    """Downloads and installs the managed ActivityWatch pair off the GUI thread."""
+    """Downloads and installs the managed ActivityWatch components off the GUI thread."""
 
     progress = Signal(int, int)
     finished = Signal(object)
@@ -2288,7 +2288,7 @@ class MainWindow(QMainWindow):
         ):
             return
         manifest = aw_binaries.load_manifest()
-        version = manifest.get("aw_version") or "the pinned release"
+        version = aw_binaries.manifest_version(manifest) or "the pinned release"
         box = QMessageBox(self)
         box.setWindowTitle("Install ActivityWatch?")
         box.setIcon(QMessageBox.Question)

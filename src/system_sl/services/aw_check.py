@@ -12,8 +12,10 @@ plain, serialisable data, and ``--json`` emits exactly that.
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -23,6 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from system_sl.services import aw_binaries, aw_env
@@ -136,8 +139,22 @@ def _latest(events: list) -> dict | None:
     return max(events, key=lambda item: item.get("timestamp") or item.get("starttime") or "")
 
 
+def _popen_kwargs(windows: bool) -> dict:
+    if windows:
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {"start_new_session": True}
+
+
+def _windows_backends() -> tuple[str, str]:
+    return (
+        "Windows Win32 API (aw-watcher-window)",
+        "Windows GetLastInputInfo (aw-watcher-afk)",
+    )
+
+
 def _run_probe(session: aw_env.SessionInfo, duration: float) -> dict:
-    """Start an isolated server + watcher and collect evidence."""
+    """Start an isolated server + watcher(s) and collect evidence."""
+    windows = aw_env.is_windows()
     binaries = aw_binaries.ensure_binaries()
     report: dict = {
         "binaries": {name: str(path) for name, path in binaries.items()},
@@ -153,9 +170,11 @@ def _run_probe(session: aw_env.SessionInfo, duration: float) -> dict:
         "reused_live_tracker": None,
     }
 
-    # Never start a second aw-awatcher next to a live one. On KDE the watcher
-    # registers a fixed KWin scripting name; a second instance cannot take it
-    # and aborts, which would report a failure the machine does not have.
+    # Never start a second live watcher next to one that is already running.
+    # On KDE the watcher registers a fixed KWin scripting name; a second
+    # instance cannot take it and aborts, which would report a failure the
+    # machine does not have.  On Windows two window/AFK watchers would create
+    # duplicate heartbeats and fight over input.
     live_port = _live_daemon_port()
     if live_port is not None:
         time.sleep(min(2.0, max(0.5, duration)))
@@ -165,6 +184,8 @@ def _run_probe(session: aw_env.SessionInfo, duration: float) -> dict:
         report["reused_live_tracker"] = live_port
         report["server_started"] = True
         report["watcher_started"] = True
+        if windows:
+            report["window_backend"], report["idle_backend"] = _windows_backends()
         report["window_event"] = window.get("data") if window else None
         report["afk_event"] = afk.get("data") if afk else None
         report["buckets"] = events["buckets"]
@@ -174,9 +195,19 @@ def _run_probe(session: aw_env.SessionInfo, duration: float) -> dict:
         )
         return report
 
-    server_bin = binaries.get("aw-server-rust")
-    watcher_bin = binaries.get("aw-awatcher")
-    if server_bin is None or watcher_bin is None:
+    server_bin = binaries.get(aw_binaries.server_binary_name())
+    if windows:
+        window_bin = binaries.get(aw_binaries.window_watcher_binary_name())
+        afk_bin = binaries.get(aw_binaries.afk_watcher_binary_name())
+        watcher_bin = None
+        missing = (
+            server_bin is None or window_bin is None or afk_bin is None
+        )
+    else:
+        watcher_bin = binaries.get(aw_binaries.window_watcher_binary_name())
+        window_bin = afk_bin = None
+        missing = server_bin is None or watcher_bin is None
+    if missing:
         report["errors"].append("Bundled ActivityWatch binaries are missing.")
         return report
 
@@ -184,16 +215,21 @@ def _run_probe(session: aw_env.SessionInfo, duration: float) -> dict:
     report["port"] = port
     env = dict(os.environ)
     env.update(aw_env.session_environment(session))
+    popen_kwargs = _popen_kwargs(windows)
 
     with tempfile.TemporaryDirectory(prefix="system-sl-awcheck-") as temporary:
         temporary_path = Path(temporary)
         database = temporary_path / "sqlite.db"
         server_log = temporary_path / "server.log"
         watcher_log = temporary_path / "watcher.log"
+        window_log = temporary_path / "window.log"
+        afk_log = temporary_path / "afk.log"
         report["database"] = str(database)
 
         server: subprocess.Popen | None = None
         watcher: subprocess.Popen | None = None
+        window_proc: subprocess.Popen | None = None
+        afk_proc: subprocess.Popen | None = None
         try:
             with open(server_log, "wb") as out:
                 server = subprocess.Popen(
@@ -210,7 +246,7 @@ def _run_probe(session: aw_env.SessionInfo, duration: float) -> dict:
                     stdout=out,
                     stderr=subprocess.STDOUT,
                     env=env,
-                    start_new_session=True,
+                    **popen_kwargs,
                 )
             report["server_started"] = _wait_for_server(port, timeout=20)
             if not report["server_started"]:
@@ -218,40 +254,103 @@ def _run_probe(session: aw_env.SessionInfo, duration: float) -> dict:
                 report["log"] = _read_text(server_log)
                 return report
 
-            with open(watcher_log, "wb") as out:
-                watcher = subprocess.Popen(
-                    [
-                        str(watcher_bin),
-                        "--host",
-                        "127.0.0.1",
-                        "--port",
-                        str(port),
-                        "--idle-timeout",
-                        "5",
-                        "--poll-time-window",
-                        "1",
-                        "-vv",
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    stdout=out,
-                    stderr=subprocess.STDOUT,
-                    env=env,
-                    start_new_session=True,
+            if windows:
+                aw_env.prepare_watcher_runtime_dirs()
+                with open(window_log, "wb") as window_out:
+                    window_proc = subprocess.Popen(
+                        [
+                            str(window_bin),
+                            "--host",
+                            "127.0.0.1",
+                            "--port",
+                            str(port),
+                            "--poll-time",
+                            "1",
+                            "--verbose",
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=window_out,
+                        stderr=subprocess.STDOUT,
+                        env=env,
+                        **popen_kwargs,
+                    )
+                with open(afk_log, "wb") as afk_out:
+                    afk_proc = subprocess.Popen(
+                        [
+                            str(afk_bin),
+                            "--host",
+                            "127.0.0.1",
+                            "--port",
+                            str(port),
+                            "--timeout",
+                            "5",
+                            "--poll-time",
+                            "1",
+                            "--verbose",
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=afk_out,
+                        stderr=subprocess.STDOUT,
+                        env=env,
+                        **popen_kwargs,
+                    )
+                report["watcher_started"] = (
+                    window_proc.poll() is None and afk_proc.poll() is None
                 )
-            report["watcher_started"] = watcher.poll() is None
-            # A wlroots compositor only sends an ``activated`` state when focus
-            # changes. Nudge the current (or first visible) window once; if the
-            # watcher still has no window, force a focus cycle so a compositor
-            # that omits the initial state still records one.
-            time.sleep(2.0)
-            aw_env.nudge_focused_window(session)
-            probe_wait = max(1.0, (duration - 2.0) / 2)
-            time.sleep(probe_wait)
-            if not _collect_events(port)["window"]:
-                aw_env.nudge_focused_window(session, force=True)
-            time.sleep(max(1.0, duration - 2.0 - probe_wait))
-            _stop(watcher)
-            watcher = None
+                if report["watcher_started"]:
+                    report["window_backend"], report["idle_backend"] = (
+                        _windows_backends()
+                    )
+                # The official watchers pre-merge heartbeats in aw-client and
+                # only flush a merged event every ``commit_interval`` seconds
+                # (10s by default). Stopping at the default 10s probe length
+                # can kill them just before the first flush. Wait for both
+                # events (or a short grace beyond the requested duration).
+                deadline = time.monotonic() + max(1.0, duration) + 5.0
+                while time.monotonic() < deadline:
+                    events = _collect_events(port)
+                    if _latest(events["window"]) and _latest(events["afk"]):
+                        break
+                    time.sleep(0.5)
+                _stop(window_proc)
+                window_proc = None
+                _stop(afk_proc)
+                afk_proc = None
+            else:
+                with open(watcher_log, "wb") as out:
+                    watcher = subprocess.Popen(
+                        [
+                            str(watcher_bin),
+                            "--host",
+                            "127.0.0.1",
+                            "--port",
+                            str(port),
+                            "--idle-timeout",
+                            "5",
+                            "--poll-time-window",
+                            "1",
+                            "-vv",
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=out,
+                        stderr=subprocess.STDOUT,
+                        env=env,
+                        **popen_kwargs,
+                    )
+                report["watcher_started"] = watcher.poll() is None
+                # A wlroots compositor only sends an ``activated`` state when
+                # focus changes. Nudge the current (or first visible) window
+                # once; if the watcher still has no window, force a focus cycle
+                # so a compositor that omits the initial state still records one.
+                time.sleep(2.0)
+                aw_env.nudge_focused_window(session)
+                probe_wait = max(1.0, (duration - 2.0) / 2)
+                time.sleep(probe_wait)
+                if not _collect_events(port)["window"]:
+                    aw_env.nudge_focused_window(session, force=True)
+                time.sleep(max(1.0, duration - 2.0 - probe_wait))
+                _stop(watcher)
+                watcher = None
 
             events = _collect_events(port)
             window = _latest(events["window"])
@@ -260,26 +359,36 @@ def _run_probe(session: aw_env.SessionInfo, duration: float) -> dict:
             report["afk_event"] = afk.get("data") if afk else None
             report["buckets"] = events["buckets"]
 
-            log = _read_text(watcher_log)
-            report["log"] = log
-            for line in log.splitlines():
-                match = _SELECTED.search(_ANSI.sub("", line))
-                if not match:
-                    continue
-                selected = match.group(1).strip()
-                if "window" in selected.lower() and not report["window_backend"]:
-                    report["window_backend"] = selected
-                elif (
-                    "idle" in selected.lower() or "afk" in selected.lower()
-                ) and not report["idle_backend"]:
-                    report["idle_backend"] = selected
+            if windows:
+                log = _read_text(window_log) + _read_text(afk_log)
+                report["log"] = log
+            else:
+                log = _read_text(watcher_log)
+                report["log"] = log
+                for line in log.splitlines():
+                    match = _SELECTED.search(_ANSI.sub("", line))
+                    if not match:
+                        continue
+                    selected = match.group(1).strip()
+                    if "window" in selected.lower() and not report["window_backend"]:
+                        report["window_backend"] = selected
+                    elif (
+                        "idle" in selected.lower() or "afk" in selected.lower()
+                    ) and not report["idle_backend"]:
+                        report["idle_backend"] = selected
         except OSError as exc:
             report["errors"].append(f"Could not start the probe: {exc}")
         finally:
             _stop(watcher)
+            _stop(window_proc)
+            _stop(afk_proc)
             _stop(server)
-            if not report.get("log"):
-                report["log"] = _read_text(watcher_log)
+            if windows:
+                if not report.get("log"):
+                    report["log"] = _read_text(window_log) + _read_text(afk_log)
+            else:
+                if not report.get("log"):
+                    report["log"] = _read_text(watcher_log)
             if not report["server_started"]:
                 report["log"] += _read_text(server_log)
     return report
@@ -295,10 +404,15 @@ def _read_text(path: Path) -> str:
 def _environment_report() -> dict:
     session = aw_env.detect_session()
     status = aw_env.support_status()
+    windows = aw_env.is_windows()
     return {
         "platform": sys.platform,
         "arch": aw_env.arch_key()
-        or (os.uname().machine if hasattr(os, "uname") else sys.platform),
+        or (
+            os.uname().machine
+            if hasattr(os, "uname")
+            else platform.machine()
+        ),
         "libc": aw_env.libc_description(),
         "systemd_user": aw_env.systemd_user_available(),
         "session_type": session.session_type,
@@ -310,8 +424,12 @@ def _environment_report() -> dict:
         "autostart": aw_autostart.mechanism(session),
         "autostart_enabled": aw_autostart.is_enabled(),
         "autostart_active": aw_autostart.is_active(),
-        "unit": str(aw_autostart.unit_path()),
-        "xdg_entry": str(aw_autostart.xdg_entry_path()),
+        "unit": (
+            aw_autostart.windows_entry_description()
+            if windows
+            else str(aw_autostart.unit_path())
+        ),
+        "xdg_entry": "" if windows else str(aw_autostart.xdg_entry_path()),
         "port": aw_daemon_config().get("port"),
         "database": aw_daemon_config().get("db_path"),
         "upstream_activitywatch": _upstream_running(),
@@ -456,7 +574,10 @@ def _print_human(report: dict) -> None:
         f"({'enabled' if report['autostart_enabled'] else 'not enabled'}, "
         f"{'active' if report['autostart_active'] else 'inactive'})"
     )
-    print(f"Unit      : {report['unit']}")
+    if str(report.get("platform", "")).startswith("win"):
+        print(f"Entry     : {report['unit']}")
+    else:
+        print(f"Unit      : {report['unit']}")
     print(f"Port      : {report.get('port') or 'unset'}")
     print(f"Database  : {report.get('database') or 'unset'}")
     for name, entry in report.get("binaries", {}).items():
@@ -487,17 +608,31 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     as_json = "--json" in argv
     duration = 10.0
+    report_path: str | None = None
     for index, arg in enumerate(argv):
         if arg == "--check-activitywatch-json":
             as_json = True
+        if arg == "--check-activitywatch" and index + 1 < len(argv):
+            candidate = argv[index + 1]
+            if not candidate.startswith("-"):
+                report_path = candidate
         if arg == "--check-activitywatch-seconds" and index + 1 < len(argv):
             duration = float(argv[index + 1])
     report = run_check(duration=duration)
     if as_json:
-        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+        text = json.dumps(report, indent=2, ensure_ascii=False, default=str)
     else:
-        _print_human(report)
-        if report.get("problems") and report.get("log_tail"):
-            print("\nWatcher log (tail):")
-            print(report["log_tail"])
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            _print_human(report)
+            if report.get("problems") and report.get("log_tail"):
+                print("\nWatcher log (tail):")
+                print(report["log_tail"])
+        text = buffer.getvalue().rstrip("\n")
+    if report_path:
+        try:
+            Path(report_path).write_text(text + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(f"Could not write report to {report_path}: {exc}", file=sys.stderr)
+    print(text)
     return 0 if report.get("ok") else 1
