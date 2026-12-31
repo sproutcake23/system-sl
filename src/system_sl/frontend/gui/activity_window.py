@@ -275,10 +275,11 @@ class ActivityWindow(QWidget):
         self.banner.setVisible(False)
         root.addWidget(self.banner)
 
-        body = QSplitter(Qt.Orientation.Horizontal)
+        bento = QSplitter(Qt.Orientation.Horizontal)
 
         left = QFrame()
         left.setObjectName("activityPanel")
+        left.setMinimumWidth(260)
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(12, 10, 12, 10)
         left_layout.setSpacing(7)
@@ -286,8 +287,9 @@ class ActivityWindow(QWidget):
 
         self.donut = DonutChart(self._tokens)
         self.donut.setMinimumHeight(190)
+        self.donut.setMaximumWidth(240)
         self.donut.app_selected.connect(self._on_donut_app)
-        left_layout.addWidget(self.donut)
+        left_layout.addWidget(self.donut, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Application", "Focus", ""])
@@ -372,14 +374,14 @@ class ActivityWindow(QWidget):
 
         right_split.setStretchFactor(0, 1)
         right_split.setStretchFactor(1, 2)
-        right_split.setSizes([280, 380])
-        body.addWidget(right_split)
+        right_split.setSizes([160, 340])
+        bento.addWidget(right_split)
 
-        body.setStretchFactor(0, 0)
-        body.setStretchFactor(1, 1)
-        body.setSizes([330, 700])
-        self._body_splitter = body
-        root.addWidget(body, stretch=1)
+        bento.setStretchFactor(0, 5)
+        bento.setStretchFactor(1, 7)
+        bento.setSizes([400, 560])
+        self._body_splitter = bento
+        root.addWidget(bento, stretch=1)
 
         self.footer_label = _label("", "activityFooter")
         root.addWidget(self.footer_label)
