@@ -157,6 +157,50 @@ class PipelineTests(unittest.TestCase):
         index = Path(included["index_path"]).read_text(encoding="utf-8")
         self.assertIn("## Exploring", index)
 
+    def test_llm_authored_connections_and_references_are_kept(self):
+        links = [
+            {"url": "https://example.com/ml-a", "title": "Machine learning research A", "first_seen": 1.0},
+            {"url": "https://example.com/ml-b", "title": "Machine learning research B", "first_seen": 2.0},
+        ]
+        prompts = []
+
+        def fetch(url):
+            return FakePage(
+                "Machine learning research",
+                "machine learning research neural networks " * 10,
+                links=("https://paper.example/ref",),
+            )
+
+        def llm(prompt):
+            prompts.append(prompt)
+            return (
+                "## Summary\nA clear note about machine learning research and what it means.\n\n"
+                "## Key points\n- Point one\n\n"
+                "## Why it matters for your goals\nDirectly matches the goal.\n\n"
+                "## Connections\n- [Machine learning research A](ml-a.md) — related work.\n\n"
+                "## References\n- <https://example.com/ml-a>\n"
+            )
+
+        result = process_links(
+            links=links,
+            knowledge_dir=self.root,
+            goal_signal=self.signal,
+            embed_fn=bag_embed,
+            llm_invoke=llm,
+            fetch_fn=fetch,
+            now=datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(len(result["notes_written"]), 2)
+        note_texts = [Path(path).read_text(encoding="utf-8") for path in result["notes_written"]]
+        for text in note_texts:
+            self.assertEqual(text.count("## Connections"), 1)
+            self.assertEqual(text.count("## References"), 1)
+            self.assertIn("related work.", text)
+        # The prompt gives the model the related note files and site links.
+        self.assertTrue(any("SITE LINKS FOUND ON THE PAGE" in prompt for prompt in prompts))
+        self.assertTrue(any("https://paper.example/ref" in prompt for prompt in prompts))
+        self.assertTrue(any("file:" in prompt and ".md" in prompt for prompt in prompts))
+
     def test_failed_fetch_recorded(self):
         result = process_links(
             links=[{"url": "https://example.com/broken", "title": "Broken"}],
@@ -167,6 +211,26 @@ class PipelineTests(unittest.TestCase):
         )
         self.assertEqual(len(result["failed"]), 1)
         self.assertEqual(result["notes_written"], [])
+
+
+    def test_max_links_zero_means_no_limit(self):
+        links = [
+            {"url": f"https://example.com/ml-{index}", "title": f"Machine learning research {index}"}
+            for index in range(3)
+        ]
+        result = process_links(
+            links=links,
+            knowledge_dir=self.root,
+            goal_signal=self.signal,
+            embed_fn=bag_embed,
+            llm_invoke=lambda prompt: "## Summary\nA note body that is long enough to keep. " + "x" * 60,
+            fetch_fn=lambda url: FakePage(
+                "Machine learning research", "machine learning research neural networks " * 10
+            ),
+            max_links=0,
+        )
+        self.assertEqual(result["considered"], 3)
+        self.assertEqual(len(result["notes_written"]), 3)
 
 
 class CollectorTests(unittest.TestCase):
