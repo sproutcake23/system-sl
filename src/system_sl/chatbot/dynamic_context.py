@@ -13,6 +13,8 @@ import logging
 from datetime import date, datetime
 from typing import Any, Optional
 
+from system_sl.utils.task_display import QUADRANT_DISPLAY
+
 logger = logging.getLogger(__name__)
 
 
@@ -37,12 +39,9 @@ _PERSONA_LABELS = {
 # A persona summary is a summary: keep it short enough to read at a glance.
 MAX_PERSONA_CHARS = 700
 
-# Quadrant -> priority label, from the ranking engine's output.
+# Quadrant -> unified display label, shared with the Tasks Matrix and notifier.
 _QUADRANT_PRIORITIES = {
-    "Q1": "high",
-    "Q2": "medium",
-    "Q3": "medium",
-    "Q4": "low",
+    key: cfg["title"] for key, cfg in QUADRANT_DISPLAY.items()
 }
 
 
@@ -226,7 +225,7 @@ def load_top_tasks(top_n: int = TOP_TASK_COUNT) -> list[dict]:
             if isinstance(rank, int) and not isinstance(rank, bool):
                 return (0, float(rank), title)
             try:
-                score = float(ranked.get("score") or 0)
+                score = float(ranked.get("do_now_score") or 0)
             except (TypeError, ValueError):
                 score = 0.0
             return (0, -score, title)

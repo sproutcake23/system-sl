@@ -214,6 +214,11 @@ def test_spider_engine_renders_javascript_with_system_browser(monkeypatch):
 
 
 def test_browser_executable_resolution(monkeypatch):
+    monkeypatch.setattr(
+        browser_launch.Path,
+        "is_file",
+        lambda self: str(self) == "/usr/bin/chromium",
+    )
     executable = browser_launch.resolve_browser_executable(
         browser_detect.BrowserChoice(kind="executable", executable_path="/usr/bin/chromium", label="c")
     )
