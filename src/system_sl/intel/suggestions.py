@@ -16,11 +16,10 @@ until the player adds/follows it.
 from __future__ import annotations
 
 from typing import Callable, Iterable, Optional
-from urllib.parse import urlsplit
 
 from system_sl.intel.feed_discovery import discover_feed
 from system_sl.intel.semantics import GoalSignal
-from system_sl.intel.sources import DEFAULT_SOURCES, NewsSource
+from system_sl.intel.sources import DEFAULT_SOURCES
 from system_sl.intel.source_planner import _configured_llm, _domain_of
 
 # Curated packs. Feed URLs are well-known public RSS/Atom endpoints.
@@ -201,7 +200,6 @@ def suggest_source(
     raw = " ".join(str(query or "").split())
     if not raw:
         return None
-    existing = list(existing_sources)
     lowered = raw.lower()
     # 1. Name match against expert picks and default sources.
     for pick in EXPERT_PICKS:

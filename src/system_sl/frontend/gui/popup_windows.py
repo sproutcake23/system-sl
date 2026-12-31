@@ -507,8 +507,6 @@ class _QuadrantPanel(QFrame):
         self.setFrameShape(QFrame.NoFrame)
 
         tokens = get_current_theme_tokens()
-        title_color = tokens.get("sys_color_primary", "#ffd700")
-        selected_color = tokens.get("sys_color_primary", "#ffd700")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 9, 10, 9)
@@ -1434,7 +1432,6 @@ class TasksWindow(QWidget):
         self.x_axis_header.set_weights(w_i, w_u, key)
         self.y_axis_rail.set_weights(w_i, w_u, key)
         tokens = get_current_theme_tokens()
-        border = tokens.get("sys_color_border", "#262626")
         dark = _is_dark_theme(tokens)
         self.weight_balance_label.setText(f"Goals {imp_pct}%  ·  Urgency {urg_pct}%")
         self.weight_balance_label.setStyleSheet(

@@ -13,7 +13,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Iterable
 
-from system_sl.intel.topics import TOPIC_KEYWORDS, classify, terms, tokenize
+from system_sl.intel.topics import TOPIC_KEYWORDS, terms, tokenize
 from system_sl.utils.paths import get_tasks_file_path
 
 EXPIRED_TASK_GRACE_DAYS = 30

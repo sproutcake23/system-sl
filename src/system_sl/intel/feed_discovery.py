@@ -249,7 +249,6 @@ def discover_feed(
         candidates.append(url)
     candidates.append(url if url != homepage else homepage)
 
-    final_homepage = homepage
     page_title = ""
     alternates: list[str] = []
     idx = 0
@@ -285,7 +284,6 @@ def discover_feed(
         page = body.decode("utf-8", errors="ignore")
         if not page_title:
             page_title = _page_title(page)
-            final_homepage = f"{urlsplit(final_url).scheme}://{urlsplit(final_url).netloc}"
         found = _find_alternate_links(page, final_url)
         for link in found:
             if link not in attempted and link not in candidates:
