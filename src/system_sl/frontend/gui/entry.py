@@ -27,6 +27,12 @@ def main() -> int:
 
         return aw_bg_main()
 
+    if "--process-links" in sys.argv:
+        configure_logging()
+        from system_sl.knowledge.cli import main as links_main
+
+        return links_main(sys.argv)
+
     configure_logging()
     # Repair installs that created the ActivityWatch database world-readable.
     # This runs before any window or tracker starts, and is a no-op when the
