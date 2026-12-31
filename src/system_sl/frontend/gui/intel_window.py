@@ -915,6 +915,8 @@ class DailyIntelWindow(QWidget):
         self.enable_button = QPushButton("Enable Daily Intel")
         self.enable_button.setObjectName("intelEnablePrimary")
         self.enable_button.setIcon(get_icon("success"))
+        self.enable_button.setCursor(Qt.PointingHandCursor)
+        self.enable_button.setIcon(get_icon("success"))
         self.enable_button.clicked.connect(self._enable_daily_intel)
         self.state_preferences_button = QPushButton(_button_text("Sources & Topics"))
         self.state_preferences_button.setObjectName("intelAction")
