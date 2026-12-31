@@ -1266,9 +1266,10 @@ class TasksWindow(QWidget):
         self.enrich_toggle_button.setCheckable(True)
         self.enrich_toggle_button.setFixedWidth(40)
         self.enrich_toggle_button.setToolTip(
-            "Auto-describe new tasks with the configured AI.\n"
-            "The AI decides whether web research is needed, then writes the "
-            "description in the background (uses Settings → LLM)."
+            "Auto-describe new tasks with your local model.\n"
+            "The model decides whether web research is needed, then writes the "
+            "description in the background (Settings → Local Model; never the "
+            "chat provider)."
         )
         try:
             from system_sl.chatbot.config import load_config
@@ -2528,6 +2529,28 @@ class TasksWindow(QWidget):
     def _on_enrich_toggled(self, checked: bool) -> None:
         from system_sl.chatbot.config import load_config, save_config
 
+        if checked:
+            try:
+                from system_sl.chatbot.local_model_config import load_local_model_config
+
+                if not load_local_model_config().configured:
+                    from system_sl.frontend.gui.local_model_settings import (
+                        LocalModelSetupDialog,
+                    )
+
+                    dialog = LocalModelSetupDialog(self)
+                    if dialog.exec() != LocalModelSetupDialog.DialogCode.Accepted:
+                        self.enrich_toggle_button.setChecked(False)
+                        self._set_status("AI descriptions off: no local model chosen.")
+                        return
+                    if not load_local_model_config().configured:
+                        self.enrich_toggle_button.setChecked(False)
+                        return
+            except Exception as exc:  # noqa: BLE001
+                self._set_status(f"Could not open local model setup: {exc}")
+                self.enrich_toggle_button.setChecked(False)
+                return
+
         try:
             config = load_config()
             config.task_enrichment_enabled = bool(checked)
@@ -2538,7 +2561,7 @@ class TasksWindow(QWidget):
         if checked:
             self._set_status(
                 "AI descriptions on: new tasks without a description are "
-                "enriched in the background with the configured model."
+                "enriched in the background with your local model."
             )
 
     def _start_task_enrichment(self, task_id: str, title: str, goal_text: str) -> None:

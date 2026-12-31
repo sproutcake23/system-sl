@@ -130,6 +130,30 @@ def test_disabled_config_without_llm_is_noop(tmp_path, monkeypatch):
     assert tasks.load_tasks()[0]["description"] == ""
 
 
+def test_enabled_without_local_model_fails_without_remote_fallback(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    from system_sl.chatbot import local_model_config
+
+    monkeypatch.setattr(
+        local_model_config, "get_tasks_file_path", lambda name: str(tmp_path / name)
+    )
+    task = _add_task()
+    config = SimpleNamespace(
+        task_enrichment_enabled=True,
+        web_search_backend="ddgs",
+        searxng_url="",
+        system_model="openrouter-model",
+        base_url="https://openrouter.ai/api/v1",
+        provider="openai",
+    )
+    outcome = te.enrich_task_description(
+        task["id"], task["title"], config=config, search_fn=lambda q: ""
+    )
+    assert outcome.status == "failed"
+    assert "local model" in (outcome.error or "").lower()
+    assert tasks.load_tasks()[0]["description"] == ""
+
+
 def test_cancelled_event_short_circuits(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
     task = _add_task()

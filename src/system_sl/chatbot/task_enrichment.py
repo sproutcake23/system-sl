@@ -472,18 +472,29 @@ def enrich_task_description(
     cfg = config
     if llm is None:
         from system_sl.chatbot.config import load_config
-        from system_sl.chatbot.llm_factory import create_llm_from_config
 
         cfg = config or load_config()
         if not bool(getattr(cfg, "task_enrichment_enabled", False)):
             return EnrichmentOutcome(task_id, "disabled")
+        # Local-only: never the configured chat LLM (e.g. OpenRouter).
         try:
-            llm = create_llm_from_config(
-                cfg, session_id=f"task-enrich-{uuid.uuid4().hex[:8]}"
+            from system_sl.services.local_model_service import (
+                LocalModelUnavailable,
+                get_local_model_service,
             )
+
+            service = get_local_model_service()
+            endpoint = service.resolve_endpoint(
+                cancel_event=cancel_event, progress_cb=progress_cb
+            )
+            llm = service.create_chat_model(
+                session_id=f"task-enrich-{uuid.uuid4().hex[:8]}", _endpoint=endpoint
+            )
+            model_name = endpoint[1]
+        except LocalModelUnavailable as exc:
+            return EnrichmentOutcome(task_id, "failed", error=str(exc))
         except Exception as exc:
-            return EnrichmentOutcome(task_id, "failed", error=f"LLM unavailable: {exc}")
-        model_name = str(getattr(cfg, "system_model", "") or "configured model")
+            return EnrichmentOutcome(task_id, "failed", error=f"Local LLM unavailable: {exc}")
     else:
         model_name = str(getattr(config, "system_model", "") or "injected model")
 
