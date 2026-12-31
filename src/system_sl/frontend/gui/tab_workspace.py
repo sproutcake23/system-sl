@@ -93,9 +93,9 @@ class _TabCloseButton(QToolButton):
 
 
 class TabBar(QTabBar):
-    """Tab bar with an inline "+" button and drag-to-detach support.
+    """Tab bar with an inline "+" button, permanent Agent toggle, and drag-to-detach support.
 
-    QTabWidget has no API for placing a widget between tabs, so the button is
+    QTabWidget has no API for placing a widget between tabs, so the buttons are
     painted directly into the bar just after the last tab. Dragging a tab
     within the strip still reorders it; dragging it out of the strip requests
     a separate window instead.
@@ -103,9 +103,11 @@ class TabBar(QTabBar):
 
     addRequested = Signal()
     tabDetachRequested = Signal(int)
+    agentToggled = Signal(bool)
 
     _ADD_WIDTH = 22
     _ADD_MARGIN = 6
+    _AGENT_BTN_WIDTH = 80
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -117,12 +119,14 @@ class TabBar(QTabBar):
         self._drag_origin: Optional[QPoint] = None
         self._detaching = False
         self._hover_add = False
+        self._hover_agent = False
+        self._agent_visible = True
 
     def tabSizeHint(self, index: int) -> QSize:
         size = super().tabSizeHint(index)
         if index == self.count() - 1:
-            # Reserve room for the painted "+" button after the last tab.
-            size.setWidth(size.width() + self._ADD_WIDTH + 2 * self._ADD_MARGIN)
+            # Reserve room for the painted "+" button and Agent button after the last tab.
+            size.setWidth(size.width() + self._ADD_WIDTH + self._AGENT_BTN_WIDTH + 2 * self._ADD_MARGIN)
         return size
 
     def _add_rect(self) -> QRect:
@@ -132,6 +136,14 @@ class TabBar(QTabBar):
             return QRect()
         return QRect(x, (self.height() - height) // 2, self._ADD_WIDTH, height)
 
+    def _agent_rect(self) -> QRect:
+        add_rect = self._add_rect()
+        x = add_rect.right() + self._ADD_MARGIN
+        height = min(self._ADD_WIDTH, self.height() - 4)
+        if height <= 0:
+            return QRect()
+        return QRect(x, (self.height() - height) // 2, self._AGENT_BTN_WIDTH, height)
+
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         rect = self._add_rect()
@@ -140,13 +152,15 @@ class TabBar(QTabBar):
         tokens = get_current_theme_tokens()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Draw "+" button
         background = tokens.get(
             "sys_color_primary_soft" if self._hover_add else "sys_color_surface",
             "#5b9bf8" if self._hover_add else "#0c0e12",
         )
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(background))
-        painter.drawRoundedRect(rect, 8, 8)
+        painter.drawRoundedRect(self._add_rect(), 8, 8)
         painter.setPen(
             QPen(
                 QColor(
@@ -157,7 +171,7 @@ class TabBar(QTabBar):
                 )
             )
         )
-        center = rect.center()
+        center = self._add_rect().center()
         arm = 5
         painter.drawLine(
             QPoint(center.x() - arm, center.y()), QPoint(center.x() + arm, center.y())
@@ -165,6 +179,30 @@ class TabBar(QTabBar):
         painter.drawLine(
             QPoint(center.x(), center.y() - arm), QPoint(center.x(), center.y() + arm)
         )
+
+        # Draw Agent toggle button
+        agent_rect = self._agent_rect()
+        if not agent_rect.isEmpty():
+            bg_color = tokens.get(
+                "sys_color_primary_soft" if self._hover_agent else "sys_color_surface",
+                "#5b9bf8" if self._hover_agent else "#0c0e12",
+            )
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(bg_color))
+            painter.drawRoundedRect(agent_rect, 8, 8)
+            painter.setPen(
+                QPen(
+                    QColor(
+                        tokens.get(
+                            "sys_color_text_highlight" if self._hover_agent else "sys_color_text_main",
+                            "#ffffff" if self._hover_agent else "#eaf7f7",
+                        )
+                    )
+                )
+            )
+            text = "Hide Agent" if self._agent_visible else "Show Agent"
+            painter.drawText(agent_rect, Qt.AlignmentFlag.AlignCenter, text)
+
         painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -172,6 +210,13 @@ class TabBar(QTabBar):
             event.position().toPoint()
         ):
             self.addRequested.emit()
+            return
+        if event.button() == Qt.MouseButton.LeftButton and self._agent_rect().contains(
+            event.position().toPoint()
+        ):
+            self._agent_visible = not self._agent_visible
+            self.agentToggled.emit(self._agent_visible)
+            self.update(self._agent_rect())
             return
         self._drag_index = -1
         self._drag_origin = None
@@ -188,6 +233,13 @@ class TabBar(QTabBar):
         if hovered != self._hover_add:
             self._hover_add = hovered
             self.update(add_rect)
+
+        agent_rect = self._agent_rect()
+        agent_hovered = agent_rect.contains(event.position().toPoint())
+        if agent_hovered != self._hover_agent:
+            self._hover_agent = agent_hovered
+            self.update(agent_rect)
+
         if (
             not self._detaching
             and self._drag_index >= 0
@@ -219,6 +271,9 @@ class TabBar(QTabBar):
         if self._hover_add:
             self._hover_add = False
             self.update(self._add_rect())
+        if self._hover_agent:
+            self._hover_agent = False
+            self.update(self._agent_rect())
         super().leaveEvent(event)
 
 
@@ -548,22 +603,8 @@ class TabWorkspace(QWidget):
             panel.thread_changed.connect(partial(self._on_thread_changed, record))
 
     def new_agent_tab(self, thread_id: str = "", title: str = "") -> QWidget:
-        """Open a fresh Agent tab, or focus the tab already on ``thread_id``."""
-        if thread_id:
-            for index, record in self._iter_records():
-                if record.kind == AGENT and record.thread_id == thread_id:
-                    self.tabs.setCurrentIndex(index)
-                    record = self._materialize(index) or record
-                    return record.widget
-            for record in self._detached.values():
-                if record.kind == AGENT and record.thread_id == thread_id:
-                    self.attach_window(record.window)
-                    self.tabs.setCurrentWidget(record.widget)
-                    return record.widget
-        panel = self._factory(AGENT, thread_id)
-        record = TabRecord(AGENT, panel, thread_id=thread_id, title=title)
-        self._add_page(record)
-        return panel
+        """No-op: Agent tabs are forbidden; Agent lives exclusively in the dock."""
+        return None
 
     def open_or_focus(
         self, kind: str, *, settings_tab: Optional[int] = None
@@ -662,15 +703,8 @@ class TabWorkspace(QWidget):
 
     def _reopen_snapshot(self, entry: dict) -> None:
         kind = entry.get("kind")
-        if kind == AGENT:
-            thread_id = str(entry.get("thread_id") or "")
-            if thread_id:
-                from system_sl.chatbot.memory import get_conversation
-
-                if get_conversation(thread_id) is None:
-                    thread_id = ""
-            self.new_agent_tab(thread_id, str(entry.get("title") or ""))
-        elif kind in _KIND_LABELS:
+        # Agent tabs are forbidden; they belong exclusively in the dock.
+        if kind in _KIND_LABELS and kind != AGENT:
             self.open_or_focus(kind)
 
     # ----- tear-off windows -----
@@ -762,17 +796,23 @@ class TabWorkspace(QWidget):
         ]
         save_tab_session(session, self.tabs.currentIndex())
 
-    def restore_session(self, *, restore: bool, default_kind: str = AGENT) -> None:
+    def restore_session(self, *, restore: bool, default_kind: str = ACTIVITY) -> None:
         """Rebuild the saved tabs, or open a single default tab.
 
         Must be called on an empty workspace. ``default_kind`` lets the v1
         split-pane shell open Activity (rather than Agent) on a fresh launch.
+        Agent tabs are NEVER restored as workspace tabs—they live exclusively
+        in the persistent right dock.
         """
         if not restore:
             self.open_or_focus(default_kind)
             return
 
         session = load_tab_session()
+        # Filter out Agent tabs from saved session—they live exclusively in the dock
+        filtered_tabs = [entry for entry in session["tabs"] if entry["kind"] != AGENT]
+        session = {**session, "tabs": filtered_tabs}
+
         # Insert every tab with signals blocked so only the tab that actually
         # ends up active is built. Use a placeholder for the rest; they are
         # materialised on first activation.
@@ -804,23 +844,16 @@ class TabWorkspace(QWidget):
         from system_sl.chatbot.memory import get_conversation
 
         kind = entry["kind"]
-        title = str(entry.get("title") or "")
+        # Agent tabs are NEVER restored as workspace tabs—they live exclusively in the dock
         if kind == AGENT:
-            thread_id = str(entry.get("thread_id") or "")
-            if thread_id and get_conversation(thread_id) is None:
-                thread_id = ""
-            if detached:
-                widget = self._factory(kind, thread_id)
-            else:
-                widget = _PlaceholderPage()
-            record = TabRecord(kind, widget, thread_id, title)
+            return
+        title = str(entry.get("title") or "")
+        if detached:
+            widget = self._factory(kind, "")
+            self._pages[kind] = widget
         else:
-            if detached:
-                widget = self._factory(kind, "")
-                self._pages[kind] = widget
-            else:
-                widget = _PlaceholderPage()
-            record = TabRecord(kind, widget, title=title)
+            widget = _PlaceholderPage()
+        record = TabRecord(kind, widget, title=title)
         # Detached tabs are visible in their own windows, so build them now.
         index = self._add_page(record, select=False, lazy=not detached)
         if detached:
