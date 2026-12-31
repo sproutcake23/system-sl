@@ -319,6 +319,10 @@ def derive_tokens(tokens: dict | None = None) -> dict:
         t["sys_color_primary"], 0.12 if dark else 0.09
     )
     t["sys_color_top_highlight"] = _rgba_hex("#ffffff", 0.08 if dark else 0.75)
+    # Brighter, clearly elevated interactive surface for inputs and active cards.
+    t["sys_color_interactive"] = (
+        _mix_hex(surface, t["sys_color_text_main"], 0.09) if dark else "#ffffff"
+    )
     t["sys_color_code_bg"] = _mix_hex(
         surface, t["sys_color_background"], 0.55 if dark else 0.5
     )
@@ -575,12 +579,16 @@ def get_stylesheet(t=None):
 QWidget {{
     background-color: {t['sys_color_surface']};
     color: {t['sys_color_text_main']};
-    font-family: "Segoe UI", "Helvetica Neue", "DejaVu Sans", sans-serif;
+    font-family: "Inter", "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif;
     font-size: 13px;
 }}
 
+QWidget#mainCanvas {{
+    background: transparent;
+}}
+
 QMainWindow, QDialog {{
-    background-color: {t['sys_color_background']};
+    background-color: {t['sys_color_ambient_a']};
 }}
 
 QLabel {{
@@ -598,9 +606,9 @@ QLabel#profileHint {{
 
 /* --- Buttons --- */
 QPushButton {{
-    background-color: {t['sys_color_primary_dim']};
+    background-color: {t['sys_color_primary_soft']};
     color: {t['sys_color_button_text']};
-    border: 1px solid {t['sys_color_border_hairline']};
+    border: 1px solid {t['sys_color_edge_light']};
     border-radius: {t['radius_sm']};
     padding: 6px 14px;
     font-weight: 600;
@@ -609,11 +617,11 @@ QPushButton {{
 QPushButton:hover {{
     background-color: {t['sys_color_primary_hover']};
     color: {t['sys_color_text_highlight']};
-    border: 1px solid {t['sys_color_primary']};
+    border: 1px solid {t['sys_color_accent_data']};
 }}
 
 QPushButton:focus {{
-    border: 2px solid {t['sys_color_primary']};
+    border: 2px solid {t['sys_color_accent_data']};
 }}
 
 QPushButton:pressed {{
@@ -684,33 +692,40 @@ QTabBar::tab:disabled {{
 }}
 
 /* --- Main tab workspace: calm segmented pill tab bar --- */
+/* Browser-style focused tabs: active tab merges with the content surface. */
 QTabWidget#mainTabs::pane {{
-    border: none;
+    background-color: {t['sys_color_surface']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-top: none;
+    border-radius: 0px {t['radius_md']} {t['radius_md']} {t['radius_md']};
 }}
 
 QTabWidget#mainTabs > QTabBar {{
-    background-color: {t['sys_color_surface']};
-    border-bottom: 1px solid {t['sys_color_border_subtle']};
-    padding: 4px 6px;
+    background-color: transparent;
+    border: none;
+    padding: 2px 4px 0px 4px;
 }}
 
 QTabWidget#mainTabs > QTabBar::tab {{
     background-color: transparent;
     border: 1px solid transparent;
-    border-radius: {t['radius_sm']};
-    color: {t['sys_color_text_secondary']};
-    padding: 5px 12px;
-    margin-right: 4px;
+    border-bottom: none;
+    border-radius: 8px 8px 0px 0px;
+    color: {t['sys_color_text_muted']};
+    padding: 7px 14px;
+    margin-right: 2px;
 }}
 
 QTabWidget#mainTabs > QTabBar::tab:hover {{
     background-color: {t['sys_color_surface_hover']};
-    color: {t['sys_color_text_main']};
+    color: {t['sys_color_text_secondary']};
 }}
 
 QTabWidget#mainTabs > QTabBar::tab:selected {{
-    background-color: {t['sys_color_surface_raised']};
-    border: 1px solid {t['sys_color_border_hairline']};
+    background-color: {t['sys_color_surface']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-bottom: none;
+    border-top: 2px solid {t['sys_color_accent_data']};
     color: {t['sys_color_text_main']};
     font-weight: 600;
 }}
@@ -839,9 +854,9 @@ QCheckBox::indicator:checked:disabled {{
 
 /* --- Text inputs --- */
 QLineEdit, QDateEdit, QTextEdit, QComboBox, QSpinBox, QPlainTextEdit {{
-    background-color: {t['sys_color_surface_raised']};
+    background-color: {t['sys_color_interactive']};
     color: {t['sys_color_text_main']};
-    border: 1px solid {t['sys_color_border_hairline']};
+    border: 1px solid {t['sys_color_edge_light']};
     border-radius: {t['radius_sm']};
     padding: 5px 8px;
     selection-background-color: {t['sys_color_border']};
@@ -850,7 +865,7 @@ QLineEdit, QDateEdit, QTextEdit, QComboBox, QSpinBox, QPlainTextEdit {{
 
 QLineEdit:focus, QDateEdit:focus, QTextEdit:focus,
 QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus {{
-    border: 1px solid {t['sys_color_primary']};
+    border: 1px solid {t['sys_color_accent_data']};
 }}
 
 QLineEdit:disabled, QDateEdit:disabled, QComboBox:disabled,
@@ -862,8 +877,8 @@ QTextEdit:disabled, QSpinBox:disabled, QPlainTextEdit:disabled {{
 
 /* --- Inline task confirmation bar --- */
 QFrame#taskConfirmBar {{
-    background-color: {t['sys_color_surface_raised']};
-    border: 1px solid {t['sys_color_border_hairline']};
+    background-color: {t['sys_color_glass_raised']};
+    border: 1px solid {t['sys_color_edge_light']};
     border-radius: {t['radius_md']};
 }}
 QFrame#taskConfirmBar QLabel {{
@@ -874,8 +889,8 @@ QFrame#taskConfirmBar QLabel {{
 
 /* --- Tasks window bottom action bar --- */
 QFrame#bottomBar {{
-    background-color: {t['sys_color_surface_raised']};
-    border: 1px solid {t['sys_color_border_hairline']};
+    background-color: {t['sys_color_glass_raised']};
+    border: 1px solid {t['sys_color_edge_light']};
     border-radius: {t['radius_md']};
 }}
 
@@ -888,20 +903,20 @@ QLabel#barHint {{
 QLabel#queueBadge {{
     color: {t['sys_color_text_secondary']};
     background-color: {t['sys_color_primary_soft']};
-    border: 1px solid {t['sys_color_border_subtle']};
+    border: 1px solid {t['sys_color_edge_light']};
     border-radius: {t['radius_pill']};
     padding: 2px 9px;
     font-size: 11px;
 }}
 QLabel#queueBadge:hover {{
-    color: {t['sys_color_primary']};
+    color: {t['sys_color_accent_data']};
 }}
 
 /* --- List widget (task list) --- */
 QListWidget {{
-    background-color: {t['sys_color_surface_raised']};
+    background-color: {t['sys_color_glass_raised']};
     color: {t['sys_color_text_main']};
-    border: 1px solid {t['sys_color_border_hairline']};
+    border: 1px solid {t['sys_color_edge_light']};
     border-radius: {t['radius_md']};
     outline: 0;
 }}
@@ -1395,16 +1410,19 @@ def get_composer_stylesheet(t=None) -> str:
     t = derive_tokens(t)
     return f"""
 QFrame#chatCommandBar {{
-    background-color: {t['sys_color_surface']};
-    border-bottom: 1px solid {t['sys_color_border_subtle']};
+    background-color: {t['sys_color_glass']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-radius: {t['radius_sm']};
+    margin-bottom: 6px;
 }}
-QFrame#composerCard {{
-    background-color: {t['sys_color_surface_raised']};
-    border: 1px solid {t['sys_color_border_hairline']};
-    border-radius: 18px;
+QFrame#composerCard, QFrame#taskComposer, QFrame#searchBar {{
+    background-color: {t['sys_color_interactive']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-top: 1px solid {t['sys_color_top_highlight']};
+    border-radius: {t['radius_md']};
 }}
 QFrame#composerCard[focused="true"] {{
-    border: 1px solid {t['sys_color_primary']};
+    border: 1px solid {t['sys_color_accent_data']};
 }}
 QTextEdit#composerInput {{
     background-color: transparent;
@@ -1412,6 +1430,9 @@ QTextEdit#composerInput {{
     color: {t['sys_color_text_main']};
     padding: 2px 4px;
     font-size: 13px;
+}}
+QTextEdit#composerInput::placeholder {{
+    color: {t['sys_color_text_secondary']};
 }}
 QPushButton#composerToggle {{
     background-color: transparent;
@@ -1428,17 +1449,18 @@ QPushButton#composerToggle:hover {{
 }}
 QPushButton#composerToggle:checked {{
     background-color: {t['sys_color_primary_soft']};
-    border: 1px solid {t['sys_color_border_subtle']};
+    border: 1px solid {t['sys_color_edge_light']};
     color: {t['sys_color_text_highlight']};
 }}
 QPushButton#composerSend, QPushButton#composerStop {{
-    background-color: {t['sys_color_primary']};
+    background-color: {t['sys_color_accent_cta']};
     border: none;
     border-radius: 18px;
-    color: {t['sys_color_on_primary']};
+    color: {t['sys_color_on_accent_cta']};
+    font-weight: 600;
 }}
 QPushButton#composerSend:hover {{
-    background-color: {t['sys_color_primary_light']};
+    background-color: {t['sys_color_accent_cta']};
 }}
 QPushButton#composerSend:disabled {{
     background-color: {t['sys_color_disabled_surface']};
@@ -1485,8 +1507,14 @@ def get_sidebar_stylesheet(t=None) -> str:
     t = derive_tokens(t)
     return f"""
 QWidget#sidebarRail {{
+    background-color: {t['sys_color_glass']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-radius: 14px;
+}}
+QFrame#agentDock {{
     background-color: {t['sys_color_surface']};
-    border-right: 1px solid {t['sys_color_border_subtle']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-radius: 12px;
 }}
 QPushButton#sidebarNav {{
     background-color: transparent;
@@ -1502,17 +1530,17 @@ QPushButton#sidebarNav:hover {{
 }}
 QPushButton#sidebarNav:checked {{
     background-color: {t['sys_color_primary_soft']};
-    border: 1px solid {t['sys_color_border_subtle']};
-    border-left: 3px solid {t['sys_color_primary']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-left: 3px solid {t['sys_color_accent_cta']};
     border-radius: 0px {t['radius_sm']} {t['radius_sm']} 0px;
     color: {t['sys_color_text_main']};
 }}
 QPushButton#sidebarNav:focus {{
-    border: 1px solid {t['sys_color_primary']};
+    border: 1px solid {t['sys_color_accent_data']};
 }}
 QPushButton#themeQuick {{
     background-color: transparent;
-    border: 1px solid {t['sys_color_border_subtle']};
+    border: 1px solid {t['sys_color_edge_light']};
     border-radius: {t['radius_sm']};
     color: {t['sys_color_text_secondary']};
 }}
@@ -1681,8 +1709,9 @@ QFrame#activityCard {{
     border-radius: {t['radius_sm']};
 }}
 QFrame#activityCardActive {{
-    background-color: {t['sys_color_primary_soft']};
-    border: 1px solid {t['sys_color_border_hairline']};
+    background-color: {t['sys_color_interactive']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-left: 3px solid {t['sys_color_accent_data']};
     border-radius: {t['radius_sm']};
 }}
 QTableWidget {{
