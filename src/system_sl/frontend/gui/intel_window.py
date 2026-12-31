@@ -617,7 +617,6 @@ class IntelPreferencesDialog(QDialog):
             QMessageBox.warning(self, "Could not pick sources", str(exc))
             return
         domains = plan.get("domains") if isinstance(plan, dict) else []
-        added = plan.get("added") if isinstance(plan, dict) else []
         skipped = str(plan.get("skipped") or "") if isinstance(plan, dict) else ""
         if not domains and skipped:
             QMessageBox.information(self, "Goal-based sources", f"No domains picked ({skipped}).")

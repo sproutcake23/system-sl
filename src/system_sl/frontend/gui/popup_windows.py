@@ -507,8 +507,6 @@ class _QuadrantPanel(QFrame):
         self.setFrameShape(QFrame.NoFrame)
 
         tokens = get_current_theme_tokens()
-        title_color = tokens.get("sys_color_primary", "#ffd700")
-        selected_color = tokens.get("sys_color_primary", "#ffd700")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 9, 10, 9)
@@ -944,6 +942,46 @@ class _MatrixContainer(QWidget):
         self._layout.setRowStretch(1, 1)
 
 
+class _TaskEnrichWorker(QObject):
+    """Background LangGraph AI-description enrichment for a newly added task."""
+
+    finished = Signal(str, str, dict)
+    failed = Signal(str, str)
+
+    def __init__(self, task_id: str, title: str, goal_text: str):
+        super().__init__()
+        self._task_id = task_id
+        self._title = title
+        self._goal_text = goal_text
+
+    def run(self) -> None:
+        from system_sl.chatbot.task_enrichment import enrich_task_description
+
+        try:
+            outcome = enrich_task_description(
+                self._task_id, self._title, goal_text=self._goal_text
+            )
+        except Exception as exc:  # the thread must never die noisily
+            self.failed.emit(self._task_id, f"{type(exc).__name__}: {exc}")
+            return
+        if outcome.status == "enriched":
+            self.finished.emit(
+                self._task_id,
+                outcome.description,
+                {"needs_web": outcome.needs_web, "sources": outcome.sources,
+                 "model": outcome.model},
+            )
+        elif outcome.status in (
+            "skipped_has_description",
+            "not_needed",
+            "disabled",
+            "cancelled",
+        ):
+            self.finished.emit(self._task_id, "", {"status": outcome.status})
+        else:
+            self.failed.emit(self._task_id, outcome.error or outcome.status)
+
+
 class TasksWindow(QWidget):
     """Priority-ranked task window powered by ``goal_engine`` and ``priority_engine``."""
 
@@ -1222,6 +1260,26 @@ class TasksWindow(QWidget):
         )
         bar_layout.addWidget(self.notes_toggle_button)
 
+        self.enrich_toggle_button = QPushButton("AI")
+        self.enrich_toggle_button.setCheckable(True)
+        self.enrich_toggle_button.setFixedWidth(40)
+        self.enrich_toggle_button.setToolTip(
+            "Auto-describe new tasks with your local model.\n"
+            "The model decides whether web research is needed, then writes the "
+            "description in the background (Settings → Local Model; never the "
+            "chat provider)."
+        )
+        try:
+            from system_sl.chatbot.config import load_config
+
+            self.enrich_toggle_button.setChecked(
+                bool(load_config().task_enrichment_enabled)
+            )
+        except Exception:
+            pass
+        self.enrich_toggle_button.toggled.connect(self._on_enrich_toggled)
+        bar_layout.addWidget(self.enrich_toggle_button)
+
         self.weight_combo = _make_weight_combo("medium")
         bar_layout.addWidget(self.weight_combo)
 
@@ -1374,7 +1432,6 @@ class TasksWindow(QWidget):
         self.x_axis_header.set_weights(w_i, w_u, key)
         self.y_axis_rail.set_weights(w_i, w_u, key)
         tokens = get_current_theme_tokens()
-        border = tokens.get("sys_color_border", "#262626")
         dark = _is_dark_theme(tokens)
         self.weight_balance_label.setText(f"Goals {imp_pct}%  ·  Urgency {urg_pct}%")
         self.weight_balance_label.setStyleSheet(
@@ -2457,6 +2514,74 @@ class TasksWindow(QWidget):
             self._set_status(f"Added '{saved['title']}'")
 
         self._refresh_list()
+
+        # Optional AI description (LangGraph route -> web/direct -> save).
+        # Only when the Player left the description empty; never overwrite.
+        if self.enrich_toggle_button.isChecked() and not description:
+            goal_text = ""
+            if match.goal_id and match.goal_id in goals_by_id:
+                goal_text = goals_by_id[match.goal_id].text
+            self._start_task_enrichment(saved["id"], saved["title"], goal_text)
+
+    def _on_enrich_toggled(self, checked: bool) -> None:
+        from system_sl.chatbot.config import load_config, save_config
+
+        if checked:
+            try:
+                from system_sl.chatbot.local_model_config import load_local_model_config
+
+                if not load_local_model_config().configured:
+                    from system_sl.frontend.gui.local_model_settings import (
+                        LocalModelSetupDialog,
+                    )
+
+                    dialog = LocalModelSetupDialog(self)
+                    if dialog.exec() != LocalModelSetupDialog.DialogCode.Accepted:
+                        self.enrich_toggle_button.setChecked(False)
+                        self._set_status("AI descriptions off: no local model chosen.")
+                        return
+                    if not load_local_model_config().configured:
+                        self.enrich_toggle_button.setChecked(False)
+                        return
+            except Exception as exc:  # noqa: BLE001
+                self._set_status(f"Could not open local model setup: {exc}")
+                self.enrich_toggle_button.setChecked(False)
+                return
+
+        try:
+            config = load_config()
+            config.task_enrichment_enabled = bool(checked)
+            save_config(config)
+        except Exception as exc:
+            self._set_status(f"Could not save the AI setting: {exc}")
+            return
+        if checked:
+            self._set_status(
+                "AI descriptions on: new tasks without a description are "
+                "enriched in the background with your local model."
+            )
+
+    def _start_task_enrichment(self, task_id: str, title: str, goal_text: str) -> None:
+        worker = _TaskEnrichWorker(task_id, title, goal_text)
+        worker.finished.connect(self._on_task_enriched)
+        worker.failed.connect(self._on_task_enrich_failed)
+        thread = new_worker_thread(worker)
+        thread.start()
+
+    def _on_task_enriched(self, task_id: str, description: str, meta: dict) -> None:
+        meta = meta or {}
+        if meta.get("status") in ("disabled", "cancelled"):
+            return
+        self._refresh_list()
+        if description:
+            source_note = " with web sources" if meta.get("sources") else ""
+            self._set_status(f"AI description added{source_note}.")
+
+    def _on_task_enrich_failed(self, task_id: str, error: str) -> None:
+        logging.getLogger(__name__).debug(
+            "task enrichment failed for %s: %s", task_id, error
+        )
+        self._set_status(f"AI description skipped: {str(error)[:120]}")
 
 
 class GoalsManagerWindow(QWidget):

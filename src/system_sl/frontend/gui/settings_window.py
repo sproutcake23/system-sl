@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
 
 from system_sl.frontend.gui.chat_panel import LLMSettingsPage
 from system_sl.frontend.gui.engine_settings import EngineSettingsPage
+from system_sl.frontend.gui.knowledge_settings import KnowledgeSettingsPage
+from system_sl.frontend.gui.local_model_settings import LocalModelSettingsPage
 
 
 def _scrollable(page: QWidget) -> QScrollArea:
@@ -38,9 +40,14 @@ class SettingsPane(QWidget):
     GENERAL_TAB = 0
     LLM_TAB = 1
     ENGINE_TAB = 2
+    KNOWLEDGE_TAB = 3
+    LOCAL_MODEL_TAB = 4
 
     llm_saved = Signal()
     engine_saved = Signal()
+    knowledge_saved = Signal()
+    local_model_saved = Signal()
+    knowledge_run_requested = Signal()
     close_requested = Signal()
 
     def __init__(self, general_page: QWidget, parent: Optional[QWidget] = None):
@@ -58,11 +65,20 @@ class SettingsPane(QWidget):
         self.engine_page = EngineSettingsPage()
         self.engine_page.saved.connect(self.engine_saved)
 
+        self.knowledge_page = KnowledgeSettingsPage()
+        self.knowledge_page.saved.connect(self.knowledge_saved)
+        self.knowledge_page.run_requested.connect(self.knowledge_run_requested)
+
+        self.local_model_page = LocalModelSettingsPage()
+        self.local_model_page.saved.connect(self.local_model_saved)
+
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)
         self.tabs.addTab(general_tab, "General")
         self.tabs.addTab(_scrollable(self.llm_page), "LLM")
         self.tabs.addTab(_scrollable(self.engine_page), "Goals & Priority")
+        self.tabs.addTab(_scrollable(self.knowledge_page), "Knowledge")
+        self.tabs.addTab(_scrollable(self.local_model_page), "Local Model")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -80,6 +96,8 @@ class SettingsPane(QWidget):
         """Show a tab, loading the LLM and Engine forms freshly on each visit."""
         self.llm_page.reload()
         self.engine_page.reload()
+        self.knowledge_page.reload()
+        self.local_model_page.reload()
         self.tabs.setCurrentIndex(index)
 
     def select_llm_preset(self, preset_key: str) -> None:
@@ -109,9 +127,14 @@ class AppSettingsDialog(QDialog):
     GENERAL_TAB = SettingsPane.GENERAL_TAB
     LLM_TAB = SettingsPane.LLM_TAB
     ENGINE_TAB = SettingsPane.ENGINE_TAB
+    KNOWLEDGE_TAB = SettingsPane.KNOWLEDGE_TAB
+    LOCAL_MODEL_TAB = SettingsPane.LOCAL_MODEL_TAB
 
     llm_saved = Signal()
     engine_saved = Signal()
+    knowledge_saved = Signal()
+    local_model_saved = Signal()
+    knowledge_run_requested = Signal()
 
     def __init__(self, general_page: QWidget, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -121,6 +144,9 @@ class AppSettingsDialog(QDialog):
         self.pane = SettingsPane(general_page, self)
         self.pane.llm_saved.connect(self.llm_saved)
         self.pane.engine_saved.connect(self.engine_saved)
+        self.pane.knowledge_saved.connect(self.knowledge_saved)
+        self.pane.local_model_saved.connect(self.local_model_saved)
+        self.pane.knowledge_run_requested.connect(self.knowledge_run_requested)
 
         close_box = QDialogButtonBox(QDialogButtonBox.Close)
         close_box.rejected.connect(self.reject)

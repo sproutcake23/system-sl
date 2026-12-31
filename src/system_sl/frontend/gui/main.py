@@ -290,6 +290,7 @@ class MainWindow(QMainWindow):
         self.notifier_view = None
         self.notifier_controller = None
         self.intel_scheduler = None
+        self.knowledge_scheduler = None
         self._intel_service = None
         self._reminders_dialog = None
         self.update_thread = None
@@ -450,6 +451,7 @@ class MainWindow(QMainWindow):
         # new day without needing a restart. The service (and its feed/summary
         # imports) is created on the first tick, not while the window builds.
         QTimer.singleShot(10000, self._check_intel_briefing)
+        QTimer.singleShot(15000, self._check_knowledge_links)
 
         # The reminder used to start unconditionally, so merely opening the
         # app produced a popup even with autostart off. Start it only when the
@@ -487,6 +489,68 @@ class MainWindow(QMainWindow):
             self.intel_scheduler = DailyIntelScheduler(self.intel_service, self)
             self.intel_scheduler.briefingReady.connect(self._on_intel_briefing_ready)
         self.intel_scheduler.check()
+
+    def _check_knowledge_links(self) -> None:
+        """Start the visited-link scheduler on its first tick (if enabled)."""
+        if getattr(self, "_shutting_down", False):
+            return
+        try:
+            from system_sl.knowledge.config import load_knowledge_config
+
+            if not load_knowledge_config().enabled:
+                return
+        except Exception:
+            return
+        if self.knowledge_scheduler is None:
+            from system_sl.services.knowledge_scheduler import KnowledgeScheduler
+
+            self.knowledge_scheduler = KnowledgeScheduler(self)
+            self.knowledge_scheduler.started.connect(self._on_knowledge_started)
+            self.knowledge_scheduler.finished.connect(self._on_knowledge_finished)
+            self.knowledge_scheduler.failed.connect(self._on_knowledge_failed)
+        self.knowledge_scheduler.check()
+
+    def _ensure_knowledge_scheduler(self):
+        if self.knowledge_scheduler is None:
+            from system_sl.services.knowledge_scheduler import KnowledgeScheduler
+
+            self.knowledge_scheduler = KnowledgeScheduler(self)
+            self.knowledge_scheduler.started.connect(self._on_knowledge_started)
+            self.knowledge_scheduler.finished.connect(self._on_knowledge_finished)
+            self.knowledge_scheduler.failed.connect(self._on_knowledge_failed)
+        return self.knowledge_scheduler
+
+    def _settings_pane(self):
+        pane = self.tab_workspace.get_page(SETTINGS) if hasattr(self, "tab_workspace") else None
+        return pane
+
+    def _on_knowledge_started(self) -> None:
+        pane = self._settings_pane()
+        page = getattr(pane, "knowledge_page", None) if pane is not None else None
+        if page is not None:
+            page.set_running(True)
+
+    def _on_knowledge_finished(self, status) -> None:
+        pane = self._settings_pane()
+        page = getattr(pane, "knowledge_page", None) if pane is not None else None
+        if page is not None:
+            page.set_running(False)
+            page.reload()
+
+    def _on_knowledge_failed(self, message: str) -> None:
+        pane = self._settings_pane()
+        page = getattr(pane, "knowledge_page", None) if pane is not None else None
+        if page is not None:
+            page.set_running(False)
+            page.set_run_status({"error": message})
+
+    def _on_knowledge_saved(self) -> None:
+        scheduler = self._ensure_knowledge_scheduler()
+        scheduler.reload()
+
+    def _on_knowledge_run_requested(self) -> None:
+        scheduler = self._ensure_knowledge_scheduler()
+        scheduler.start_run(manual=True)
 
     def _general_settings(self) -> QWidget:
         """Build the General settings page on first use."""
@@ -591,6 +655,8 @@ class MainWindow(QMainWindow):
             pane = SettingsPane(self._general_settings(), self)
             pane.llm_saved.connect(self._on_llm_saved)
             pane.engine_saved.connect(self._on_goals_changed)
+            pane.knowledge_saved.connect(self._on_knowledge_saved)
+            pane.knowledge_run_requested.connect(self._on_knowledge_run_requested)
             pane.close_requested.connect(self._close_settings_tab)
             pane.set_llm_available(
                 not any(p.is_busy() for p in self.tab_workspace.chat_panels())
@@ -1581,6 +1647,14 @@ class MainWindow(QMainWindow):
     def _shutdown_intel(self) -> None:
         if self.intel_scheduler is not None:
             self.intel_scheduler.stop()
+        if getattr(self, "knowledge_scheduler", None) is not None:
+            self.knowledge_scheduler.stop()
+        try:
+            from system_sl.services.local_model_service import get_local_model_service
+
+            get_local_model_service().stop_managed()
+        except Exception:
+            pass
         if self.intel_window is not None:
             self.intel_window.shutdown()
 

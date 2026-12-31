@@ -132,6 +132,8 @@ class ChatConfig:
         deep_research_enabled: Whether the agent may run recursive deep-research crawls
         research_browser_executable: Optional browser binary override for research
             (empty means auto-detect a system browser)
+        task_enrichment_enabled: Whether new tasks added from the task field are
+            auto-described by the configured LLM (web-aware LangGraph flow)
     """
     provider: Provider = "google"
     base_url: Optional[str] = None
@@ -145,6 +147,7 @@ class ChatConfig:
     searxng_url: str = DEFAULT_SEARXNG_URL
     deep_research_enabled: bool = False
     research_browser_executable: str = ""
+    task_enrichment_enabled: bool = False
 
 
 class ChatConfigError(RuntimeError):
@@ -298,6 +301,7 @@ def load_config(*, include_secret: bool = True) -> ChatConfig:
     research_browser_executable = data.get("research_browser_executable", "")
     if not isinstance(research_browser_executable, str):
         research_browser_executable = ""
+    task_enrichment_enabled = data.get("task_enrichment_enabled", False) is True
 
     return ChatConfig(
         provider=provider,  # type: ignore[arg-type]
@@ -312,6 +316,7 @@ def load_config(*, include_secret: bool = True) -> ChatConfig:
         searxng_url=searxng_url,
         deep_research_enabled=deep_research_enabled,
         research_browser_executable=research_browser_executable.strip(),
+        task_enrichment_enabled=task_enrichment_enabled,
     )
 
 
@@ -402,6 +407,7 @@ def save_config(config: ChatConfig, *, preset_key: str | None = None) -> None:
             "searxng_url": _normalize_searxng_url(config.searxng_url),
             "deep_research_enabled": bool(config.deep_research_enabled),
             "research_browser_executable": str(config.research_browser_executable or ""),
+            "task_enrichment_enabled": bool(config.task_enrichment_enabled),
         }
         with open(path, "w", encoding="utf-8") as f:
             json.dump(non_secret, f, indent=2)
