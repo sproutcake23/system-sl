@@ -50,7 +50,7 @@ from system_sl.utils import (
     get_tasks_file_path,
     secure_storage,
 )
-from system_sl.services import BackgroundServiceController, DailyIntelScheduler
+from system_sl.services import BackgroundServiceController, ChatSummaryScheduler, DailyIntelScheduler
 from system_sl.services.aw_daemon import (
     configured_break_minutes,
     enable_activitywatch,
@@ -290,6 +290,7 @@ class MainWindow(QMainWindow):
         self.notifier_view = None
         self.notifier_controller = None
         self.intel_scheduler = None
+        self.chat_summary_scheduler = None
         self._intel_service = None
         self._reminders_dialog = None
         self.update_thread = None
@@ -450,6 +451,9 @@ class MainWindow(QMainWindow):
         # new day without needing a restart. The service (and its feed/summary
         # imports) is created on the first tick, not while the window builds.
         QTimer.singleShot(10000, self._check_intel_briefing)
+        # End-of-day chat summary is written into the knowledge folder once
+        # per local day; a missed day is caught up on the next launch.
+        QTimer.singleShot(12000, self._check_chat_summary)
 
         # The reminder used to start unconditionally, so merely opening the
         # app produced a popup even with autostart off. Start it only when the
@@ -487,6 +491,14 @@ class MainWindow(QMainWindow):
             self.intel_scheduler = DailyIntelScheduler(self.intel_service, self)
             self.intel_scheduler.briefingReady.connect(self._on_intel_briefing_ready)
         self.intel_scheduler.check()
+
+    def _check_chat_summary(self) -> None:
+        """Start the end-of-day chat summary scheduler on its first tick."""
+        if self._shutting_down:
+            return
+        if self.chat_summary_scheduler is None:
+            self.chat_summary_scheduler = ChatSummaryScheduler(self)
+        self.chat_summary_scheduler.check()
 
     def _general_settings(self) -> QWidget:
         """Build the General settings page on first use."""
@@ -1581,6 +1593,8 @@ class MainWindow(QMainWindow):
     def _shutdown_intel(self) -> None:
         if self.intel_scheduler is not None:
             self.intel_scheduler.stop()
+        if self.chat_summary_scheduler is not None:
+            self.chat_summary_scheduler.stop()
         if self.intel_window is not None:
             self.intel_window.shutdown()
 

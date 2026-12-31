@@ -33,6 +33,12 @@ def main() -> int:
 
         return links_main(sys.argv)
 
+    if "--summarize-chats" in sys.argv:
+        configure_logging()
+        from system_sl.knowledge.chat_summary import summarize_cli
+
+        return summarize_cli(sys.argv)
+
     configure_logging()
     # Repair installs that created the ActivityWatch database world-readable.
     # This runs before any window or tracker starts, and is a no-op when the
