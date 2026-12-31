@@ -289,7 +289,7 @@ def test_run_prioritization_wires_goal_signals_and_low_energy_toggle(isolated):
     # dynamic_context still resolves ranked tasks cleanly.
     top = dynamic_context.load_top_tasks(top_n=1)
     assert top[0]["title"] == "Light goal doc"
-    assert dynamic_context._task_priority(top[0], dynamic_context._priority_index()) == "high"
+    assert dynamic_context._task_priority(top[0], dynamic_context._priority_index()) == "DO NOW · FOCUS"
 
 
 def test_due_reminders_and_completion_reset(isolated, monkeypatch):

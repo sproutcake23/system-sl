@@ -16,6 +16,8 @@ from goal_engine import (
     MatchOutcome,
     Settings as GoalSettings,
     match_task_to_goal,
+    match_vector_to_goals,
+    prepare_goal_matrix,
 )
 from priority_engine import (
     PrioritySettings,
@@ -324,6 +326,10 @@ def run_prioritization(
             goals_by_id = {g.id: g for g in goal_list}
             suggested_by_id = {}
             if goal_list:
+                try:
+                    goal_ids, goal_matrix = prepare_goal_matrix(goal_list)
+                except (TypeError, ValueError):
+                    goal_ids, goal_matrix = None, None
                 for t in active_tasks:
                     if (
                         t.get("goal_id") is None
@@ -331,7 +337,14 @@ def run_prioritization(
                         and t.get("vector")
                     ):
                         try:
-                            m = match_task_to_goal(t["vector"], goal_list, g_settings)
+                            if goal_matrix is not None and goal_ids:
+                                m = match_vector_to_goals(
+                                    t["vector"], goal_ids, goal_matrix, g_settings
+                                )
+                            else:
+                                m = match_task_to_goal(
+                                    t["vector"], goal_list, g_settings
+                                )
                         except (TypeError, ValueError):
                             m = None
                         if m is not None and m.outcome is MatchOutcome.SUGGEST:
@@ -405,6 +418,6 @@ def display_prioritized_tasks(result: dict) -> None:
             continue
         log.info(f"── {data['icon']} {data['name']} ──")
         for task in data["tasks"]:
-            score = float(task.get("do_now_score") or task.get("score") or 0.0)
+            score = float(task.get("do_now_score") or 0.0)
             log.info(f" {task['title'][:40]} (do_now={score:.4f})")
     log.info("\n")

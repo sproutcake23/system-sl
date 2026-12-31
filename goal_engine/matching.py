@@ -61,6 +61,61 @@ def task_text(task: Task) -> str:
     return f"{title}. {desc}" if desc else title
 
 
+def prepare_goal_matrix(
+    goals: Iterable[Goal],
+) -> tuple[list[str], np.ndarray]:
+    """Stack and L2-normalize goal vectors once for repeated matching.
+
+    Zero-norm goal vectors stay all-zero rows so their dot product is 0.0,
+    matching :func:`cosine`.
+    """
+    goal_list = list(goals)
+    if not goal_list:
+        return [], np.empty((0, 0), dtype=np.float64)
+    ids = [g.id for g in goal_list]
+    rows = [np.asarray(g.vector, dtype=np.float64) for g in goal_list]
+    dim = rows[0].shape
+    if len(dim) != 1:
+        raise ValueError(f"goal vector must be 1-D, got shape {dim}")
+    for r in rows[1:]:
+        if r.shape != dim:
+            raise ValueError(f"vector sizes differ: {dim} vs {r.shape}")
+    matrix = np.vstack(rows)
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    safe_norms = np.where(norms == 0.0, 1.0, norms)
+    normalized = np.where(norms == 0.0, 0.0, matrix / safe_norms)
+    return ids, normalized
+
+
+def match_vector_to_goals(
+    task_vector: Sequence[float],
+    goal_ids: Sequence[str],
+    goal_matrix: np.ndarray,
+    settings: Settings,
+) -> GoalMatch:
+    """Match one task vector against a pre-normalized goal matrix."""
+    if not goal_ids:
+        return GoalMatch(MatchOutcome.NONE, None, None)
+    va = np.asarray(task_vector, dtype=np.float64)
+    expected_shape = (goal_matrix.shape[1],)
+    if va.shape != expected_shape:
+        raise ValueError(f"vector sizes differ: {va.shape} vs {expected_shape}")
+    na = float(np.linalg.norm(va))
+    if na == 0.0:
+        best_idx = 0
+        best_score = 0.0
+    else:
+        scores = goal_matrix @ (va / na)
+        best_idx = int(np.argmax(scores))
+        best_score = float(scores[best_idx])
+    best_id = goal_ids[best_idx]
+    if best_score >= settings.t_high:
+        return GoalMatch(MatchOutcome.AUTO, best_id, best_score)
+    if best_score >= settings.t_low:
+        return GoalMatch(MatchOutcome.SUGGEST, best_id, best_score)
+    return GoalMatch(MatchOutcome.NONE, None, best_score)
+
+
 def match_task_to_goal(
     task_vector: Sequence[float], goals: Iterable[Goal], settings: Settings
 ) -> GoalMatch:

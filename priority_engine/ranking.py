@@ -4,8 +4,7 @@ Flow for every call:
     1. detect the context (PRESSURE / RECOVERY / GROWTH) -> importance/urgency weights
     2. decide today's strength: normal, or low while the 4-hour toggle is active
     3. score each task: I, U, P, fit factor, DN, quadrant
-    4. order: deadline tier first (due within the window or overdue), then the rest;
-       inside each group by do-now score, then earlier deadline, then older task
+    4. order continuously by do-now score, then earlier deadline, then older task, then id
 
 Quadrants use only I and U, so they never change with energy or context.
 """

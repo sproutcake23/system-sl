@@ -1,8 +1,11 @@
 """Pure scoring functions. Nothing here reads the clock: `now` is always passed in.
 
     importance  I = max(alignment, baseline)            (no goal -> baseline)
-    urgency     U = dated:   1 / (1 + days_left / tau)  (overdue -> 1.0)
-                    undated: min(cap, base + boost)     (boost only if goal STALLED)
+    urgency     U = dated:   max(undated, 1 / (1 + days_left / tau))
+                             (overdue decays toward overdue_urgency_floor)
+                    undated: undated_urgency
+                    stalled: max(base, min(cap, undated + impact_scaled_boost))
+                             (applies to capped dated and undated tasks on STALLED goals)
     priority    P = w_I * I + w_U * U                   (weights come from the context)
     fit         f = 1 if load <= strength
                     else max(floor, 1 - penalty * (load - strength))
