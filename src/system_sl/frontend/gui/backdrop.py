@@ -24,7 +24,7 @@ from system_sl.frontend.gui.theme import (
     get_current_theme_tokens,
 )
 
-_FRAME_INSET = 5
+_FRAME_INSET = 8
 _FRAME_RADIUS = 14
 _GRID_STEP = 24
 
