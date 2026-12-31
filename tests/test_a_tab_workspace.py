@@ -174,15 +174,21 @@ def _check_test_main_window_sidebar_focuses_tabs(main_win):
 
 
 def _check_test_main_window_new_tab_shortcuts_and_shutdown(main_win):
-    """Ctrl+T/Ctrl+W equivalents create and clean up independent chat tabs."""
+    """Ctrl+T/Ctrl+W focus the docked Agent; workspace tabs stay independent."""
     workspace = _workspace(main_win)
     first = workspace.active_chat_panel()
     main_win._new_agent_tab()
-    second = workspace.active_chat_panel()
-    assert second is not first
-    assert first._thread_id != second._thread_id
+    assert not main_win.agent_dock.isHidden()
+    assert main_win.agent_dock_panel.input_box.isEnabled()
+    assert workspace.active_chat_panel() is first
 
     main_win._close_current_tab()
+    assert main_win.agent_dock.isHidden()
+
+    second = workspace.new_agent_tab()
+    assert second is not first
+    assert first._thread_id != second._thread_id
+    workspace.close_tab(workspace.current_index())
     assert workspace.active_chat_panel() is first
     assert second._shut_down is True
 
@@ -531,7 +537,8 @@ def test_llm_saved_always_resets_global_agent_cache(main_win, monkeypatch):
     )
     main_win._on_llm_saved()
     assert calls == ["global", "global"]
-    assert seen == [False]
+    # v1 split pane refreshes both the workspace Agent tab and the docked panel.
+    assert seen == [False, False]
 
 
 def test_aw_url_edit_validates_and_reports(main_win, monkeypatch):
