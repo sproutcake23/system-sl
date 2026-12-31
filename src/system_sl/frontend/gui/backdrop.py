@@ -59,23 +59,26 @@ class AmbientBackdrop(QWidget):
         painter.setBrush(gradient)
         painter.drawRoundedRect(rect, _FRAME_RADIUS, _FRAME_RADIUS)
 
-        # Broad, low-alpha accent wash — directional lighting, not a neon glow.
-        wash = QRadialGradient(
-            QPointF(rect.width() * 0.78, rect.height() * 0.14),
-            max(rect.width(), rect.height()) * 0.72,
-        )
-        data = _parse_css_color(t["sys_color_accent_data"]) or QColor("#4cc9f0")
-        data.setAlpha(16)
-        wash.setColorAt(0.0, data)
-        data_fade = QColor(data)
-        data_fade.setAlpha(0)
-        wash.setColorAt(1.0, data_fade)
-        painter.setBrush(wash)
-        painter.drawRoundedRect(rect, _FRAME_RADIUS, _FRAME_RADIUS)
+        # Broad, low-alpha aqua and coral atmospheric washes (directional
+        # lighting, never a neon glow). Dynamic mode uses its wallust accent.
+        span = max(rect.width(), rect.height()) * 0.72
+        for point, token, alpha in (
+            ((rect.width() * 0.78, rect.height() * 0.14), "sys_color_accent_data", 22),
+            ((rect.width() * 0.12, rect.height() * 0.86), "sys_color_accent_cta", 12),
+        ):
+            wash = QRadialGradient(QPointF(*point), span)
+            color = _parse_css_color(t.get(token, "")) or QColor("#1fe0ff")
+            color.setAlpha(alpha)
+            wash.setColorAt(0.0, color)
+            faded = QColor(color)
+            faded.setAlpha(0)
+            wash.setColorAt(1.0, faded)
+            painter.setBrush(wash)
+            painter.drawRoundedRect(rect, _FRAME_RADIUS, _FRAME_RADIUS)
 
-        # Subtle 24px architectural grid at ~2% alpha, only on the backdrop.
-        grid = _parse_css_color(t["sys_color_edge_light"]) or QColor("#96e6e6")
-        grid.setAlpha(5)
+        # Subtle 24px architectural grid at ~3% alpha, only on the backdrop.
+        grid = _parse_css_color(t["sys_color_edge_light"]) or QColor("#48e4ff")
+        grid.setAlpha(8)
         painter.setPen(QPen(grid, 1))
         for x in range(rect.left() + _GRID_STEP, rect.right(), _GRID_STEP):
             painter.drawLine(x, rect.top(), x, rect.bottom())
