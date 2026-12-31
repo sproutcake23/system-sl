@@ -167,6 +167,55 @@ def test_title_echo_is_rejected(tmp_path, monkeypatch):
     assert tasks.load_tasks()[0]["description"] == ""
 
 
+def test_simple_task_route_skips_description(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    task = _add_task("Eat fruits")
+    route = '{"needs_web": false, "queries": [], "needs_description": false}'
+    llm = FakeLLM(route, "should not be generated")
+
+    outcome = te.enrich_task_description(
+        task["id"], task["title"], goal_text="eat healthy food",
+        llm=llm, search_fn=lambda q: "",
+    )
+    assert outcome.status == "not_needed"
+    assert outcome.description == ""
+    assert len(llm.prompts) == 1
+    assert tasks.load_tasks()[0]["description"] == ""
+    assert not (tmp_path / "task_enrichments.json").exists()
+
+
+def test_direct_skip_marker_is_not_saved(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    task = _add_task("Eat fruits")
+    llm = FakeLLM(
+        '{"needs_web": false, "queries": [], "needs_description": true}',
+        "SKIP",
+    )
+    outcome = te.enrich_task_description(
+        task["id"], task["title"], goal_text="eat healthy food",
+        llm=llm, search_fn=lambda q: "",
+    )
+    assert outcome.status == "not_needed"
+    assert tasks.load_tasks()[0]["description"] == ""
+    assert not (tmp_path / "task_enrichments.json").exists()
+
+
+def test_tautology_description_is_rejected(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    task = _add_task("Eat fruits")
+    llm = FakeLLM(
+        '{"needs_web": false, "queries": []}',
+        "Eat fruits to eat healthy food.",
+    )
+    outcome = te.enrich_task_description(
+        task["id"], task["title"], goal_text="eat healthy food",
+        llm=llm, search_fn=lambda q: "",
+    )
+    assert outcome.status == "not_needed"
+    assert tasks.load_tasks()[0]["description"] == ""
+    assert not (tmp_path / "task_enrichments.json").exists()
+
+
 def test_search_failure_still_uses_direct_fallback_context(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
     task = _add_task("Compare Tokio and async-std for a small service")

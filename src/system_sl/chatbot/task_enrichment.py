@@ -64,10 +64,12 @@ class EnrichState(TypedDict, total=False):
     title: str
     goal_text: str
     needs_web: bool
+    needs_description: bool
     queries: list[str]
     search_text: str
     sources: list[str]
     description: str
+    skip: bool
     model: str
     error: str
 
@@ -86,23 +88,29 @@ class _Deps:
 # ---------------------------------------------------------------------------
 
 ROUTE_SYSTEM = (
-    "You decide whether a to-do task needs live web research before a short "
-    "description is written.\n"
+    "You decide how a to-do task should be described.\n"
     "Return ONLY a JSON object: "
-    '{"needs_web": true|false, "queries": ["..."]}.\n'
+    '{"needs_web": true|false, "queries": ["..."], '
+    '"needs_description": true|false}.\n'
     "Set needs_web=true only for external, current or technology-specific "
     "facts: versions, documentation, comparisons, prices, dates, how a specific "
     "tool/library works. Set false for personal actions, revising one's own "
     "notes, exercise, writing, reminders or planning.\n"
-    "When true, give 1-2 short keyword queries a search engine can match; "
-    "when false, queries must be an empty list. No markdown, no prose."
+    "Set needs_description=false when the title and goal already make the task "
+    "completely clear and a description could only repeat them (for example "
+    "'Eat fruits' with goal 'eat healthy food', 'Buy milk', 'Call mom'). "
+    "Otherwise set needs_description=true when there is scope, method, or "
+    "context worth recording.\n"
+    "When needs_web=true, give 1-2 short keyword queries a search engine can "
+    "match; when false, queries must be an empty list. No markdown, no prose."
 )
 
 DIRECT_SYSTEM = (
     "Write ONE concise 1-2 sentence description of this task for a to-do app. "
-    "Use only the task title and its linked goal. State what the task involves "
-    "or its immediate outcome. No markdown, no quotes, no preamble, no "
-    "instructions."
+    "Use only the task title and its linked goal. Add concrete scope, method, "
+    "or next steps. Do NOT paraphrase or restate the title or goal. If you "
+    "cannot add anything beyond the title and goal, reply with exactly SKIP. "
+    "No markdown, no quotes, no preamble, no instructions."
 )
 
 WEB_SYSTEM = (
@@ -131,23 +139,26 @@ def _message_text(response: Any) -> str:
     return str(content or "")
 
 
-def _parse_route(text: str) -> tuple[bool, list[str]]:
-    """Tolerant route-JSON parser; malformed output defaults to no-web."""
-    cleaned = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S | re.I).strip()
+def _parse_route(text: str) -> tuple[bool, list[str], bool]:
+    """Tolerant route-JSON parser; malformed output defaults to direct/no-web."""
+    cleaned = re.sub("\x3cthink\x3e.*?\x3c/think\x3e", "", text or "", flags=re.S | re.I).strip()
     cleaned = re.sub(r"^```(?:json)?|```$", "", cleaned, flags=re.I | re.M).strip()
     start = cleaned.find("{")
     if start < 0:
-        return False, []
+        return False, [], True
     try:
         payload, _ = json.JSONDecoder().raw_decode(cleaned[start:])
     except ValueError:
-        return False, []
+        return False, [], True
     if not isinstance(payload, dict):
-        return False, []
+        return False, [], True
     needs_web = payload.get("needs_web")
     if not isinstance(needs_web, bool):
         # Some small models emit "true"/"false" strings.
         needs_web = str(needs_web).strip().lower() == "true"
+    needs_description = payload.get("needs_description", True)
+    if not isinstance(needs_description, bool):
+        needs_description = str(needs_description).strip().lower() != "false"
     queries: list[str] = []
     raw_queries = payload.get("queries")
     if isinstance(raw_queries, list):
@@ -158,7 +169,7 @@ def _parse_route(text: str) -> tuple[bool, list[str]]:
                 qt = q.get("query") or q.get("q") or q.get("text")
                 if isinstance(qt, str) and qt.strip():
                     queries.append(" ".join(qt.split())[:160])
-    return needs_web, queries[:_MAX_QUERIES]
+    return needs_web, queries[:_MAX_QUERIES], needs_description
 
 
 def _clean_description(text: str) -> str:
@@ -178,6 +189,43 @@ def _usable_description(text: str, title: str) -> bool:
     if text.casefold() == title.casefold():
         return False
     return True
+
+
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "the", "and", "or", "but", "to", "of", "for", "in", "on",
+        "at", "by", "with", "from", "into", "onto", "as", "is", "are", "was",
+        "were", "be", "been", "being", "it", "its", "this", "that", "these",
+        "those", "your", "you", "my", "me", "i", "we", "our", "task", "tasks",
+        "goal", "goals", "description", "notes", "note", "add", "use", "using",
+        "help", "helps", "make", "makes", "sure", "should", "can", "will",
+        "would", "could", "involves", "involve", "focuses", "focus", "about",
+        "before", "after", "then", "up", "down", "out", "over", "more", "most",
+        "some", "any", "all", "just", "simply", "also",
+    }
+)
+_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _content_tokens(text: str) -> set[str]:
+    return {
+        word
+        for word in _WORD_RE.findall((text or "").casefold())
+        if len(word) > 1 and word not in _STOPWORDS
+    }
+
+
+def _is_tautology(description: str, title: str, goal_text: str) -> bool:
+    """True when the description only recycles words from the title and goal.
+
+    Example: title "Eat fruits", goal "eat healthy food", description
+    "Eat fruits to eat healthy food." introduces no new content token.
+    """
+    desc_tokens = _content_tokens(description)
+    if not desc_tokens:
+        return True
+    context_tokens = _content_tokens(f"{title} {goal_text}")
+    return len(desc_tokens - context_tokens) < 2
 
 
 def _extract_urls(text: str) -> list[str]:
@@ -255,11 +303,17 @@ def _route_node(deps: _Deps):
             + f"Task: {state['title']}"
         )
         response = deps.llm.invoke(ROUTE_SYSTEM + "\n\n" + user)
-        needs_web, queries = _parse_route(_message_text(response))
+        needs_web, queries, needs_description = _parse_route(_message_text(response))
         # A web decision without usable queries falls back to the title itself.
         if needs_web and not queries:
             queries = [state["title"]]
-        return {"needs_web": needs_web, "queries": queries}
+        if needs_web:
+            needs_description = True
+        return {
+            "needs_web": needs_web,
+            "needs_description": needs_description,
+            "queries": queries,
+        }
 
     return node
 
@@ -303,7 +357,10 @@ def _describe_node(deps: _Deps, *, web: bool):
             )
             system = DIRECT_SYSTEM
         response = deps.llm.invoke(system + "\n\n" + prompt)
-        return {"description": _clean_description(_message_text(response))}
+        cleaned = _clean_description(_message_text(response))
+        if not web and cleaned.casefold() in {"skip", "none", "n/a", ""}:
+            return {"description": "", "skip": True}
+        return {"description": cleaned}
 
     return node
 
@@ -311,10 +368,14 @@ def _describe_node(deps: _Deps, *, web: bool):
 def _persist_node(deps: _Deps):
     def node(state: EnrichState) -> dict:
         _check_cancel(deps)
+        if state.get("skip"):
+            return {"skip": True, "description": ""}
         description = state.get("description") or ""
         title = state["title"]
         if not _usable_description(description, title):
             return {"error": "model returned no usable description"}
+        if _is_tautology(description, title, state.get("goal_text", "")):
+            return {"skip": True, "description": ""}
 
         from system_sl.core.tasks import edit_task
 
@@ -351,19 +412,27 @@ def _build_graph(deps: _Deps):
     graph.add_node("web_describe", _describe_node(deps, web=True))
     graph.add_node("direct_describe", _describe_node(deps, web=False))
     graph.add_node("persist", _persist_node(deps))
+    graph.add_node("skip", lambda state: {"skip": True, "description": ""})
 
     graph.add_edge(START, "route")
 
     def _branch(state: EnrichState) -> str:
-        return "search" if state.get("needs_web") and state.get("queries") else "direct_describe"
+        if state.get("needs_web") and state.get("queries"):
+            return "search"
+        if not state.get("needs_description", True):
+            return "skip"
+        return "direct_describe"
 
     graph.add_conditional_edges(
-        "route", _branch, {"search": "search", "direct_describe": "direct_describe"}
+        "route",
+        _branch,
+        {"search": "search", "direct_describe": "direct_describe", "skip": "skip"},
     )
     graph.add_edge("search", "web_describe")
     graph.add_edge("web_describe", "persist")
     graph.add_edge("direct_describe", "persist")
     graph.add_edge("persist", END)
+    graph.add_edge("skip", END)
     return graph.compile()
 
 
@@ -451,6 +520,14 @@ def enrich_task_description(
         return EnrichmentOutcome(task_id, "failed", model=model_name,
                                  error=f"{type(exc).__name__}: {exc}")
 
+    if final.get("skip"):
+        return EnrichmentOutcome(
+            task_id,
+            "not_needed",
+            model=model_name,
+            needs_web=bool(final.get("needs_web")),
+            queries=final.get("queries", []),
+        )
     if final.get("error"):
         return EnrichmentOutcome(
             task_id, "failed", model=model_name,

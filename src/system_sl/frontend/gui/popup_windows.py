@@ -973,7 +973,12 @@ class _TaskEnrichWorker(QObject):
                 {"needs_web": outcome.needs_web, "sources": outcome.sources,
                  "model": outcome.model},
             )
-        elif outcome.status in ("skipped_has_description", "disabled", "cancelled"):
+        elif outcome.status in (
+            "skipped_has_description",
+            "not_needed",
+            "disabled",
+            "cancelled",
+        ):
             self.finished.emit(self._task_id, "", {"status": outcome.status})
         else:
             self.failed.emit(self._task_id, outcome.error or outcome.status)
