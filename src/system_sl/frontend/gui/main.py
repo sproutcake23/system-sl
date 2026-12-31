@@ -888,7 +888,10 @@ class MainWindow(QMainWindow):
         if kind == TASKS:
             from system_sl.frontend.gui.popup_windows import TasksWindow
 
-            return TasksWindow(parent=self)
+            tasks_page = TasksWindow(parent=self)
+            tasks_page.tasks_changed.connect(self._focus_tasks_tab)
+            tasks_page.goals_changed.connect(self._on_goals_changed)
+            return tasks_page
 
         if kind == GOALS:
             from system_sl.frontend.gui.popup_windows import GoalsManagerWindow
@@ -970,6 +973,11 @@ class MainWindow(QMainWindow):
         pane = self.tab_workspace.get_page(SETTINGS)
         if pane is not None and hasattr(pane, "set_llm_available"):
             pane.set_llm_available(not busy)
+
+    def _focus_tasks_tab(self) -> None:
+        """Bring the Tasks pane forward when a task is added elsewhere."""
+        if getattr(self, "tab_workspace", None) is not None:
+            self.tab_workspace.open_or_focus(TASKS)
 
     def _new_agent_tab(self) -> None:
         """Focus the persistent Agent dock (v1 split-pane layout)."""
