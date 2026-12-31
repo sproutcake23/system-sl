@@ -132,6 +132,7 @@ _INTENSITY_ROLE = Qt.UserRole + 7
 _CATEGORY_ROLE = Qt.UserRole + 8
 _DEADLINE_ROLE = Qt.UserRole + 9
 _WEIGHT_ROLE = Qt.UserRole + 10
+_DONE_ROLE = Qt.UserRole + 11
 
 _WEIGHT_OPTIONS = (
     ("Light", "light"),
@@ -317,6 +318,65 @@ class _TaskRowDelegate(QStyledItemDelegate):
         """Return compact ``(label, kind)`` badges for a ranked task dict."""
         return _compact_task_badges(meta)
 
+    @staticmethod
+    def _deadline_state(raw: str, done: bool) -> tuple[str, str]:
+        """Return (ink_token, fill_token) for a deadline clock/timer pill."""
+        if done:
+            return "sys_color_text_muted", "sys_color_disabled_surface"
+        text = str(raw or "").strip()
+        try:
+            if len(text) == 10:
+                due = datetime.fromisoformat(text).replace(hour=23, minute=59)
+            else:
+                due = datetime.fromisoformat(text.replace(" ", "T"))
+        except ValueError:
+            return "sys_color_text_muted", "sys_color_disabled_surface"
+        delta = (due - datetime.now()).total_seconds()
+        if delta <= 0:
+            return "sys_color_alert", "sys_color_danger_soft"
+        if delta <= 86400:
+            return "sys_color_warning", "sys_color_warning_soft"
+        return "sys_color_text_secondary", "sys_color_disabled_surface"
+
+    @staticmethod
+    def _draw_deadline_pill(
+        painter,
+        right_x: int,
+        center_y: int,
+        text: str,
+        tokens: dict,
+        done: bool,
+        font: QFont,
+    ) -> int:
+        """Draw a compact clock/timer pill; returns its width."""
+        ink_key, fill_key = _TaskRowDelegate._deadline_state(text, done)
+        ink = QColor(tokens[ink_key])
+        fill = QColor(tokens[fill_key])
+        fm = QFontMetrics(font)
+        label = fm.elidedText(text, Qt.TextElideMode.ElideRight, 130)
+        width = 24 + fm.horizontalAdvance(label)
+        pill = QRect(right_x - width, center_y - 9, width, 18)
+        painter.setPen(QPen(QColor(tokens["sys_color_edge_light"]), 1))
+        painter.setBrush(QBrush(fill))
+        painter.drawRoundedRect(pill, 9, 9)
+
+        # Tiny painted clock face (no emoji or font glyph dependency).
+        cx, cy = pill.left() + 9, center_y
+        painter.setPen(QPen(ink, 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QPoint(cx, cy), 4, 4)
+        painter.drawLine(QPoint(cx, cy), QPoint(cx, cy - 3))
+        painter.drawLine(QPoint(cx, cy), QPoint(cx + 2, cy + 1))
+
+        painter.setFont(font)
+        painter.setPen(ink)
+        painter.drawText(
+            QRect(pill.left() + 17, pill.top(), width - 20, pill.height()),
+            Qt.AlignVCenter | Qt.AlignLeft,
+            label,
+        )
+        return width
+
     def paint(self, painter, option, index):
         if index.data(_ROW_KIND_ROLE) != "task":
             super().paint(painter, option, index)
@@ -432,22 +492,21 @@ class _TaskRowDelegate(QStyledItemDelegate):
         fm = QFontMetrics(small_font)
 
         deadline = str(index.data(_DEADLINE_ROLE) or "").strip()
-        deadline_text = fm.elidedText(deadline, Qt.TextElideMode.ElideRight, 110) if deadline else ""
-        deadline_w = fm.horizontalAdvance(deadline_text) + 6 if deadline_text else 0
-
         category = str(index.data(_CATEGORY_ROLE) or "").strip().lower()
         tag_text = f"#{category}" if category else ""
         tag_w = fm.horizontalAdvance(tag_text) + 12 if tag_text else 0
 
-        if deadline_text:
-            painter.setFont(small_font)
-            painter.setPen(QColor(muted_flag_color))
-            painter.drawText(
-                QRect(cursor_x - deadline_w, rect.top(), deadline_w, rect.height()),
-                Qt.AlignVCenter | Qt.AlignRight,
-                deadline_text,
+        if deadline:
+            deadline_w = self._draw_deadline_pill(
+                painter,
+                cursor_x,
+                rect.center().y(),
+                deadline,
+                tokens,
+                bool(index.data(_DONE_ROLE)),
+                small_font,
             )
-            cursor_x -= deadline_w + 4
+            cursor_x -= deadline_w + 6
         if tag_text:
             tag_rect = QRect(cursor_x - tag_w, rect.center().y() - 9, tag_w, 18)
             painter.setPen(QPen(edge, 1))
@@ -2071,6 +2130,7 @@ class TasksWindow(QWidget):
         item.setData(_CATEGORY_ROLE, task.get("category"))
         item.setData(_DEADLINE_ROLE, task.get("deadline"))
         item.setData(_WEIGHT_ROLE, task.get("cognitive_weight"))
+        item.setData(_DONE_ROLE, bool(task.get("done") or task.get("completed")))
         item.setFlags(
             Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
         )
@@ -2096,6 +2156,7 @@ class TasksWindow(QWidget):
         item.setData(_CATEGORY_ROLE, task.get("category"))
         item.setData(_DEADLINE_ROLE, task.get("deadline"))
         item.setData(_WEIGHT_ROLE, task.get("cognitive_weight"))
+        item.setData(_DONE_ROLE, bool(task.get("done") or task.get("completed")))
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
         tooltip = str(task.get("reason") or "")
         if tooltip:
