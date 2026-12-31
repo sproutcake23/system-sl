@@ -1,20 +1,10 @@
-"""CLI entry for ``system-sl --process-links`` and ``--summarize-chats``."""
+"""CLI entry for ``system-sl --process-links``."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-from datetime import date
-
-
-def _parse_date(value: str | None) -> date | None:
-    if not value:
-        return None
-    try:
-        return date.fromisoformat(value)
-    except ValueError as exc:
-        raise ValueError(f"invalid date {value!r}; expected YYYY-MM-DD") from exc
 
 
 def main(argv: list[str]) -> int:
@@ -40,7 +30,10 @@ def main(argv: list[str]) -> int:
         help="Maximum links to process (default 50; 0 means no limit; --all defaults to no limit).",
     )
     parser.add_argument("--min-duration", type=float, default=0.0)
-    args = parser.parse_args(argv[1:])
+    # entry.py dispatches on --process-links but passes the full argv through;
+    # strip the dispatch flag so argparse does not reject it.
+    forwarded = [a for a in argv[1:] if a not in ("--process-links", "--summarize-chats")]
+    args = parser.parse_args(forwarded)
 
     import time
 

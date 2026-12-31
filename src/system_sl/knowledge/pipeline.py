@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Optional
@@ -39,6 +41,24 @@ from system_sl.intel.semantics import (
 from system_sl.intel.source_planner import _configured_llm, _message_text
 from system_sl.knowledge.collector import collect_links
 from system_sl.utils.paths import get_tasks_file_path
+
+logger = logging.getLogger(__name__)
+
+
+def _resolve_note_llm(allow_remote: bool, cancel_event=None, progress_cb=None):
+    """Local configured model first, then local chat endpoint, then remote
+    (only with explicit consent), else None -> extractive fallback."""
+    try:
+        from system_sl.services.local_model_service import get_local_model_service
+
+        invoke = get_local_model_service().get_llm_invoke(
+            cancel_event=cancel_event, progress_cb=progress_cb
+        )
+        if invoke is not None:
+            return invoke
+    except Exception:
+        logger.debug("local model unavailable for knowledge notes", exc_info=True)
+    return _configured_llm(allow_remote)
 
 BUCKETS = ("goal", "work", "learning", "exploring")
 BUCKET_LABELS = {
@@ -402,6 +422,8 @@ def process_links(
     max_links: int = 50,
     force: bool = False,
     now: Optional[datetime] = None,
+    cancel_event: threading.Event | None = None,
+    progress_cb: Callable[[str], None] | None = None,
 ) -> dict:
     """Process visited links into notes and update the index.
 
@@ -442,7 +464,9 @@ def process_links(
 
         fetch_fn = lambda url: fetch_page(url, timeout=10.0)
     if llm_invoke is None:
-        llm_invoke = _configured_llm(allow_remote)
+        llm_invoke = _resolve_note_llm(
+            allow_remote, cancel_event=cancel_event, progress_cb=progress_cb
+        )
 
     results = {
         "index_path": str(directory / "index.md"),
@@ -453,7 +477,16 @@ def process_links(
         "links": [],
     }
     changed = False
+    cancelled = False
     for link in collected:
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            break
+        if progress_cb is not None:
+            try:
+                progress_cb(f"Processing {link.get('url') or ''}")
+            except Exception:
+                pass
         url = str(link.get("url") or "")
         canonical = str(link.get("canonical_url") or url)
         existing = state["links"].get(canonical) if isinstance(state["links"].get(canonical), dict) else {}
@@ -597,4 +630,5 @@ def process_links(
         state["updated_at"] = now.isoformat()
         _save_state(state_path, state)
     results["index_path"] = str(_write_index(directory, state, now=now))
+    results["cancelled"] = cancelled
     return results
