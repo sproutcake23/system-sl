@@ -315,7 +315,7 @@ class ActivityWindow(QWidget):
         self.table.setColumnWidth(2, 74)
         self.table.itemSelectionChanged.connect(self._on_app_selected)
         left_layout.addWidget(self.table, stretch=1)
-        body.addWidget(left)
+        bento.addWidget(left)
 
         right_split = QSplitter(Qt.Orientation.Vertical)
 
