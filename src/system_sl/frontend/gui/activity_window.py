@@ -210,60 +210,56 @@ class ActivityWindow(QWidget):
         heading_row.addWidget(
             _label("Local only · never sent to a model", "activityPrivacy")
         )
+        self.refresh_button = QPushButton("Refresh")
+        heading_row.addWidget(self.refresh_button)
+        self.refresh_button.setIcon(get_icon("refresh"))
+        self.refresh_button.clicked.connect(lambda: self._start_sync(force=True))
         root.addLayout(heading_row)
 
-        controls = QHBoxLayout()
-        controls.setSpacing(6)
+        date_row = QHBoxLayout()
+        date_row.setSpacing(6)
         self.previous_button = QPushButton()
         self.previous_button.setIcon(get_icon("previous"))
         self.previous_button.setToolTip("Previous day")
         self.previous_button.clicked.connect(lambda: self._shift_day(-1))
-        controls.addWidget(self.previous_button)
+        date_row.addWidget(self.previous_button)
 
+        self.date_block = QVBoxLayout()
+        self.date_block.setSpacing(2)
         self.date_label = _label("", "activityDate", tabular=True)
-        controls.addWidget(self.date_label)
+        self.date_block.addWidget(self.date_label)
+        self.date_range_label = _label("", "activityMeta", tabular=True)
+        self.date_block.addWidget(self.date_range_label)
+        date_row.addLayout(self.date_block)
 
         self.next_button = QPushButton()
         self.next_button.setIcon(get_icon("next"))
         self.next_button.setToolTip("Next day")
         self.next_button.clicked.connect(lambda: self._shift_day(1))
-        controls.addWidget(self.next_button)
+        date_row.addWidget(self.next_button)
 
         self.today_button = QPushButton("Today")
         self.today_button.clicked.connect(lambda: self._set_day(date.today()))
-        controls.addWidget(self.today_button)
+        date_row.addWidget(self.today_button)
 
-        controls.addStretch(1)
+        date_row.addStretch(1)
 
-        self.refresh_button = QPushButton("Refresh")
-        self.refresh_button.setIcon(get_icon("refresh"))
-        self.refresh_button.clicked.connect(lambda: self._start_sync(force=True))
-        controls.addWidget(self.refresh_button)
-
-        self.delete_button = QPushButton("Delete")
-        self.delete_button.setIcon(get_icon("trash"))
-        self.delete_button.setToolTip("Delete all recorded activity data")
-        self.delete_button.clicked.connect(self._delete_history)
-        controls.addWidget(self.delete_button)
-        root.addLayout(controls)
-
-        kpi_row = QHBoxLayout()
-        kpi_row.setSpacing(6)
         self.focus_label = _label("Focus —", "activityKpiFocus", tabular=True)
         self.active_label = _label("Active —", "activityKpi", tabular=True)
         self.longest_label = _label("Longest —", "activityKpi", tabular=True)
         self.breaks_label = _label("Breaks 0", "activityKpi", tabular=True)
-        for widget in (
-            self.focus_label,
-            self.active_label,
-            self.longest_label,
-            self.breaks_label,
-        ):
-            kpi_row.addWidget(widget)
-        kpi_row.addStretch(1)
         self.range_label = _label("", "activityMeta", tabular=True)
-        kpi_row.addWidget(self.range_label)
-        root.addLayout(kpi_row)
+        kpi_row = QHBoxLayout()
+        kpi_row.setSpacing(6)
+        kpi_row.addWidget(self.focus_label)
+        kpi_row.addWidget(self.active_label)
+        kpi_row.addWidget(self.longest_label)
+        kpi_row.addWidget(self.breaks_label)
+        kpi_row.addStretch(1)
+        date_row.addLayout(kpi_row)
+        root.addLayout(date_row)
+
+        self.range_label.setVisible(False)
 
         self.banner = QFrame()
         self.banner.setObjectName("activityBanner")
