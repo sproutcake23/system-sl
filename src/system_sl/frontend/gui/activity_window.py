@@ -18,7 +18,7 @@ import time
 from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -61,11 +61,17 @@ def _format_day(day: date) -> str:
     return day.strftime("%A, %d %B %Y")
 
 
-def _label(text: str, name: str = "", wrap: bool = False) -> QLabel:
+def _label(
+    text: str, name: str = "", wrap: bool = False, tabular: bool = False
+) -> QLabel:
     label = QLabel(text)
     if name:
         label.setObjectName(name)
     label.setWordWrap(wrap)
+    if tabular:
+        font = QFont(label.font())
+        font.setFeature(QFont.Tag("tnum"), 1)
+        label.setFont(font)
     return label
 
 
@@ -215,7 +221,7 @@ class ActivityWindow(QWidget):
         self.previous_button.clicked.connect(lambda: self._shift_day(-1))
         controls.addWidget(self.previous_button)
 
-        self.date_label = _label("", "activityDate")
+        self.date_label = _label("", "activityDate", tabular=True)
         controls.addWidget(self.date_label)
 
         self.next_button = QPushButton()
@@ -244,10 +250,10 @@ class ActivityWindow(QWidget):
 
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(6)
-        self.focus_label = _label("Focus —", "activityKpiFocus")
-        self.active_label = _label("Active —", "activityKpi")
-        self.longest_label = _label("Longest —", "activityKpi")
-        self.breaks_label = _label("Breaks 0", "activityKpi")
+        self.focus_label = _label("Focus —", "activityKpiFocus", tabular=True)
+        self.active_label = _label("Active —", "activityKpi", tabular=True)
+        self.longest_label = _label("Longest —", "activityKpi", tabular=True)
+        self.breaks_label = _label("Breaks 0", "activityKpi", tabular=True)
         for widget in (
             self.focus_label,
             self.active_label,
@@ -256,7 +262,7 @@ class ActivityWindow(QWidget):
         ):
             kpi_row.addWidget(widget)
         kpi_row.addStretch(1)
-        self.range_label = _label("", "activityMeta")
+        self.range_label = _label("", "activityMeta", tabular=True)
         kpi_row.addWidget(self.range_label)
         root.addLayout(kpi_row)
 
@@ -325,7 +331,7 @@ class ActivityWindow(QWidget):
         timeline_head.setSpacing(6)
         timeline_head.addWidget(_label("Day at a glance", "activitySection"))
         timeline_head.addStretch(1)
-        self.timeline_range = _label("", "activityMeta")
+        self.timeline_range = _label("", "activityMeta", tabular=True)
         timeline_head.addWidget(self.timeline_range)
         timeline_layout.addLayout(timeline_head)
 
@@ -346,7 +352,7 @@ class ActivityWindow(QWidget):
         self.detail_heading = _label("Sessions", "activitySection")
         detail_head.addWidget(self.detail_heading)
         detail_head.addStretch(1)
-        self.detail_meta = _label("", "activityMeta")
+        self.detail_meta = _label("", "activityMeta", tabular=True)
         detail_head.addWidget(self.detail_meta)
         detail_layout.addLayout(detail_head)
 
@@ -655,9 +661,11 @@ class ActivityWindow(QWidget):
             bar.setAttribute(
                 Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
             )
+            bright = color.lighter(135).name()
             bar.setStyleSheet(
-                f"QProgressBar::chunk {{ background-color: {color.name()}; "
-                "border-radius: 5px; }"
+                f"QProgressBar::chunk {{ background-color: qlineargradient("
+                f"x1:0, y1:0, x2:1, y2:0, stop:0 {color.name()}, "
+                f"stop:1 {bright}); border-radius: 5px; }}"
             )
             bar.setToolTip(
                 f"{float(entry.get('share') or 0.0) * 100:.0f}% of focus time"
@@ -754,6 +762,29 @@ class ActivityWindow(QWidget):
             if value and scroll is not None:
                 QTimer.singleShot(0, lambda: scroll.setValue(value))
 
+    def _empty_card(
+        self, message: str, hint: str = "", *, show_action: bool = False
+    ) -> QFrame:
+        """Calm no-data card with one optional hint/CTA."""
+        card = QFrame()
+        card.setObjectName("activityEmptyCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(6)
+        title = _label(message, "activityEmpty")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+        if hint:
+            sub = _label(hint, "activitySub", wrap=True)
+            sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(sub)
+        if show_action:
+            button = QPushButton("Open Settings")
+            button.setIcon(get_icon("settings"))
+            button.clicked.connect(self.settings_requested.emit)
+            layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignCenter)
+        return card
+
     def _render_detail_content(self) -> None:
         self._clear_detail()
         app = self._selected_app
@@ -761,7 +792,12 @@ class ActivityWindow(QWidget):
             self.detail_heading.setText("Sessions")
             self.detail_meta.setText("")
             self.detail_layout.addWidget(
-                _label("No activity recorded for this day.", "activityEmpty")
+                self._empty_card(
+                    "No activity recorded for this day.",
+                    "Enable local ActivityWatch tracking in Settings to see "
+                    "where your focus goes.",
+                    show_action=True,
+                )
             )
             self.detail_layout.addStretch(1)
             return
@@ -812,10 +848,7 @@ class ActivityWindow(QWidget):
 
         if not sessions:
             self.detail_layout.addWidget(
-                _label(
-                    "No sessions recorded for this application.",
-                    "activityEmpty",
-                )
+                self._empty_card("No sessions recorded for this application.")
             )
             self.detail_layout.addStretch(1)
             return
