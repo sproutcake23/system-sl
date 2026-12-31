@@ -337,9 +337,13 @@ class MainWindow(QMainWindow):
         self.theme_manager.statusChanged.connect(self._on_theme_status)
         self.theme_manager.modeChanged.connect(self._sync_theme_mode_controls)
 
-        main_container = QWidget()
+        from system_sl.frontend.gui.backdrop import AmbientBackdrop
+
+        main_container = AmbientBackdrop()
         self.setCentralWidget(main_container)
         layout = QHBoxLayout(main_container)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
@@ -1862,7 +1866,10 @@ class MainWindow(QMainWindow):
         return pixmap
 
     def _on_theme_changed(self, tokens: dict) -> None:
-        """Recolour the tray and every open tab page when the palette changes."""
+        """Recolour the backdrop, tray and every open tab page on palette change."""
+        canvas = self.centralWidget()
+        if canvas is not None and hasattr(canvas, "refresh_theme"):
+            canvas.refresh_theme(tokens)
         if self.tray_icon is not None:
             self.tray_icon.setIcon(QIcon(self._tray_pixmap(tokens)))
         overlay = getattr(self, "_corner_overlay", None)
