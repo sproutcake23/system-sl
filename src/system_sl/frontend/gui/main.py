@@ -488,11 +488,11 @@ class MainWindow(QMainWindow):
         dock_label.setStyleSheet("font-weight: 600; font-size: 12px;")
         dock_header_layout.addWidget(dock_label)
         dock_header_layout.addStretch(1)
-        self.dock_toggle = QPushButton()
+        self.dock_toggle = QPushButton("Hide Agent")
         self.dock_toggle.setIcon(get_icon("sidebar_collapse"))
-        self.dock_toggle.setFixedSize(SIDEBAR_BUTTON_SIZE, SIDEBAR_BUTTON_SIZE)
-        self.dock_toggle.setToolTip("Collapse Agent dock")
-        self.dock_toggle.setAccessibleName("Collapse Agent dock")
+        self.dock_toggle.setFixedHeight(SIDEBAR_BUTTON_SIZE)
+        self.dock_toggle.setToolTip("Hide Agent dock")
+        self.dock_toggle.setAccessibleName("Hide Agent dock")
         self.dock_toggle.clicked.connect(self._toggle_agent_dock)
         dock_header_layout.addWidget(self.dock_toggle)
         dock_layout.addWidget(dock_header)
@@ -512,9 +512,10 @@ class MainWindow(QMainWindow):
         )
         self._dock_was_visible_before_narrow = False
         if self._agent_dock_user_collapsed:
-            self.agent_dock.setVisible(False)
+            self.agent_dock.setHidden(True)
+            self.dock_toggle.setText("Show Agent")
             self.dock_toggle.setIcon(get_icon("sidebar_expand"))
-            self.dock_toggle.setToolTip("Expand Agent dock")
+            self.dock_toggle.setToolTip("Show Agent dock")
 
         layout.addWidget(self._sidebar)
         layout.addWidget(self.splitter, stretch=1)
@@ -1032,6 +1033,10 @@ class MainWindow(QMainWindow):
         visible = self.agent_dock.isHidden()
         self.agent_dock.setHidden(not visible)
         self._agent_dock_user_collapsed = not visible
+        self.dock_toggle.setText("Show Agent" if visible else "Hide Agent")
+        self.dock_toggle.setIcon(
+            get_icon("sidebar_expand" if visible else "sidebar_collapse")
+        )
         self.settings.setValue("agent_dock_collapsed", not visible)
         self.settings.sync()
         self.dock_toggle.setIcon(
