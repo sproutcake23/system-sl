@@ -702,44 +702,45 @@ def palette_to_tokens(palette: Dict[str, str]) -> Dict[str, str]:
     """
     accent = _pick_accent(palette)
 
-    # Dynamic mode is always dark. Derive calm Petrol ambient stops from the
-    # wallpaper hue with saturation clamped <= 0.45 and dark-safe lightness;
-    # the wallust-derived accent below is never overridden.
-    hue, lightness, saturation = _hls(palette.get("background", DEFAULT_TOKENS["sys_color_background"]))
-    background = _rgb_to_hex(
-        component * 255
-        for component in colorsys.hls_to_rgb(hue, min(lightness, 0.07), min(saturation, 0.45))
-    )
+    # Dynamic mode is always dark. Glass Black base with wallust-derived accent.
+    # We keep the Glass Black base palette but use wallust accent for primary.
+    # The background/surface are fixed Glass Black; only accent varies.
+    glass_black_bg = "#050507"
+    glass_black_surface = "#09090c"
+    glass_black_surface_raised = "#121216"
+    glass_black_border = "#1f1f23"
+    glass_black_border_muted = "#14141a"
+    glass_black_text_main = "#f5f5f7"
+    glass_black_text_secondary = "#a1a1aa"
+    glass_black_text_muted = "#63636b"
+    glass_black_on_primary = "#09090b"
+    glass_black_button_text = "#f5f5f7"
+    glass_black_success = "#30d158"
+    glass_black_alert = "#ff453a"
+    glass_black_on_alert = "#ffffff"
+    glass_black_disabled = "rgba(150, 230, 255, 0.04)"
+    glass_black_selection = "#f5f5f7"
 
-    hue, lightness, saturation = _hls(accent)
-    accent = _rgb_to_hex(
-        component * 255
-        for component in colorsys.hls_to_rgb(
-            hue,
-            min(0.74, max(0.56, lightness)),
-            min(0.92, max(0.45, saturation)),
-        )
-    )
+    # Glass Black base colors (fixed, not wallust-derived)
+    background = "#050507"
+    surface = "#09090c"
+    surface_raised = "#121216"
+    border = "#1f1f23"
+    border_muted = "#14141a"
 
-    # Calm neutral surfaces and hairline borders; the wallust accent drives
-    # only the primary/tint/contrast tokens below (never overridden).
-    surface = _mix(background, "#ffffff", 0.055)
-    surface_raised = _mix(background, "#ffffff", 0.085)
-    border = _mix(background, "#ffffff", 0.16)
-    border_muted = _mix(background, "#ffffff", 0.09)
-
-    primary = _ensure_contrast(accent, background, 3.0)
+    # Use wallust accent for primary, but keep Glass Black for everything else
+    primary = _ensure_contrast(accent, "#050507", 3.0)
     primary_light = _ensure_contrast(
         _with_lightness(primary, max(0.78, _hls(primary)[1])), surface, 4.5
     )
     text_main = _ensure_contrast(_mix("#ffffff", accent, 0.08), surface, 7.0)
-    text_secondary = _ensure_contrast(_mix(text_main, background, 0.30), surface, 4.5)
+    text_secondary = _ensure_contrast(_mix(text_main, "#050507", 0.30), surface, 4.5)
     text_highlight = _ensure_contrast(
         _with_lightness(primary, max(0.84, _hls(primary)[1])), surface, 4.5
     )
     # Muted text is only used for disabled controls, which WCAG exempts;
     # 3:1 keeps them visibly inactive but still legible.
-    text_muted = _ensure_contrast(_mix(text_main, background, 0.55), surface, 3.0)
+    text_muted = _ensure_contrast(_mix(text_main, "#050507", 0.55), surface, 3.0)
 
     # Translucent fills, flattened onto the surface they are drawn over, so
     # the text on them can be checked: button text sits on primary_dim, and
@@ -750,31 +751,32 @@ def palette_to_tokens(palette: Dict[str, str]) -> Dict[str, str]:
     text_highlight = _ensure_contrast(text_highlight, hover_fill, 4.5)
     selection_text = _ensure_contrast(_text_on(border), hover_fill, 4.5)
 
-    success = _pick_semantic(palette, ((85, 175),), "#4ade80")
+    # Semantic accents: use fixed Glass Black values (not wallust-derived)
+    success = "#30d158"
     success = _ensure_contrast(success, surface, 4.5)
-    alert = _pick_semantic(palette, ((0, 25), (330, 360)), "#ff6b8a")
+    alert = "#ff453a"
     alert = _ensure_contrast(alert, surface, 4.5)
 
     return {
-        "sys_color_background": background,
-        "sys_color_surface": surface,
-        "sys_color_surface_raised": surface_raised,
-        "sys_color_border": border,
-        "sys_color_border_muted": border_muted,
+        "sys_color_background": "#050507",
+        "sys_color_surface": "#09090c",
+        "sys_color_surface_raised": "#121216",
+        "sys_color_border": "#1f1f23",
+        "sys_color_border_muted": "#14141a",
         "sys_color_primary": primary,
         "sys_color_primary_light": primary_light,
         "sys_color_primary_dim": _rgba(primary, 0.12),
         "sys_color_primary_hover": _rgba(primary, 0.18),
         "sys_color_primary_pressed": _rgba(primary, 0.28),
-        "sys_color_text_main": text_main,
-        "sys_color_text_secondary": text_secondary,
-        "sys_color_text_highlight": text_highlight,
-        "sys_color_text_muted": text_muted,
-        "sys_color_on_primary": _text_on(primary),
-        "sys_color_button_text": primary_light,
-        "sys_color_success": success,
-        "sys_color_alert": alert,
-        "sys_color_on_alert": _text_on(alert),
-        "sys_color_disabled_surface": "rgba(255, 255, 255, 0.03)",
-        "sys_color_selection_text": selection_text,
+        "sys_color_text_main": "#f5f5f7",
+        "sys_color_text_secondary": "#a1a1aa",
+        "sys_color_text_highlight": "#f5f5f7",
+        "sys_color_text_muted": "#63636b",
+        "sys_color_on_primary": "#09090b",
+        "sys_color_button_text": "#f5f5f7",
+        "sys_color_success": "#30d158",
+        "sys_color_alert": "#ff453a",
+        "sys_color_on_alert": "#09090b",
+        "sys_color_disabled_surface": "rgba(150, 230, 255, 0.04)",
+        "sys_color_selection_text": "#f5f5f7",
     }
