@@ -762,13 +762,14 @@ class TabWorkspace(QWidget):
         ]
         save_tab_session(session, self.tabs.currentIndex())
 
-    def restore_session(self, *, restore: bool) -> None:
-        """Rebuild the saved tabs, or open a single fresh Agent tab.
+    def restore_session(self, *, restore: bool, default_kind: str = AGENT) -> None:
+        """Rebuild the saved tabs, or open a single default tab.
 
-        Must be called on an empty workspace.
+        Must be called on an empty workspace. ``default_kind`` lets the v1
+        split-pane shell open Activity (rather than Agent) on a fresh launch.
         """
         if not restore:
-            self.new_agent_tab()
+            self.open_or_focus(default_kind)
             return
 
         session = load_tab_session()
@@ -790,7 +791,7 @@ class TabWorkspace(QWidget):
             self.tabs.blockSignals(blocked)
 
         if not self.tabs.count() and not self._detached:
-            self.new_agent_tab()
+            self.open_or_focus(default_kind)
         elif self.tabs.count():
             active = min(session["active"], self.tabs.count() - 1)
             # This triggers ``_on_current_changed``, which builds the one page
