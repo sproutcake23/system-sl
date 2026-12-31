@@ -3014,6 +3014,19 @@ def _run_gui_check():
         if get_icon("tasks").pixmap(16, 16).isNull():
             problems.append("icons do not render")
 
+        # Fast visual smoke: every primary v1 view must render non-blank pixels.
+        for kind in (ACTIVITY, TASKS, INTEL, GOALS):
+            window.tab_workspace.open_or_focus(kind)
+            app.processEvents()
+            image = window.grab().toImage()
+            samples = {
+                image.pixelColor(x, y).name()
+                for y in range(0, image.height(), 19)
+                for x in range(0, image.width(), 19)
+            }
+            if len(samples) < 6:
+                problems.append(f"blank or flat render on {kind} view ({len(samples)} colours)")
+
         sounds = list_available_sounds()
         if not sounds:
             problems.append("no bundled sounds")
