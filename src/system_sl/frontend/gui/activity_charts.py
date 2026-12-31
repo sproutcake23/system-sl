@@ -16,7 +16,15 @@ import math
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QLinearGradient,
+    QPainter,
+    QPen,
+)
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from system_sl.services.activity_store import format_clock, format_duration
@@ -43,13 +51,15 @@ def app_color(app: str, dark: bool = True) -> QColor:
 
 
 def _color(tokens: dict, key: str, fallback: str) -> QColor:
+    from system_sl.frontend.gui.theme import _parse_css_color
+
     value = tokens.get(key) if tokens else None
-    color = QColor(str(value)) if value else QColor()
-    return color if color.isValid() else QColor(fallback)
+    color = _parse_css_color(value) if value else None
+    return color if color is not None and color.isValid() else QColor(fallback)
 
 
 def _is_dark(tokens: dict) -> bool:
-    return _color(tokens, "sys_color_background", "#0c0e12").lightness() < 128
+    return _color(tokens, "sys_color_background", "#04161f").lightness() < 128
 
 
 class DonutChart(QWidget):
@@ -205,17 +215,45 @@ class DonutChart(QWidget):
                 and app != "Other"
             ):
                 segment_color.setAlpha(110)
-            painter.setPen(
-                QPen(
-                    segment_color,
-                    pen_width,
-                    Qt.PenStyle.SolidLine,
-                    Qt.PenCapStyle.FlatCap,
+            selected = app == self._selected or app == self._hover
+
+            # Soft glow behind the focused arc.
+            if selected:
+                glow = QColor(segment_color)
+                glow.setAlpha(60)
+                painter.setPen(
+                    QPen(glow, pen_width + 8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
                 )
+                painter.drawArc(arc_rect, int(draw_start * 16), int(draw_span * 16))
+
+            # Gradient-filled arc with rounded stroke caps.
+            gradient = QLinearGradient(arc_rect.topLeft(), arc_rect.bottomRight())
+            bright = QColor(segment_color)
+            bright.setAlpha(255)
+            tip = QColor(bright)
+            tip.setRed(min(255, tip.red() + 55))
+            tip.setGreen(min(255, tip.green() + 55))
+            tip.setBlue(min(255, tip.blue() + 55))
+            gradient.setColorAt(0.0, bright)
+            gradient.setColorAt(1.0, tip)
+            painter.setPen(
+                QPen(gradient, pen_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
             )
-            painter.drawArc(
-                arc_rect, int(draw_start * 16), int(draw_span * 16)
-            )
+            painter.drawArc(arc_rect, int(draw_start * 16), int(draw_span * 16))
+
+            # Bright tip cap on the focused segment.
+            if selected:
+                angle = math.radians(90.0 - (start + sweep - gap))
+                radius = arc_rect.width() / 2
+                tip_pos = QPointF(
+                    arc_rect.center().x() + radius * math.cos(angle),
+                    arc_rect.center().y() - radius * math.sin(angle),
+                )
+                cap = QColor(tip)
+                cap.setAlpha(220)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QBrush(cap))
+                painter.drawEllipse(tip_pos, 2.5, 2.5)
 
         self._paint_centre(painter, ring_rect, ring)
 
@@ -583,6 +621,21 @@ class TimelineWidget(QWidget):
         label_font = QFont(self.font())
         label_font.setPointSizeF(7.5)
         painter.setFont(label_font)
+
+        # Fine low-alpha horizontal gridlines for depth.
+        from system_sl.frontend.gui.theme import derive_tokens, get_current_theme_tokens
+
+        edge = _color(
+            derive_tokens(get_current_theme_tokens()),
+            "sys_color_edge_light",
+            "#48e4ff",
+        )
+        edge.setAlpha(28)
+        for ratio in (0.25, 0.5, 0.75):
+            y = plot.top() + plot.height() * ratio
+            painter.setPen(QPen(edge, 1))
+            painter.drawLine(QPointF(plot.left() + 2, y), QPointF(plot.right() - 2, y))
+
         while tick.timestamp() <= end:
             x = x_of(tick.timestamp())
             painter.setPen(QPen(grid, 1))
@@ -1038,11 +1091,26 @@ class SessionRibbon(QWidget):
         painter.setBrush(track)
         painter.drawRoundedRect(QRectF(1, 2, width, 5), 2.5, 2.5)
 
+        bar_gradient = QLinearGradient(QPointF(1, 0), QPointF(1 + width, 0))
+        bright_tip = QColor(self._color)
+        bright_tip.setRed(min(255, bright_tip.red() + 60))
+        bright_tip.setGreen(min(255, bright_tip.green() + 60))
+        bright_tip.setBlue(min(255, bright_tip.blue() + 60))
+        bar_gradient.setColorAt(0.0, self._color)
+        bar_gradient.setColorAt(1.0, bright_tip)
+
         if self._continuous:
-            # One calm bar for the session, with quiet ticks at title changes.
-            painter.setBrush(self._color)
+            # One smooth gradient bar with a bright tip cap and quiet title ticks.
+            glow = QColor(self._color)
+            glow.setAlpha(55)
+            painter.setBrush(QBrush(glow))
+            painter.drawRoundedRect(QRectF(1, 0, width, 9), 4.5, 4.5)
+            painter.setBrush(QBrush(bar_gradient))
             painter.drawRoundedRect(QRectF(1, 2, width, 5), 2.5, 2.5)
-            tick = _color(self._tokens, "sys_color_surface", "#151920")
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(bright_tip))
+            painter.drawEllipse(QPointF(1 + width - 3, 4.5), 2.0, 2.0)
+            tick = _color(self._tokens, "sys_color_surface", "#0b3444")
             tick.setAlpha(150)
             painter.setPen(QPen(tick, 1))
             for session in self._sessions[1:]:
@@ -1055,7 +1123,7 @@ class SessionRibbon(QWidget):
                 )
             return
 
-        painter.setBrush(self._color)
+        painter.setBrush(QBrush(bar_gradient))
         for session in self._sessions:
             session_start = float(session.get("start_utc") or start)
             session_end = float(session.get("end_utc") or start)
