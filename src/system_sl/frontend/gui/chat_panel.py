@@ -68,6 +68,7 @@ load_goals = None
 from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.frontend.gui.icons import get_icon
 from system_sl.utils.i18n import tr
+from system_sl.utils.worker_threads import new_worker_thread
 
 # Lazy-loaded chatbot imports (moved to functions to avoid startup cost)
 # from system_sl.chatbot import ...
@@ -1367,6 +1368,30 @@ class _ChatWorker(QObject):
 # =============================================================================
 # CHAT PANEL
 # =============================================================================
+
+class _TaskEnrichWorker(QObject):
+    """Write an AI description for a newly created task off the GUI thread."""
+
+    finished = Signal(str, str, str)
+
+    def __init__(self, task_id: str, title: str, goal_text: str = ""):
+        super().__init__()
+        self._task_id = task_id
+        self._title = title
+        self._goal_text = goal_text
+
+    def run(self) -> None:
+        from system_sl.chatbot.task_enrichment import enrich_task_description
+
+        try:
+            outcome = enrich_task_description(
+                self._task_id, self._title, goal_text=self._goal_text
+            )
+        except Exception:
+            return
+        if outcome.status == "enriched" and outcome.description:
+            self.finished.emit(self._task_id, self._title, outcome.description)
+
 
 class _GoalWriteWorker(QObject):
     """Run goal writes off the GUI thread.
@@ -4579,6 +4604,44 @@ class ChatPanel(QWidget):
                         self._append_confirmation, f'Added "{title}" to {category}.'
                     )
                     self._record_task_confirmation(added=[(title, category)], session=session)
+                    self._maybe_enrich_added_tasks([title])
+
+    def _maybe_enrich_added_tasks(self, titles: list[str]) -> None:
+        """Start background AI descriptions for new tasks when enabled."""
+        if not titles:
+            return
+        try:
+            from system_sl.chatbot.config import load_config
+
+            if not load_config().task_enrichment_enabled:
+                return
+            from system_sl.core import load_tasks as _load_tasks
+            from system_sl.core.goals import load_goals as _load_goals
+
+            goals = {g.id: g.text for g in _load_goals()}
+        except Exception:
+            return
+        lookup = {
+            str(t.get("title", "")): t
+            for t in _load_tasks()
+            if isinstance(t, dict)
+        }
+        for title in titles:
+            task = lookup.get(title)
+            if not task or str(task.get("description") or "").strip():
+                continue
+            worker = _TaskEnrichWorker(
+                str(task["id"]), title, goals.get(task.get("goal_id"), "")
+            )
+            worker.finished.connect(self._on_task_enriched_from_chat)
+            new_worker_thread(worker).start()
+
+    def _on_task_enriched_from_chat(
+        self, task_id: str, title: str, description: str
+    ) -> None:
+        self._show_after_turn(
+            self._append_confirmation, f'AI added a description for "{title}".'
+        )
 
         self._show_next_proposal()
 
@@ -4886,6 +4949,7 @@ class ChatPanel(QWidget):
             self._show_after_turn(
                 self._append_confirmation, f"Added {added} task(s) from document."
             )
+            self._maybe_enrich_added_tasks([title for title, _ in added_tasks])
         # One summarizing note for the whole batch: which were added, which
         # were skipped in the dialog, and which failed (duplicates, save errors).
         self._record_task_confirmation(

@@ -170,6 +170,31 @@ class SystemCLI:
         else:
             self.console.print(f"[green]✓ Added '{saved['title']}'[/green]")
 
+        try:
+            from system_sl.chatbot.config import load_config
+
+            cfg = load_config()
+        except Exception:
+            cfg = None
+        if cfg is not None and getattr(cfg, "task_enrichment_enabled", False):
+            from system_sl.chatbot.task_enrichment import enrich_task_description
+
+            goal_text = (
+                goals_by_id[match.goal_id].text
+                if match.goal_id and match.goal_id in goals_by_id
+                else ""
+            )
+            with self.console.status("Writing AI task description…"):
+                outcome = enrich_task_description(
+                    saved["id"],
+                    saved["title"],
+                    goal_text=goal_text,
+                    config=cfg,
+                )
+            if outcome.status == "enriched":
+                note = " with web sources" if outcome.sources else ""
+                self.console.print(f"[cyan]✓ AI description added{note}[/cyan]")
+
     def complete_task_flow(self, ranked: list[dict]) -> None:
         if not ranked:
             self.console.print("[dim]No pending tasks to complete.[/dim]")
