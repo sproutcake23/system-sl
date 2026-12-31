@@ -13,7 +13,8 @@ import threading
 from datetime import datetime, timezone
 from typing import Optional
 
-from system_sl.intel.profile import PersonaSignal, TaskSignal, profile_context
+from system_sl.intel.profile import TaskSignal, profile_context
+from system_sl.intel.semantics import GoalSignal
 from system_sl.intel.topics import strip_html
 
 SUMMARY_KEYS = ("what_happened", "why_it_matters", "what_can_you_learn", "potential_action")
@@ -45,9 +46,10 @@ def _personalization_key(
     if not include_profile:
         return "public"
     terms = sorted({str(term) for term in (score.get("matched_terms") or [])})
+    goal = str(score.get("matched_goal") or "")
     quest = str(score.get("matched_task") or "")
     topics = sorted({str(topic) for topic in (preferred_topics or [])})
-    material = "\n".join(("|".join(terms), quest, "|".join(topics)))
+    material = "\n".join(("|".join(terms), goal, quest, "|".join(topics)))
     return hashlib.sha1(material.encode("utf-8")).hexdigest()[:10]
 
 
@@ -98,7 +100,7 @@ def fallback_summary(
     article: dict,
     *,
     score: dict | None = None,
-    persona: PersonaSignal | None = None,
+    goals: GoalSignal | None = None,
     tasks: TaskSignal | None = None,
     preferred_topics: tuple[str, ...] | list[str] = (),
 ) -> dict:
@@ -128,17 +130,17 @@ def fallback_summary(
         personalized = True
     elif matched_terms:
         why = (
-            "This matches interests in your Player Profile ("
+            "This matches your goals ("
             + ", ".join(matched_terms[:4])
-            + "). It is included because it overlaps with what you are already following."
+            + "). It is included because it overlaps with what you are working toward."
         )
         personalized = True
     elif category in topics:
         why = f"This falls under one of your selected topics: {category}."
         personalized = True
-    elif persona is not None and persona.available:
+    elif goals is not None and goals.available:
         why = (
-            "This is a general industry update rather than a direct match for your profile. "
+            "This is a general industry update rather than a direct match for your goals. "
             "It is included because it is recent and from a reliable source."
         )
     elif tasks is not None and tasks.available:
@@ -148,7 +150,7 @@ def fallback_summary(
     else:
         why = (
             "This is a general technology and industry update. It is included because it is "
-            "recent and from a reliable source, not because it matches a personal profile."
+            "recent and from a reliable source, not because it matches personal goals."
         )
 
     learn = (
@@ -245,14 +247,16 @@ class SummaryEngine:
         source = str(article.get("source_name") or "Unknown source")[:160]
         if include_profile:
             matched = ", ".join(score.get("matched_terms") or []) or "none"
+            matched_goal = score.get("matched_goal") or "none"
             matched_quest = score.get("matched_task") or "none"
             player_context = context[:MAX_PROFILE_CONTEXT] or (
-                "No persona or active quests are available."
+                "No goals or active quests are available."
             )
         else:
-            # The model endpoint is remote, so no persona, quest or topic
+            # The model endpoint is remote, so no goal, quest or topic
             # context leaves this machine.
             matched = "none"
+            matched_goal = "none"
             matched_quest = "none"
             player_context = "No player context is shared with this provider."
         return f"""You are the news analyst for THE SYSTEM, a personal progression desktop app.
@@ -267,7 +271,7 @@ details, quotes or conclusions that are not present.
 
 Return ONLY a JSON object with these keys:
 - "what_happened": 1–3 factual sentences based on the supplied material.
-- "why_it_matters": how it relates to the player's profile/quests, or why it
+- "why_it_matters": how it relates to the player's goals/quests, or why it
   matters as a general industry development. If it is not personal, say so.
 - "what_can_you_learn": useful concepts worth exploring.
 - "potential_action": one sensible next step, or "No action required".
@@ -277,7 +281,8 @@ Source: {source}
 Category: {category}
 Title: {title}
 {material}
-Matched profile terms: {matched}
+Matched goal terms: {matched}
+Matched goal: {matched_goal}
 Matched active quest: {matched_quest}
 
 PLAYER CONTEXT
@@ -286,7 +291,7 @@ PLAYER CONTEXT
 
     @staticmethod
     def _include_profile(config) -> bool:
-        """Persona/quest context may only go to a model on this machine."""
+        """Goal/quest context may only go to a model on this machine."""
         from system_sl.chatbot.config import _is_local_endpoint
 
         return _is_local_endpoint(getattr(config, "base_url", ""))
@@ -307,7 +312,9 @@ PLAYER CONTEXT
             if not parsed:
                 return None
             parsed["personalized"] = include_profile and bool(
-                score.get("matched_task") or score.get("matched_terms")
+                score.get("matched_goal")
+                or score.get("matched_task")
+                or score.get("matched_terms")
             )
             parsed["generated_by"] = "ai"
             parsed["generated_at"] = _utc_now()
@@ -329,7 +336,7 @@ PLAYER CONTEXT
         self,
         article: dict,
         *,
-        persona: PersonaSignal,
+        goals: GoalSignal,
         tasks: TaskSignal,
         preferred_topics: tuple[str, ...] | list[str] = (),
         score: dict | None = None,
@@ -343,7 +350,7 @@ PLAYER CONTEXT
         is false the factual local fallback is used.
         """
         score = score or {}
-        context = context if context is not None else profile_context(persona, tasks, preferred_topics)
+        context = context if context is not None else profile_context(goals, tasks, preferred_topics)
         content = " ".join(str(article.get("content") or "").split())
         content_status = str(
             article.get("content_status") or ("full" if content else "excerpt")
@@ -374,7 +381,7 @@ PLAYER CONTEXT
             summary = fallback_summary(
                 article,
                 score=score,
-                persona=persona,
+                goals=goals,
                 tasks=tasks,
                 preferred_topics=preferred_topics,
             )

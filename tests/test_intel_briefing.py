@@ -17,7 +17,8 @@ from tests.intel_fixtures import (
     FakeSummarizer,
     default_articles,
     make_article,
-    write_persona,
+    bag_embed,
+    write_goals,
     write_tasks,
 )
 
@@ -28,7 +29,7 @@ class BriefingTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.store = IntelStore(self.root)
-        self.persona_path = self.root / "persona.json"
+        self.goals_path = self.root / "goals.json"
         self.tasks_path = self.root / "tasks.json"
         self.completed_path = self.root / "completed_tasks.json"
         self.tasks_path.write_text("[]", encoding="utf-8")
@@ -41,8 +42,9 @@ class BriefingTests(unittest.TestCase):
             fetcher=fetcher or FakeFetcher(default_articles()),
             summarizer=summarizer or FakeSummarizer(),
             now=lambda: NOW,
-            persona_path=str(self.persona_path),
+            goals_path=str(self.goals_path),
             tasks_path=str(self.tasks_path),
+            embed_fn=bag_embed,
             completed_path=str(self.completed_path),
             sources=(SOURCE,),
             **kwargs,
@@ -55,52 +57,71 @@ class BriefingTests(unittest.TestCase):
             for entry in entries
         ]
 
-    def test_both_persona_and_tasks(self):
-        write_persona(self.persona_path)
+    def test_both_goals_and_tasks(self):
+        write_goals(self.goals_path)
         write_tasks(self.tasks_path)
         briefing = self.service().refresh(force=True)
         self.assertEqual(briefing["state"], "ok")
-        self.assertGreater(len(briefing["sections"]["persona"]), 0)
+        self.assertGreater(len(briefing["sections"]["goals"]), 0)
         self.assertGreater(len(briefing["sections"]["tasks"]), 0)
         self.assertGreater(len(briefing["sections"]["general"]), 0)
         self.assertLessEqual(len(self.all_ids(briefing)), 9)
-        self.assertTrue(briefing["meta"]["persona"])
+        self.assertTrue(briefing["meta"]["goals"])
         self.assertTrue(briefing["meta"]["tasks"])
 
-    def test_persona_only(self):
-        write_persona(self.persona_path)
+    def test_goals_only(self):
+        write_goals(self.goals_path)
         briefing = self.service().refresh(force=True)
-        self.assertGreater(len(briefing["sections"]["persona"]), 0)
+        self.assertGreater(len(briefing["sections"]["goals"]), 0)
         self.assertEqual(len(briefing["sections"]["tasks"]), 0)
         self.assertGreater(len(briefing["sections"]["general"]), 0)
         self.assertFalse(briefing["meta"]["tasks"])
+
+    def test_legacy_empty_persona_is_ignored_with_goal_system(self):
+        # Current app installs have persona.json = {} while goals live in goals.json.
+        (self.root / "persona.json").write_text("{}", encoding="utf-8")
+        write_goals(self.goals_path)
+        write_tasks(self.tasks_path)
+        briefing = self.service().refresh(force=True)
+        self.assertEqual(briefing["state"], "ok")
+        self.assertTrue(briefing["meta"]["goals"])
+        self.assertFalse(
+            any("Player Profile" in warning or "could not be read" in warning for warning in briefing["warnings"])
+        )
+
+    def test_unreadable_goals_warns_and_falls_back(self):
+        self.goals_path.write_text("{not json", encoding="utf-8")
+        briefing = self.service().refresh(force=True)
+        self.assertEqual(briefing["state"], "ok")
+        self.assertTrue(any("goals could not be read" in warning for warning in briefing["warnings"]))
+        self.assertGreater(len(briefing["sections"]["general"]), 0)
 
     def test_tasks_only(self):
         write_tasks(self.tasks_path)
         briefing = self.service().refresh(force=True)
-        self.assertEqual(len(briefing["sections"]["persona"]), 0)
+        self.assertEqual(len(briefing["sections"]["goals"]), 0)
         self.assertGreater(len(briefing["sections"]["tasks"]), 0)
         self.assertGreater(len(briefing["sections"]["general"]), 0)
-        self.assertFalse(briefing["meta"]["persona"])
+        self.assertFalse(briefing["meta"]["goals"])
 
-    def test_neither_persona_nor_tasks(self):
+    def test_neither_goals_nor_tasks(self):
         briefing = self.service().refresh(force=True)
         self.assertEqual(briefing["state"], "ok")
-        self.assertEqual(len(briefing["sections"]["persona"]), 0)
+        self.assertEqual(len(briefing["sections"]["goals"]), 0)
         self.assertEqual(len(briefing["sections"]["tasks"]), 0)
         self.assertGreater(len(briefing["sections"]["general"]), 0)
-        self.assertFalse(briefing["meta"]["persona"])
+        self.assertFalse(briefing["meta"]["goals"])
         self.assertFalse(briefing["meta"]["tasks"])
 
-    def test_incomplete_persona_still_works(self):
-        write_persona(self.persona_path, [("Python AI", 3), ("", 1)])
+    def test_single_goal_still_works(self):
+        write_goals(self.goals_path, [("Python AI", 3)])
         briefing = self.service().refresh(force=True)
-        self.assertTrue(briefing["meta"]["persona"])
-        self.assertFalse(briefing["meta"]["persona_complete"])
+        self.assertTrue(briefing["meta"]["goals"])
+        self.assertEqual(briefing["meta"]["goal_count"], 1)
         self.assertEqual(briefing["state"], "ok")
 
     def test_all_tasks_completed(self):
-        write_persona(self.persona_path)
+        write_goals(self.goals_path)
         write_tasks(self.tasks_path, [])
         self.completed_path.write_text(
             '[{"title": "Build an AI chatbot", "completed_at": "2026-11-11"}]',
@@ -111,7 +132,7 @@ class BriefingTests(unittest.TestCase):
         self.assertFalse(briefing["meta"]["tasks"])
 
     def test_expired_tasks_are_ignored(self):
-        write_persona(self.persona_path)
+        write_goals(self.goals_path)
         expired = (NOW - timedelta(days=90)).date().isoformat()
         self.tasks_path.write_text(
             f'[{{"title": "Build an AI chatbot", "deadline": "{expired}", "category": "general"}}]',
@@ -122,7 +143,7 @@ class BriefingTests(unittest.TestCase):
         self.assertFalse(briefing["meta"]["tasks"])
 
     def test_overdue_task_still_counts_as_active(self):
-        write_persona(self.persona_path)
+        write_goals(self.goals_path)
         overdue = (NOW - timedelta(days=3)).date().isoformat()
         self.tasks_path.write_text(
             f'[{{"title": "Build an AI chatbot", "deadline": "{overdue}", "category": "general"}}]',
@@ -133,14 +154,37 @@ class BriefingTests(unittest.TestCase):
         self.assertEqual(briefing["meta"]["task_count"], 1)
 
     def test_no_relevant_news_falls_back_to_general(self):
-        write_persona(self.persona_path)
+        write_goals(self.goals_path)
         gardening = [
             make_article("g1", "Autumn gardening guide", "Plant bulbs before winter.", "General Technology"),
             make_article("g2", "Community garden opens", "A new garden opens downtown.", "General Technology"),
         ]
         briefing = self.service(FakeFetcher(gardening)).refresh(force=True)
-        self.assertEqual(len(briefing["sections"]["persona"]), 0)
+        self.assertEqual(len(briefing["sections"]["goals"]), 0)
         self.assertGreater(len(briefing["sections"]["general"]), 0)
+
+    def test_plan_sources_uses_active_goals(self):
+        write_goals(self.goals_path)
+        seen = []
+
+        def llm(prompt):
+            seen.append(prompt)
+            return '{"domains": [{"domain": "newblog.example", "reason": "AI", "goal": "Python AI"}]}'
+
+        def discover(url):
+            return {
+                "url": "https://newblog.example/feed.xml",
+                "homepage": "https://newblog.example",
+                "title": "New Blog",
+                "item_count": 2,
+            }
+
+        service = self.service()
+        plan = service.plan_sources(force=True, llm_invoke=llm, discover_fn=discover)
+        self.assertTrue(seen)
+        self.assertIn("Python AI machine learning", seen[0])
+        self.assertEqual(plan["domains"][0]["domain"], "newblog.example")
+        self.assertEqual(plan["domains"][0]["payload"]["url"], "https://newblog.example/feed.xml")
 
     def test_sources_fail_uses_cache(self):
         cached = default_articles()[:3]
@@ -156,7 +200,7 @@ class BriefingTests(unittest.TestCase):
             "date": "2026-11-12",
             "generated_at": "2026-11-12T07:00:00+00:00",
             "state": "ok",
-            "sections": {"persona": [], "tasks": [], "general": [{"article": {"id": "x", "title": "Cached"}}]},
+            "sections": {"goals": [], "tasks": [], "general": [{"article": {"id": "x", "title": "Cached"}}]},
             "warnings": [],
             "meta": {},
         }
@@ -177,7 +221,7 @@ class BriefingTests(unittest.TestCase):
         self.assertEqual(self.all_ids(briefing), [])
 
     def test_llm_failure_uses_fallback(self):
-        write_persona(self.persona_path)
+        write_goals(self.goals_path)
         briefing = self.service(summarizer=FakeSummarizer(fail=True)).refresh(force=True)
         entries = [entry for entries in briefing["sections"].values() for entry in entries]
         self.assertTrue(entries)

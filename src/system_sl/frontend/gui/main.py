@@ -573,6 +573,7 @@ class MainWindow(QMainWindow):
 
             intel_page = DailyIntelWindow(self.intel_service, parent=self)
             intel_page.tasks_requested.connect(self.open_tasks_window)
+            intel_page.goals_requested.connect(self.open_goals_window)
             intel_page.settings_requested.connect(lambda: self.open_settings())
             return intel_page
 

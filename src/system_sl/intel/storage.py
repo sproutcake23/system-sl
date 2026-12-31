@@ -37,6 +37,9 @@ DEFAULT_CONFIG: dict = {
     "extract_full_articles": True,
     "max_extractions_per_run": 6,
     "story_clustering": True,
+    "exploration_percent": 12,
+    "goal_sources_enabled": True,
+    "goal_source_remote_consent": False,
     "last_fetch": None,
     "last_updated": None,
 }
@@ -47,6 +50,7 @@ DEFAULT_FEEDBACK: dict = {
     "version": 1,
     "articles": {},
     "topics": {},
+    "blocks": {},
     "events": [],
     "updated_at": None,
 }
@@ -107,6 +111,7 @@ class IntelStore:
         self.sources_path = self.data_dir / SOURCES_FILENAME
         self.source_state_path = self.data_dir / SOURCE_STATE_FILENAME
         self.content_path = self.data_dir / CONTENT_FILENAME
+        self.source_plan_path = self.data_dir / "intel_source_plan.json"
 
     # ------------------------------------------------------------------
     # Low-level JSON helpers
@@ -187,6 +192,15 @@ class IntelStore:
                 config["max_extractions_per_run"] = 6
             config["extract_full_articles"] = config.get("extract_full_articles") is not False
             config["story_clustering"] = config.get("story_clustering") is not False
+            try:
+                percent = int(round(float(config.get("exploration_percent", 12))))
+            except (TypeError, ValueError):
+                percent = 12
+            config["exploration_percent"] = max(10, min(15, percent))
+            config["goal_sources_enabled"] = config.get("goal_sources_enabled") is not False
+            config["goal_source_remote_consent"] = (
+                config.get("goal_source_remote_consent") is True
+            )
 
             for key in ("last_fetch", "last_updated"):
                 if config.get(key) is not None and not isinstance(config.get(key), str):
@@ -373,6 +387,7 @@ class IntelStore:
             "version": 1,
             "articles": raw.get("articles") if isinstance(raw.get("articles"), dict) else {},
             "topics": raw.get("topics") if isinstance(raw.get("topics"), dict) else {},
+            "blocks": raw.get("blocks") if isinstance(raw.get("blocks"), dict) else {},
             "events": raw.get("events") if isinstance(raw.get("events"), list) else [],
             "updated_at": raw.get("updated_at") if isinstance(raw.get("updated_at"), str) else None,
         }
@@ -392,10 +407,19 @@ class IntelStore:
             if state.get(key)
         }
 
-    def record_feedback(self, article_id: str, action: str, *, topic: str | None = None) -> dict:
+    def record_feedback(
+        self,
+        article_id: str,
+        action: str,
+        *,
+        topic: str | None = None,
+        block: str | None = None,
+    ) -> dict:
         """Record one player action and return the updated feedback payload."""
         if not article_id or action not in VALID_ACTIONS:
             return self.load_feedback()
+
+        from system_sl.intel.semantics import OPPOSITE_BLOCK, bump_block
 
         with self._lock:
             feedback = self.load_feedback()
@@ -410,12 +434,28 @@ class IntelStore:
                     _bump_topic(feedback, topic, 1 if state["liked"] else -1)
                 if state["liked"]:
                     state["disliked"] = False
+                    if block:
+                        bump_block(feedback, block, 1.0)
+                elif block:
+                    bump_block(feedback, block, -1.0)
             elif action == "dislike":
                 state["disliked"] = not bool(state.get("disliked"))
                 if topic:
                     _bump_topic(feedback, topic, -1 if state["disliked"] else 1)
                 if state["disliked"]:
                     state["liked"] = False
+                    if block:
+                        bump_block(feedback, block, -1.0)
+                        opposite = OPPOSITE_BLOCK.get(block)
+                        if opposite:
+                            bump_block(feedback, opposite, 1.0)
+                elif block:
+                    opposite = OPPOSITE_BLOCK.get(block)
+                    bump_block(feedback, block, 1.0)
+                    if opposite:
+                        bump_block(feedback, opposite, -1.0)
+            if block:
+                state["block"] = block
             elif action == "save":
                 state["saved"] = not bool(state.get("saved"))
             elif action == "known":
@@ -452,6 +492,30 @@ class IntelStore:
             feedback["updated_at"] = _utc_now()
             self.save_feedback(feedback)
             return feedback
+
+    # ------------------------------------------------------------------
+    # Goal-driven source plan
+    # ------------------------------------------------------------------
+
+    def load_source_plan(self) -> dict:
+        raw = self._load(
+            self.source_plan_path,
+            {"version": 1, "generated_at": None, "domains": []},
+        )
+        if isinstance(raw, dict):
+            raw.setdefault("domains", [])
+            return raw
+        return {"version": 1, "generated_at": None, "domains": []}
+
+    def save_source_plan(self, plan: dict) -> bool:
+        return self._save(
+            self.source_plan_path,
+            {
+                "version": 1,
+                "updated_at": _utc_now(),
+                **(plan if isinstance(plan, dict) else {}),
+            },
+        )
 
     # ------------------------------------------------------------------
     # Summary cache

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,23 +22,46 @@ SOURCE = NewsSource(
 )
 
 
-def write_persona(path: Path, answers: list[tuple[str, int]] | None = None) -> None:
-    if answers is None:
-        answers = [
+def bag_embed(text: str, dim: int = 512) -> list[float]:
+    """Deterministic keyword embedder for tests (never loads MiniLM)."""
+    vector = [0.0] * dim
+    stop = {"and", "or", "of", "to", "a", "in", "for", "with", "the", "on", "an"}
+    for word in str(text).lower().split():
+        word = "".join(ch for ch in word if ch.isalnum())
+        if not word or word in stop:
+            continue
+        index = int(hashlib.md5(word.encode()).hexdigest(), 16) % dim
+        vector[index] += 1.0
+    norm = sum(value * value for value in vector) ** 0.5
+    return [value / norm for value in vector] if norm else vector
+
+
+def write_goals(path: Path, goals: list[tuple[str, int]] | None = None) -> None:
+    """Write a current-schema ``goals.json`` (atomic goals with vectors)."""
+    if goals is None:
+        goals = [
             ("Python AI machine learning", 3),
             ("build software APIs and developer tools", 2),
         ]
-    responses = [
-        {
-            "question_id": index + 1,
-            "category": "SKILLS",
-            "question": "Question",
-            "answer": answer,
-            "impact": impact,
-        }
-        for index, (answer, impact) in enumerate(answers)
-    ]
-    path.write_text(json.dumps({"version": "1.0", "responses": responses}), encoding="utf-8")
+    entries = []
+    for index, (text, impact) in enumerate(goals):
+        entries.append(
+            {
+                "id": f"goal-{index + 1}",
+                "text": text,
+                "vector": bag_embed(text),
+                "impact": impact,
+                "created_at": NOW.date().isoformat(),
+                "plan_window_days": None,
+                "progress_window_days": None,
+                "snooze_until": None,
+                "last_reminded_at": None,
+            }
+        )
+    path.write_text(
+        json.dumps({"model_name": "all-MiniLM-L6-v2", "goals": entries}),
+        encoding="utf-8",
+    )
 
 
 def write_tasks(path: Path, titles: list[str] | None = None) -> None:
@@ -251,7 +275,7 @@ class FakeSummarizer:
         return fallback_summary(
             article,
             score=kwargs.get("score"),
-            persona=kwargs.get("persona"),
+            goals=kwargs.get("goals"),
             tasks=kwargs.get("tasks"),
             preferred_topics=kwargs.get("preferred_topics", ()),
         )

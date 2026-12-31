@@ -41,9 +41,18 @@ from system_sl.intel.topics import TOPICS
 from system_sl.services.intel_scheduler import IntelRefreshWorker
 
 SECTION_META = (
-    ("persona", "01", "Relevant to Your Journey", "Intelligence aligned with your Player Profile and long-term goals."),
+    ("goals", "01", "Relevant to Your Journey", "Intelligence aligned with your active goals and long-term direction."),
     ("tasks", "02", "Relevant to Your Active Quests", "Developments connected to the work currently on your board."),
     ("general", "03", "Beyond Your Horizon", "Important discoveries and industry shifts worth knowing, even outside your path."),
+)
+
+# Four semantic blocks replace the legacy three sections when a briefing has
+# them. Each block is an intersection of goal alignment and technicality.
+BLOCK_SECTION_META = (
+    ("aligned_technical", "01", "Aligned · Technical", "Matches your goals or work, and is technical."),
+    ("aligned_nontechnical", "02", "Aligned · Non-technical", "Matches your goals or work, outside technical fields."),
+    ("exploring_technical", "03", "Exploring · Technical", "Outside your goals for now, but technical and worth exploring."),
+    ("exploring_nontechnical", "04", "Exploring · Non-technical", "Wider horizon: non-technical developments beyond your path."),
 )
 
 CONTENT_STATUS_META = {
@@ -173,6 +182,25 @@ class ArticleCard(QFrame):
             )
             root.addWidget(status_label)
 
+        badges: list[str] = []
+        block_label = _clean(self.score.get("block_label") or self.entry.get("block"))
+        if block_label:
+            badges.append(block_label)
+        goal_fit = self.score.get("goal_fit")
+        matched_goal = _clean(self.score.get("matched_goal"))
+        try:
+            fit_value = float(goal_fit or 0)
+        except (TypeError, ValueError):
+            fit_value = 0.0
+        if matched_goal and fit_value > 0:
+            badges.append(f"{fit_value:.0f}% goal fit")
+        if self.article.get("outside_domains"):
+            badges.append("OUTSIDE YOUR DOMAINS")
+        if badges:
+            root.addWidget(_label("  ·  ".join(badges), "intelBadge"))
+        if matched_goal:
+            root.addWidget(_label(f"Matched goal: {matched_goal}", "intelMeta"))
+
         self._add_block(root, "WHAT HAPPENED", _clean(self.summary.get("what_happened")), "intelBody")
         self._add_block(root, "WHY IT MATTERS", _clean(self.summary.get("why_it_matters")), "intelWhy")
         self._add_block(root, "WHAT YOU CAN LEARN", _clean(self.summary.get("what_can_you_learn")), "intelBody")
@@ -219,8 +247,8 @@ class ArticleCard(QFrame):
 
         state = self.service.feedback_state(self.article.get("id", "")) if self.article.get("id") else {}
         for action, label, icon, tooltip in (
-            ("like", "Like", "like", "More stories like this"),
-            ("dislike", "Dislike", "dislike", "Fewer stories like this"),
+            ("like", "Like", "like", "More stories in this block (like this)"),
+            ("dislike", "Dislike", "dislike", "Fewer in this block; show the opposite block instead"),
             ("save", "Save", "save", "Save for later"),
             ("known", "Known", "known", "Mark as already known"),
         ):
@@ -389,7 +417,7 @@ class IntelPreferencesDialog(QDialog):
         root.setSpacing(10)
 
         intro = _label(
-            "Choose what the SYSTEM should watch. Personalization from your Player Profile and active quests "
+            "Choose what the SYSTEM should watch. Personalization from your active goals and quests "
             "is optional; general discovery works on its own.",
             "intelMeta",
         )
@@ -401,7 +429,7 @@ class IntelPreferencesDialog(QDialog):
         self.ai_summaries_check = QCheckBox("Use AI summaries")
         self.ai_summaries_check.setToolTip(
             "Send article text to your configured chatbot provider for a written summary.\n"
-            "Persona and quest context is only sent when the provider runs on this machine."
+            "Goal and quest context is only sent when the provider runs on this machine."
         )
         root.addWidget(self.ai_summaries_check)
         root.addWidget(
@@ -411,6 +439,53 @@ class IntelPreferencesDialog(QDialog):
                 "intelMeta",
             )
         )
+
+        exploration_row = QHBoxLayout()
+        exploration_row.addWidget(_label("Outside-domain exploration", "intelMeta"))
+        self.exploration_spin = QSpinBox()
+        self.exploration_spin.setRange(10, 15)
+        self.exploration_spin.setSuffix("%")
+        self.exploration_spin.setValue(12)
+        self.exploration_spin.setToolTip(
+            "Share of the briefing reserved for sources outside the ones you follow (10-15%)."
+        )
+        exploration_row.addWidget(self.exploration_spin)
+        exploration_row.addStretch(1)
+        root.addLayout(exploration_row)
+
+        self.goal_remote_check = QCheckBox(
+            "Allow sending goal titles to the configured remote LLM when picking sources"
+        )
+        self.goal_remote_check.setToolTip(
+            "Local LLMs are always allowed. Remote providers only receive goal/work titles, "
+            "never browsing activity."
+        )
+        root.addWidget(self.goal_remote_check)
+
+        goal_row = QHBoxLayout()
+        goal_row.addWidget(_label("Goal-based sources", "settingsHeading"))
+        goal_row.addStretch(1)
+        pick_button = QPushButton("Pick sources from goals")
+        pick_button.setObjectName("intelAction")
+        pick_button.setIcon(get_icon("success"))
+        pick_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        pick_button.clicked.connect(self._pick_goal_sources)
+        goal_row.addWidget(pick_button)
+        root.addLayout(goal_row)
+
+        self.plan_label = _label("", "intelMeta")
+        root.addWidget(self.plan_label)
+
+        suggest_row = QHBoxLayout()
+        self.suggest_edit = QLineEdit()
+        self.suggest_edit.setPlaceholderText("Suggest a source: feed URL, domain or publication name")
+        suggest_row.addWidget(self.suggest_edit, stretch=1)
+        suggest_button = QPushButton("Suggest")
+        suggest_button.setObjectName("intelAction")
+        suggest_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        suggest_button.clicked.connect(self._suggest_source)
+        suggest_row.addWidget(suggest_button)
+        root.addLayout(suggest_row)
 
         root.addWidget(_label("Preferred topics", "settingsHeading"))
         topics_grid = QGridLayout()
@@ -535,6 +610,63 @@ class IntelPreferencesDialog(QDialog):
             self._rebuild_sources()
             self._reload()
 
+    def _pick_goal_sources(self) -> None:
+        try:
+            plan = self.service.plan_sources(force=True)
+        except Exception as exc:  # noqa: BLE001 - planning must never crash the dialog
+            QMessageBox.warning(self, "Could not pick sources", str(exc))
+            return
+        domains = plan.get("domains") if isinstance(plan, dict) else []
+        added = plan.get("added") if isinstance(plan, dict) else []
+        skipped = str(plan.get("skipped") or "") if isinstance(plan, dict) else ""
+        if not domains and skipped:
+            QMessageBox.information(self, "Goal-based sources", f"No domains picked ({skipped}).")
+        self._rebuild_sources()
+        self._reload()
+
+    def _suggest_source(self) -> None:
+        query = self.suggest_edit.text().strip()
+        if not query:
+            return
+        try:
+            result = self.service.suggest_source(query)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Could not resolve suggestion", str(exc))
+            return
+        if not result or not isinstance(result.get("payload"), dict):
+            QMessageBox.information(
+                self,
+                "Source not found",
+                "Could not resolve that to a working RSS/Atom feed. Try a feed URL or domain.",
+            )
+            return
+        try:
+            self.service.add_source(result["payload"])
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Could not add source", str(exc))
+            return
+        self.suggest_edit.clear()
+        self._rebuild_sources()
+        self._reload()
+
+    def _show_plan(self) -> None:
+        try:
+            plan = self.service.store.load_source_plan()
+        except Exception:
+            plan = {}
+        domains = plan.get("domains") if isinstance(plan, dict) else []
+        lines = []
+        for item in domains[:6] if isinstance(domains, list) else []:
+            if not isinstance(item, dict):
+                continue
+            status = "added" if item.get("source_id") else "no feed found"
+            reason = str(item.get("reason") or "").strip()
+            lines.append(
+                f"{item.get('domain', '')} ({status})" + (f" — {reason}" if reason else "")
+            )
+        self.plan_label.setText("\n".join(lines))
+        self.plan_label.setVisible(bool(lines))
+
     def _remove_source(self, source_id: str) -> None:
         answer = QMessageBox.question(
             self,
@@ -558,6 +690,9 @@ class IntelPreferencesDialog(QDialog):
         config = self.service.get_config()
         self.enabled_check.setChecked(bool(config.get("enabled", False)))
         self.ai_summaries_check.setChecked(bool(config.get("ai_summaries", False)))
+        self.exploration_spin.setValue(int(config.get("exploration_percent", 12)))
+        self.goal_remote_check.setChecked(bool(config.get("goal_source_remote_consent", False)))
+        self._show_plan()
         preferred = set(config.get("preferred_topics", []))
         for topic, check in self._topic_checks.items():
             check.setChecked(topic in preferred)
@@ -568,6 +703,8 @@ class IntelPreferencesDialog(QDialog):
     def _save(self) -> None:
         self.service.set_enabled(self.enabled_check.isChecked())
         self.service.set_ai_summaries(self.ai_summaries_check.isChecked())
+        self.service.set_exploration_percent(self.exploration_spin.value())
+        self.service.set_goal_source_remote_consent(self.goal_remote_check.isChecked())
         self.service.set_preferred_topics(
             [topic for topic, check in self._topic_checks.items() if check.isChecked()]
         )
@@ -580,7 +717,7 @@ class IntelPreferencesDialog(QDialog):
             self,
             "Reset News Preferences",
             "Clear your likes, dislikes, saved articles and topic choices?\n"
-            "Your Player Profile and quests will not be changed.",
+            "Your goals and quests will not be changed.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -593,6 +730,7 @@ class DailyIntelWindow(QWidget):
     """Main Daily Intel window."""
 
     tasks_requested = Signal()
+    goals_requested = Signal()
     settings_requested = Signal()
     enabled_changed = Signal(bool)
 
@@ -669,11 +807,16 @@ class DailyIntelWindow(QWidget):
         suggestion_layout.setSpacing(8)
         self.suggestion_label = _label("", "intelSuggestionText")
         suggestion_layout.addWidget(self.suggestion_label, stretch=1)
-        quests_button = QPushButton("Open Quests")
-        quests_button.setObjectName("intelAction")
-        quests_button.setIcon(get_icon("tasks"))
-        quests_button.clicked.connect(self.tasks_requested.emit)
-        suggestion_layout.addWidget(quests_button)
+        self.goals_button = QPushButton("Open Goals")
+        self.goals_button.setObjectName("intelAction")
+        self.goals_button.setIcon(get_icon("success"))
+        self.goals_button.clicked.connect(self.goals_requested.emit)
+        suggestion_layout.addWidget(self.goals_button)
+        self.quests_button = QPushButton("Open Quests")
+        self.quests_button.setObjectName("intelAction")
+        self.quests_button.setIcon(get_icon("tasks"))
+        self.quests_button.clicked.connect(self.tasks_requested.emit)
+        suggestion_layout.addWidget(self.quests_button)
         self.suggestion.setVisible(False)
         root.addWidget(self.suggestion)
 
@@ -824,10 +967,18 @@ class DailyIntelWindow(QWidget):
         else:
             self.warning_label.setVisible(False)
 
-        sections = briefing.get("sections") if isinstance(briefing.get("sections"), dict) else {}
-        entries_by_section = {
-            key: self._visible_entries(sections.get(key, [])) for key, _, _, _ in SECTION_META
-        }
+        blocks = briefing.get("blocks") if isinstance(briefing.get("blocks"), dict) else None
+        if blocks:
+            section_meta = BLOCK_SECTION_META
+            entries_by_section = {
+                key: self._visible_entries(blocks.get(key, [])) for key, _, _, _ in section_meta
+            }
+        else:
+            sections = briefing.get("sections") if isinstance(briefing.get("sections"), dict) else {}
+            section_meta = SECTION_META
+            entries_by_section = {
+                key: self._visible_entries(sections.get(key, [])) for key, _, _, _ in section_meta
+            }
         total = sum(len(entries) for entries in entries_by_section.values())
         if total == 0:
             message = "No suitable intelligence found for your current preferences."
@@ -843,7 +994,7 @@ class DailyIntelWindow(QWidget):
         self.state_actions.setVisible(False)
         self.scroll.setVisible(True)
 
-        for key, number, title, subtitle in SECTION_META:
+        for key, number, title, subtitle in section_meta:
             entries = entries_by_section.get(key, [])
             if not entries:
                 continue
@@ -888,19 +1039,21 @@ class DailyIntelWindow(QWidget):
 
     def _update_suggestion(self, meta: dict) -> None:
         meta = meta if isinstance(meta, dict) else {}
-        has_persona = bool(meta.get("persona"))
+        has_goals = bool(meta.get("goals"))
         has_tasks = bool(meta.get("tasks"))
-        if has_persona and has_tasks:
+        if has_goals and has_tasks:
             self.suggestion.setVisible(False)
             return
 
-        if not has_persona and not has_tasks:
-            text = "Add your persona and active quests to receive personalized intelligence."
-        elif not has_persona:
-            text = "Add your persona to align this briefing with your long-term goals."
+        if not has_goals and not has_tasks:
+            text = "Add goals and active quests to receive personalized intelligence."
+        elif not has_goals:
+            text = "Add goals to align this briefing with your long-term direction."
         else:
             text = "Add active quests to connect intelligence to the work in front of you."
         self.suggestion_label.setText(text)
+        self.goals_button.setVisible(not has_goals)
+        self.quests_button.setVisible(not has_tasks)
         self.suggestion.setVisible(True)
 
     # ------------------------------------------------------------------

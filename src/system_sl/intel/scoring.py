@@ -4,10 +4,12 @@ The initial formula is::
 
     R = 0.40P + 0.30T + 0.15F + 0.10S + 0.05N
 
-P, T, F, S and N are all 0–100. When the player has no persona or no active
-quests, the unavailable component is dropped and the remaining weights are
-renormalized. A missing profile therefore does not lower every article's score;
-it simply stops being part of the decision.
+P, T, F, S and N are all 0–100. P is goal relevance derived from the active
+goals in the goal system (lexical topics + semantic cosine), T is active-quest
+relevance. When there are no goals or no active quests, the unavailable
+component is dropped and the remaining weights are renormalized. Missing
+information therefore does not lower every article's score; it simply stops
+being part of the decision.
 """
 
 from __future__ import annotations
@@ -16,12 +18,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
-from system_sl.intel.profile import PersonaSignal, TaskSignal, matched_task
+from system_sl.intel.profile import TaskSignal, matched_task
+from system_sl.intel.semantics import GoalSignal
 from system_sl.intel.sources import parse_published, title_similarity
 from system_sl.intel.topics import HIGH_IMPACT_TOPICS, terms, topic_preference
 
 BASE_WEIGHTS = {"P": 0.40, "T": 0.30, "F": 0.15, "S": 0.10, "N": 0.05}
-PERSONA_THRESHOLD = 30.0
+GOAL_THRESHOLD = 30.0
 TASK_THRESHOLD = 30.0
 SIMILARITY_THRESHOLD = 0.84
 
@@ -41,8 +44,16 @@ class ArticleScore:
     reasons: list[str] = field(default_factory=list)
     matched_terms: list[str] = field(default_factory=list)
     matched_task: str | None = None
+    goal_fit: float = 0.0
+    matched_goal: str | None = None
+    alignment: str = "exploring"
+    technical_score: float = 50.0
+    is_technical: bool = False
+    block: str = "exploring_nontechnical"
 
     def as_dict(self) -> dict:
+        from system_sl.intel.semantics import BLOCK_LABELS
+
         return {
             "P": round(self.P, 2),
             "T": round(self.T, 2),
@@ -54,13 +65,20 @@ class ArticleScore:
             "reasons": list(self.reasons),
             "matched_terms": list(self.matched_terms),
             "matched_task": self.matched_task,
+            "goal_fit": round(self.goal_fit, 1),
+            "matched_goal": self.matched_goal,
+            "alignment": self.alignment,
+            "technical_score": round(self.technical_score, 1),
+            "is_technical": self.is_technical,
+            "block": self.block,
+            "block_label": BLOCK_LABELS.get(self.block, self.block),
         }
 
 
-def normalized_weights(has_persona: bool, has_tasks: bool) -> dict[str, float]:
+def normalized_weights(has_goals: bool, has_tasks: bool) -> dict[str, float]:
     """Drop unavailable components and normalize the rest to 1.0."""
     weights = dict(BASE_WEIGHTS)
-    if not has_persona:
+    if not has_goals:
         weights.pop("P")
     if not has_tasks:
         weights.pop("T")
@@ -94,13 +112,13 @@ def _keyword_component(article_terms: set[str], profile: dict[str, float], scale
     return score, labels
 
 
-def _category_matches(article: dict, persona: PersonaSignal, tasks: TaskSignal) -> tuple[bool, bool]:
+def _category_matches(article: dict, goals: GoalSignal, tasks: TaskSignal) -> tuple[bool, bool]:
     category = article.get("category")
-    persona_match = bool(category and category in persona.topics)
+    goal_match = bool(category and category in goals.topics)
     task_match = any(
         task.get("category") and task.get("category") == category for task in (tasks.tasks if tasks.available else [])
     )
-    return persona_match, task_match
+    return goal_match, task_match
 
 
 def freshness_score(article: dict, now: datetime, reliability: int) -> float:
@@ -236,7 +254,7 @@ def feedback_adjustment(article: dict, feedback: dict | None) -> tuple[float, bo
 
 def score_article(
     article: dict,
-    persona: PersonaSignal,
+    goals: GoalSignal,
     tasks: TaskSignal,
     *,
     preferred_topics: Iterable[str] = (),
@@ -244,6 +262,8 @@ def score_article(
     now: Optional[datetime] = None,
     history_ids: Iterable[str] = (),
     history_titles: Iterable[str] = (),
+    semantic: dict | None = None,
+    block_affinity: float = 0.0,
 ) -> ArticleScore:
     """Score one article against the available player signals."""
     now = now or datetime.now(timezone.utc)
@@ -251,16 +271,16 @@ def score_article(
         now = now.replace(tzinfo=timezone.utc)
 
     article_terms = _article_terms(article)
-    persona_score, persona_terms = _keyword_component(article_terms, persona.keywords if persona.available else {})
+    goal_score, goal_terms = _keyword_component(article_terms, goals.keywords if goals.has_goals else {})
     task_score, task_terms = _keyword_component(article_terms, tasks.keywords if tasks.available else {}, scale=30.0)
-    persona_category, task_category = _category_matches(article, persona, tasks)
+    goal_category, task_category = _category_matches(article, goals, tasks)
 
     reasons: list[str] = []
-    if persona.available and persona_category:
-        persona_score = min(100.0, persona_score + 20.0)
-        reasons.append(f"Aligns with your profile topic: {article.get('category')}")
-    elif persona_terms:
-        reasons.append("Matches your profile: " + ", ".join(persona_terms))
+    if goals.has_goals and goal_category:
+        goal_score = min(100.0, goal_score + 20.0)
+        reasons.append(f"Aligns with your goal topics: {article.get('category')}")
+    elif goal_terms:
+        reasons.append("Matches your goals: " + ", ".join(goal_terms))
 
     matched_quest = matched_task(tasks, article_terms) if tasks.available else None
     if tasks.available and task_category:
@@ -303,14 +323,38 @@ def score_article(
     elif novelty <= 50:
         reasons.append("Similar story seen recently")
 
-    weights = normalized_weights(persona.available, tasks.available)
+    weights = normalized_weights(goals.has_goals, tasks.available)
     final = (
-        weights.get("P", 0.0) * persona_score
+        weights.get("P", 0.0) * goal_score
         + weights.get("T", 0.0) * task_score
         + weights.get("F", 0.0) * freshness
         + weights.get("S", 0.0) * reliability
         + weights.get("N", 0.0) * novelty
     )
+
+    semantic = semantic if isinstance(semantic, dict) else {}
+    goal_fit = float(semantic.get("goal_fit") or 0.0)
+    matched_goal = semantic.get("matched_goal") or None
+    alignment = str(semantic.get("alignment") or "exploring")
+    technical_score = float(semantic.get("technical_score") or 50.0)
+    is_technical = bool(semantic.get("is_technical"))
+    block = str(semantic.get("block") or "exploring_nontechnical")
+
+    if semantic.get("method") in ("embedding", "lexical") and matched_goal:
+        # Semantic goal/work alignment becomes the strongest single signal.
+        final = 0.70 * final + 0.30 * goal_fit
+    if alignment == "aligned" and matched_goal:
+        reasons.append(f"Aligned with goal: {matched_goal} ({goal_fit:.0f}% fit)")
+    elif semantic.get("method") in ("embedding", "lexical"):
+        reasons.append(f"Exploring beyond your goals ({goal_fit:.0f}% fit)")
+    if is_technical:
+        reasons.append("Technical topic")
+    if block_affinity:
+        final += block_affinity * 8.0
+        if block_affinity > 0:
+            reasons.append("More stories from a block you liked")
+        else:
+            reasons.append("Shown from the opposite block after your dislikes")
 
     delta, hidden = feedback_adjustment(article, feedback)
     final = max(0.0, min(100.0, final + delta + interest_bonus))
@@ -323,7 +367,7 @@ def score_article(
 
     score = ArticleScore(
         article=article,
-        P=persona_score,
+        P=goal_score,
         T=task_score,
         F=freshness,
         S=float(reliability),
@@ -331,8 +375,14 @@ def score_article(
         R=final,
         hard_negative=hidden,
         reasons=reasons[:5],
-        matched_terms=persona_terms[:4],
+        matched_terms=goal_terms[:4],
         matched_task=matched_quest,
+        goal_fit=goal_fit,
+        matched_goal=matched_goal,
+        alignment=alignment,
+        technical_score=technical_score,
+        is_technical=is_technical,
+        block=block,
     )
     return score
 
@@ -379,29 +429,31 @@ def _take(
 
 
 def select_briefing(
-    scores: Iterable[ArticleScore],
+    scores: list[ArticleScore],
     *,
-    has_persona: bool,
+    has_goals: bool,
     has_tasks: bool,
     max_articles: int = 9,
+    exploration_percent: float = 0.0,
+    enabled_source_ids: Iterable[str] | None = None,
 ) -> dict[str, list[dict]]:
     """Pick a balanced briefing without filling sections with weak matches."""
     candidates = [score for score in scores if not score.hard_negative]
     candidates.sort(key=lambda item: (item.R, item.F), reverse=True)
 
-    if has_persona and has_tasks:
-        persona_target = max(1, round(max_articles * 0.45))
+    if has_goals and has_tasks:
+        goal_target = max(1, round(max_articles * 0.45))
         task_target = max(1, round(max_articles * 0.35))
-    elif has_persona:
-        persona_target = max(1, round(max_articles * 0.65))
+    elif has_goals:
+        goal_target = max(1, round(max_articles * 0.65))
         task_target = 0
     elif has_tasks:
-        persona_target = 0
+        goal_target = 0
         task_target = max(1, round(max_articles * 0.65))
     else:
-        persona_target = 0
+        goal_target = 0
         task_target = 0
-    general_target = max(0, max_articles - persona_target - task_target)
+    general_target = max(0, max_articles - goal_target - task_target)
 
     used_ids: set[str] = set()
     used_titles: list[str] = []
@@ -420,22 +472,22 @@ def select_briefing(
     else:
         max_per_source = None
 
-    persona_candidates = [
-        score for score in candidates if has_persona and score.P >= PERSONA_THRESHOLD
+    goal_candidates = [
+        score for score in candidates if has_goals and score.P >= GOAL_THRESHOLD
     ]
     task_candidates = [
         score for score in candidates if has_tasks and score.T >= TASK_THRESHOLD
     ]
 
-    persona = _take(
-        persona_candidates,
-        persona_target,
+    goal_entries = _take(
+        goal_candidates,
+        goal_target,
         used_ids,
         used_titles,
         source_counts=source_counts,
         max_per_source=max_per_source,
     )
-    tasks = _take(
+    task_entries = _take(
         task_candidates,
         task_target,
         used_ids,
@@ -446,12 +498,12 @@ def select_briefing(
 
     # General discovery prefers stories that are not already personal. It has
     # no relevance threshold: general news should exist even for a brand-new
-    # player with no profile.
+    # player with no goals.
     general_pool = sorted(
         candidates,
-        key=lambda item: (item.P >= PERSONA_THRESHOLD or item.T >= TASK_THRESHOLD, -item.R, -item.F),
+        key=lambda item: (item.P >= GOAL_THRESHOLD or item.T >= TASK_THRESHOLD, -item.R, -item.F),
     )
-    general = _take(
+    general_entries = _take(
         general_pool,
         general_target,
         used_ids,
@@ -462,17 +514,17 @@ def select_briefing(
 
     # Shortfalls can be filled with additional strong matches in their own
     # sections, never by lowering the general section's quality or duplicating.
-    remaining = max_articles - len(persona) - len(tasks) - len(general)
-    if remaining > 0 and has_persona:
+    remaining = max_articles - len(goal_entries) - len(task_entries) - len(general_entries)
+    if remaining > 0 and has_goals:
         extra = _take(
-            persona_candidates,
+            goal_candidates,
             remaining,
             used_ids,
             used_titles,
             source_counts=source_counts,
             max_per_source=max_per_source,
         )
-        persona.extend(extra)
+        goal_entries.extend(extra)
         remaining -= len(extra)
     if remaining > 0 and has_tasks:
         extra = _take(
@@ -483,10 +535,10 @@ def select_briefing(
             source_counts=source_counts,
             max_per_source=max_per_source,
         )
-        tasks.extend(extra)
+        task_entries.extend(extra)
         remaining -= len(extra)
     if remaining > 0:
-        general.extend(
+        general_entries.extend(
             _take(
                 general_pool,
                 remaining,
@@ -496,13 +548,84 @@ def select_briefing(
                 max_per_source=max_per_source,
             )
         )
-    remaining = max_articles - len(persona) - len(tasks) - len(general)
+    remaining = max_articles - len(goal_entries) - len(task_entries) - len(general_entries)
     if remaining > 0:
         # The cap is a preference, not a hard limit: never return a short
         # briefing when good candidates are still available.
-        general.extend(_take(general_pool, remaining, used_ids, used_titles))
+        general_entries.extend(_take(general_pool, remaining, used_ids, used_titles))
 
-    return {"persona": persona, "tasks": tasks, "general": general}
+    result = {"goals": goal_entries, "tasks": task_entries, "general": general_entries}
+
+    if enabled_source_ids is not None:
+        allowed = {str(item) for item in enabled_source_ids}
+        selected_ids = {
+            entry["article"].get("id")
+            for section in result.values()
+            for entry in section
+        }
+        for section in result.values():
+            for entry in section:
+                article = entry.get("article") or {}
+                outside = bool(article.get("source_id")) and str(article.get("source_id")) not in allowed
+                if outside:
+                    entry["outside_domains"] = True
+                    entry["article"] = {**article, "outside_domains": True}
+
+        if exploration_percent > 0:
+            target = 0
+            if max_articles >= 3:
+                target = max(1, int(round(max_articles * float(exploration_percent) / 100.0)))
+            outside_pool = [
+                score
+                for score in candidates
+                if str((score.article or {}).get("source_id") or "")
+                and str((score.article or {}).get("source_id")) not in allowed
+            ]
+            outside_selected = sum(
+                1
+                for section in result.values()
+                for entry in section
+                if entry.get("outside_domains")
+            )
+            needed = max(0, target - outside_selected)
+            if needed:
+                used_ids = {str(item) for item in selected_ids if item}
+                used_titles = [
+                    str(entry["article"].get("title") or "")
+                    for section in result.values()
+                    for entry in section
+                ]
+                extras = _take(
+                    outside_pool,
+                    needed,
+                    used_ids,
+                    used_titles,
+                    source_counts=None,
+                    max_per_source=None,
+                )
+                for entry in extras:
+                    entry["outside_domains"] = True
+                    entry["article"] = {**entry.get("article", {}), "outside_domains": True}
+                    total_now = sum(len(section) for section in result.values())
+                    if total_now < max_articles:
+                        result["general"].append(entry)
+                        continue
+                    replaced = False
+                    for key in ("general", "tasks", "goals"):
+                        section = result[key]
+                        for index in range(len(section) - 1, -1, -1):
+                            if not section[index].get("outside_domains"):
+                                section.pop(index)
+                                if key == "general":
+                                    section.append(entry)
+                                else:
+                                    result["general"].append(entry)
+                                replaced = True
+                                break
+                        if replaced:
+                            break
+
+    return result
 
 
 def collect_history(briefings: dict, feedback: dict, *, today: datetime, days: int = 7) -> tuple[set[str], list[str]]:

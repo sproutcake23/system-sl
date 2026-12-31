@@ -6,9 +6,28 @@ a worker thread, while tests inject fake feeds and LLM summarizers.
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Iterable, Optional
+
+from system_sl.intel.feed_discovery import discover_feed
+from system_sl.intel.registry import slugify
+from system_sl.intel.semantics import (
+    BLOCKS,
+    GoalSignal,
+    block_preference,
+    classify_article,
+    load_goal_signal,
+)
+from system_sl.intel.source_planner import plan_goal_sources
+from system_sl.intel.suggestions import EXPERT_PICKS
+from system_sl.intel.suggestions import (
+    expert_suggestions as _expert_suggestions,
+    suggest_source as _suggest_source,
+)
+from system_sl.utils.paths import get_tasks_file_path
 
 from system_sl.intel.clustering import cluster_articles, single_cluster
 from system_sl.intel.constants import (
@@ -19,9 +38,7 @@ from system_sl.intel.constants import (
 from system_sl.intel.extraction import STATUS_EXCERPT, STATUS_FULL, ContentExtractor
 from system_sl.intel.health import SourceHealthTracker, success_rate
 from system_sl.intel.profile import (
-    PersonaSignal,
     TaskSignal,
-    load_persona_signal,
     load_task_signal,
     profile_context,
 )
@@ -39,7 +56,7 @@ from system_sl.intel.storage import IntelStore
 from system_sl.intel.summaries import SummaryEngine, fallback_summary
 from system_sl.intel.topics import TOPICS, topic_preference
 
-_EMPTY_SECTIONS = {"persona": [], "tasks": [], "general": []}
+_EMPTY_SECTIONS = {"goals": [], "tasks": [], "general": []}
 
 
 class BriefingService:
@@ -52,9 +69,10 @@ class BriefingService:
         fetcher=None,
         summarizer=None,
         now=None,
-        persona_path: str | None = None,
         tasks_path: str | None = None,
         completed_path: str | None = None,
+        goals_path: str | None = None,
+        embed_fn=None,
         sources: Iterable[NewsSource] | None = None,
         registry: SourceRegistry | None = None,
         health: SourceHealthTracker | None = None,
@@ -64,9 +82,15 @@ class BriefingService:
         self.fetcher = fetcher or fetch_all
         self.summarizer = summarizer or SummaryEngine(self.store)
         self._now = now or (lambda: datetime.now().astimezone())
-        self.persona_path = persona_path
         self.tasks_path = tasks_path
         self.completed_path = completed_path
+        if goals_path is not None:
+            self.goals_path = str(goals_path)
+        elif tasks_path:
+            self.goals_path = str(Path(tasks_path).with_name("goals.json"))
+        else:
+            self.goals_path = get_tasks_file_path("goals.json")
+        self.embed_fn = embed_fn
         # An explicit ``sources`` tuple (tests, embedders) pins the catalog.
         # Otherwise the persisted registry is the source of truth.
         self.sources = tuple(sources) if sources is not None else None
@@ -228,8 +252,35 @@ class BriefingService:
     # Feedback
     # ------------------------------------------------------------------
 
+    def _block_for(self, article_id: str) -> str | None:
+        for briefing in (
+            self.store.get_briefing(self.today()),
+            self.store.latest_briefing(),
+        ):
+            if not isinstance(briefing, dict):
+                continue
+            sections = briefing.get("sections")
+            if not isinstance(sections, dict):
+                continue
+            for entries in sections.values():
+                if not isinstance(entries, list):
+                    continue
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    article = entry.get("article") if isinstance(entry.get("article"), dict) else {}
+                    if str(article.get("id") or "") == str(article_id):
+                        block = entry.get("block")
+                        if not block:
+                            score = entry.get("score") if isinstance(entry.get("score"), dict) else {}
+                            block = score.get("block")
+                        if block:
+                            return str(block)
+        return None
+
     def record_feedback(self, article_id: str, action: str, topic: str | None = None) -> dict:
-        return self.store.record_feedback(article_id, action, topic=topic)
+        block = self._block_for(article_id) if action in ("like", "dislike") else None
+        return self.store.record_feedback(article_id, action, topic=topic, block=block)
 
     def feedback_state(self, article_id: str) -> dict:
         return self.store.article_feedback(article_id)
@@ -244,8 +295,113 @@ class BriefingService:
                 return True
         return False
 
+    def set_exploration_percent(self, percent: int) -> dict:
+        value = max(10, min(15, int(percent)))
+        return self.store.update_config(exploration_percent=value)
+
+    def set_goal_source_remote_consent(self, allowed: bool) -> dict:
+        return self.store.update_config(goal_source_remote_consent=bool(allowed))
+
+    def goal_signal(self, now: datetime | None = None, tasks: TaskSignal | None = None) -> GoalSignal:
+        now = now or self.now()
+        if tasks is None:
+            tasks = load_task_signal(
+                self.tasks_path, self.completed_path, today=now.date()
+            )
+        return load_goal_signal(
+            goals_path=self.goals_path, tasks_path=self.tasks_path, tasks=tasks
+        )
+
+    def _plan_stale(self, signal: GoalSignal, now: datetime, days: int = 7) -> bool:
+        plan = self.store.load_source_plan()
+        digest = hashlib.sha1("|".join(signal.labels()).encode("utf-8")).hexdigest()
+        if plan.get("goals_hash") != digest or not plan.get("generated_at"):
+            return True
+        try:
+            generated = datetime.fromisoformat(str(plan["generated_at"]))
+            if generated.tzinfo is None:
+                generated = generated.replace(tzinfo=timezone.utc)
+            return (now - generated).total_seconds() > days * 86400
+        except (ValueError, TypeError):
+            return True
+
+    def plan_sources(
+        self,
+        *,
+        force: bool = False,
+        llm_invoke=None,
+        discover_fn=None,
+        now: datetime | None = None,
+    ) -> dict:
+        """Ask the LLM for goal-aligned domains and add valid feeds as sources."""
+        now = now or self.now()
+        tasks = load_task_signal(self.tasks_path, self.completed_path, today=now.date())
+        signal = load_goal_signal(
+            goals_path=self.goals_path, tasks_path=self.tasks_path, tasks=tasks
+        )
+        digest = hashlib.sha1("|".join(signal.labels()).encode("utf-8")).hexdigest()
+        existing_plan = self.store.load_source_plan()
+        if not force and existing_plan.get("goals_hash") == digest and not self._plan_stale(signal, now):
+            return existing_plan
+        config = self.store.load_config()
+        interests = list(signal.goal_labels()) + [
+            str(topic) for topic in (config.get("preferred_topics") or []) if topic
+        ]
+        result = plan_goal_sources(
+            signal,
+            interests,
+            self.all_sources(),
+            allow_remote=bool(config.get("goal_source_remote_consent")),
+            llm_invoke=llm_invoke,
+            discover_fn=discover_fn or discover_feed,
+        )
+        added: list[str] = []
+        if self.registry is not None:
+            taken = set(self.registry.source_ids())
+            for entry in result.get("domains", []):
+                payload = entry.get("payload") if isinstance(entry, dict) else None
+                if not isinstance(payload, dict):
+                    continue
+                base = slugify(str(entry.get("domain") or "source").replace(".", "-"))[:50] or "source"
+                candidate = base
+                counter = 2
+                while candidate in taken:
+                    candidate = f"{base}-{counter}"
+                    counter += 1
+                try:
+                    source = self.registry.add({**payload, "id": candidate})
+                except Exception:
+                    continue
+                taken.add(source.id)
+                entry["source_id"] = source.id
+                added.append(source.id)
+        plan = {
+            "generated_at": now.isoformat(),
+            "goals_hash": digest,
+            "domains": result.get("domains", []),
+            "skipped": result.get("skipped", ""),
+            "added": added,
+        }
+        self.store.save_source_plan(plan)
+        return plan
+
+    def expert_suggestions(self) -> list[dict]:
+        now = self.now()
+        signal = self.goal_signal(now)
+        return _expert_suggestions(self.all_sources(), signal)
+
+    def suggest_source(self, query: str, *, llm_invoke=None, discover_fn=None) -> Optional[dict]:
+        config = self.store.load_config()
+        return _suggest_source(
+            query,
+            existing_sources=self.all_sources(),
+            allow_remote=bool(config.get("goal_source_remote_consent")),
+            llm_invoke=llm_invoke,
+            discover_fn=discover_fn or discover_feed,
+        )
+
     def reset_preferences(self) -> None:
-        """Clear news feedback and selected topics. Never touches the persona."""
+        """Clear news feedback and selected topics. Never touches goals or quests."""
         self.store.reset_feedback()
         self.store.update_config(preferred_topics=[])
         self.store.clear_summaries()
@@ -328,7 +484,6 @@ class BriefingService:
             if cached is not None:
                 return cached
 
-        persona = load_persona_signal(self.persona_path)
         tasks = load_task_signal(
             self.tasks_path,
             self.completed_path,
@@ -337,22 +492,49 @@ class BriefingService:
         feedback = self.store.load_feedback()
         articles = self.store.load_articles()
         warnings: list[str] = []
-        if persona.error:
-            warnings.append("Your Player Profile could not be read; showing broader intelligence.")
 
+        goal_signal = load_goal_signal(
+            goals_path=self.goals_path, tasks_path=self.tasks_path, tasks=tasks
+        )
+        if goal_signal.error == "unreadable":
+            warnings.append("Your goals could not be read; showing broader intelligence.")
+        elif goal_signal.error == "model_mismatch":
+            warnings.append(
+                "Your goals were embedded with a different model; matching them by keywords only."
+            )
+
+        # Goal-driven source planning runs best-effort when enabled. It is
+        # cached by goals hash for a week and never blocks a briefing on
+        # provider/network failure.
+        if allow_network and config.get("goal_sources_enabled", True):
+            try:
+                if self._plan_stale(goal_signal, now) and self.registry is not None:
+                    self.plan_sources(now=now)
+            except Exception:
+                pass
+
+        disabled_ids = set(config.get("disabled_sources", []))
         sources = [
-            source
-            for source in self.all_sources()
-            if source.id not in set(config.get("disabled_sources", []))
+            source for source in self.all_sources() if source.id not in disabled_ids
         ]
+        enabled_ids = {source.id for source in sources}
         fetch_state = "cached"
         errors: list[str] = []
 
+        exploration_sources = self._exploration_sources(config, now)
         if not sources:
             warnings.append("All news sources are disabled; using cached articles.")
             fetch_state = "cached"
         elif allow_network:
             due = self._due_sources(config, now)
+            if exploration_sources:
+                due.extend(
+                    self.health.due_sources(
+                        exploration_sources,
+                        now,
+                        default_interval_minutes=self._default_interval_minutes(config),
+                    )
+                )
             if due:
                 fetch_state, errors = self._fetch_into_cache(due, articles, config, now)
                 articles = self.store.load_articles()
@@ -388,7 +570,7 @@ class BriefingService:
                 warnings=warnings + [
                     "No news could be collected. Check your connection or enable another source."
                 ],
-                meta=self._meta(persona, tasks, articles, sources, errors, fetch_state),
+                meta=self._meta(goal_signal, tasks, articles, sources, errors, fetch_state),
             )
 
         # Group coverage of the same event before scoring, so one story is not
@@ -406,25 +588,50 @@ class BriefingService:
             if isinstance(date_key, str) and date_key < today
         }
         history_ids, history_titles = collect_history(previous, feedback, today=now)
-        scored = [
-            score_article(
-                cluster["article"],
-                persona,
-                tasks,
-                preferred_topics=config.get("preferred_topics", []),
-                feedback=feedback,
-                now=now,
-                history_ids=history_ids,
-                history_titles=history_titles,
+        scored = []
+        lexical_only = goal_signal.error == "model_mismatch" or (
+            not goal_signal.available and self.embed_fn is None
+        )
+        for cluster in clusters:
+            article = cluster["article"]
+            semantic = classify_article(
+                article,
+                goal_signal,
+                embed_fn=self.embed_fn,
+                lexical_only=lexical_only,
             )
-            for cluster in clusters
-        ]
+            affinity = block_preference(feedback, semantic.get("block"))
+            scored.append(
+                score_article(
+                    article,
+                    goal_signal,
+                    tasks,
+                    preferred_topics=config.get("preferred_topics", []),
+                    feedback=feedback,
+                    now=now,
+                    history_ids=history_ids,
+                    history_titles=history_titles,
+                    semantic=semantic,
+                    block_affinity=affinity,
+                )
+            )
         sections = select_briefing(
             scored,
-            has_persona=persona.available,
+            has_goals=goal_signal.has_goals,
             has_tasks=tasks.available,
             max_articles=config.get("max_articles", 9),
+            exploration_percent=config.get("exploration_percent", 12),
+            enabled_source_ids=enabled_ids,
         )
+        blocks = {key: [] for key in BLOCKS}
+        for entries in sections.values():
+            for entry in entries:
+                score_dict = entry.get("score") if isinstance(entry.get("score"), dict) else {}
+                block = str(score_dict.get("block") or "exploring_nontechnical")
+                if block not in blocks:
+                    blocks[block] = []
+                entry["block"] = block
+                blocks[block].append(entry)
 
         if not any(sections.values()):
             cached_today = self.store.get_briefing(today)
@@ -438,10 +645,10 @@ class BriefingService:
                 warnings=warnings + [
                     "No suitable articles were found for your current preferences."
                 ],
-                meta=self._meta(persona, tasks, articles, sources, errors, fetch_state),
+                meta=self._meta(goal_signal, tasks, articles, sources, errors, fetch_state),
             )
 
-        context = profile_context(persona, tasks, config.get("preferred_topics", []))
+        context = profile_context(goal_signal, tasks, config.get("preferred_topics", []))
         entries = [entry for section in sections.values() for entry in section]
         sources_by_id = {source.id: source for source in sources}
         content_by_id: dict[str, dict] = {}
@@ -500,7 +707,7 @@ class BriefingService:
             try:
                 summary = self.summarizer.summarize(
                     material,
-                    persona=persona,
+                    goals=goal_signal,
                     tasks=tasks,
                     preferred_topics=config.get("preferred_topics", []),
                     score=score,
@@ -511,7 +718,7 @@ class BriefingService:
                 summary = fallback_summary(
                     material,
                     score=score,
-                    persona=persona,
+                    goals=goal_signal,
                     tasks=tasks,
                     preferred_topics=config.get("preferred_topics", []),
                 )
@@ -519,7 +726,7 @@ class BriefingService:
                 summary = fallback_summary(
                     material,
                     score=score,
-                    persona=persona,
+                    goals=goal_signal,
                     tasks=tasks,
                     preferred_topics=config.get("preferred_topics", []),
                 )
@@ -553,7 +760,11 @@ class BriefingService:
             for entry in entries
             if isinstance(entry.get("story"), dict) and entry["story"].get("size", 1) > 1
         ]
-        meta = self._meta(persona, tasks, articles, sources, errors, fetch_state)
+        meta = self._meta(goal_signal, tasks, articles, sources, errors, fetch_state)
+        meta["exploration_percent"] = config.get("exploration_percent", 12)
+        meta["outside_domains"] = sum(
+            1 for section in sections.values() for entry in section if entry.get("outside_domains")
+        )
         meta["stories"] = len(clusters)
         meta["stories_merged"] = sum(
             max(0, int(cluster.get("size", 1)) - 1) for cluster in clusters
@@ -574,6 +785,7 @@ class BriefingService:
             "generated_at": now.isoformat(),
             "state": state,
             "sections": sections,
+            "blocks": blocks,
             "stories": stories,
             "warnings": warnings,
             "meta": meta,
@@ -585,6 +797,63 @@ class BriefingService:
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+
+    def _exploration_sources(self, config: dict, now: datetime) -> list[NewsSource]:
+        """Small rotating pool of feeds outside the player's enabled sources.
+
+        These fill the 10-15% outside-domain quota. Only 3 feeds are fetched
+        per refresh, rotated daily, so the pool stays cheap. Disabled catalog
+        sources are preferred; expert picks not yet in the catalog are added
+        when there are not enough disabled sources.
+        """
+        if self.sources is not None:
+            # An explicitly pinned catalog (tests / embedders) has no
+            # outside-domain pool to draw from.
+            return []
+        try:
+            percent = int(config.get("exploration_percent", 12))
+        except (TypeError, ValueError):
+            percent = 12
+        if percent <= 0:
+            return []
+        catalog = list(self.all_sources())
+        disabled_ids = set(config.get("disabled_sources", []))
+        enabled_domains = {
+            str(source.homepage or source.url).split("/")[2].lower()
+            for source in catalog
+            if source.id not in disabled_ids and "/" in str(source.homepage or source.url)
+        }
+        enabled_urls = {str(source.url).rstrip("/").lower() for source in catalog if source.id not in disabled_ids}
+        pool: list[NewsSource] = [
+            source for source in catalog if source.id in disabled_ids
+        ]
+        for pick in EXPERT_PICKS:
+            url = str(pick["url"])
+            if url.rstrip("/").lower() in enabled_urls:
+                continue
+            domain = url.split("/")[2].lower()
+            if domain in enabled_domains or any(
+                str(source.url).rstrip("/").lower() == url.rstrip("/").lower()
+                for source in pool
+            ):
+                continue
+            pool.append(
+                NewsSource(
+                    id="explore-" + slugify(pick["name"].replace(".", "-"))[:40],
+                    name=str(pick["name"]),
+                    url=url,
+                    homepage=str(pick.get("homepage") or ""),
+                    category=str(pick.get("category") or "General Technology"),
+                    reliability=int(pick.get("reliability") or 70),
+                    official=False,
+                    extract=True,
+                )
+            )
+        if not pool:
+            return []
+        start = now.timetuple().tm_yday % len(pool)
+        rotated = pool[start:] + pool[:start]
+        return rotated[:3]
 
     def _default_interval_minutes(self, config: dict) -> int:
         try:
@@ -709,7 +978,7 @@ class BriefingService:
 
     def _meta(
         self,
-        persona: PersonaSignal,
+        goals: GoalSignal,
         tasks: TaskSignal,
         articles: list[dict],
         sources: list[NewsSource],
@@ -721,8 +990,9 @@ class BriefingService:
         except Exception:
             llm_available = False
         return {
-            "persona": persona.available,
-            "persona_complete": persona.complete,
+            "goals": goals.has_goals,
+            "goal_count": len(goals.goals),
+            "goal_error": goals.error,
             "tasks": tasks.available,
             "task_count": len(tasks.tasks),
             "llm": llm_available,
@@ -745,10 +1015,12 @@ class BriefingService:
             "generated_at": now.isoformat(),
             "state": state,
             "sections": {key: [] for key in _EMPTY_SECTIONS},
+            "blocks": {key: [] for key in BLOCKS},
             "warnings": list(warnings or []),
             "meta": meta or {
-                "persona": False,
-                "persona_complete": False,
+                "goals": False,
+                "goal_count": 0,
+                "goal_error": None,
                 "tasks": False,
                 "task_count": 0,
                 "llm": False,

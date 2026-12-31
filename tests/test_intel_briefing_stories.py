@@ -20,6 +20,7 @@ from tests.intel_fixtures import (
     FakeResponse,
     FakeSession,
     FakeSummarizer,
+    bag_embed,
     default_articles,
     make_article,
 )
@@ -81,7 +82,7 @@ class BriefingTestCase(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.store = IntelStore(self.root)
-        self.persona_path = self.root / "persona.json"
+        self.goals_path = self.root / "goals.json"
         self.tasks_path = self.root / "tasks.json"
         self.completed_path = self.root / "completed_tasks.json"
         self.tasks_path.write_text("[]", encoding="utf-8")
@@ -94,7 +95,8 @@ class BriefingTestCase(unittest.TestCase):
             fetcher=fetcher or FakeFetcher(default_articles()),
             summarizer=kwargs.pop("summarizer", FakeSummarizer()),
             now=lambda: NOW,
-            persona_path=str(self.persona_path),
+            goals_path=str(self.goals_path),
+            embed_fn=bag_embed,
             tasks_path=str(self.tasks_path),
             completed_path=str(self.completed_path),
             sources=sources,

@@ -8,7 +8,7 @@ from system_sl.intel.briefing import BriefingService, get_intel_service
 from system_sl.intel.clustering import cluster_articles, single_cluster, story_similarity
 from system_sl.intel.extraction import ContentExtractor, extract_readable_text
 from system_sl.intel.health import SourceHealthTracker, success_rate
-from system_sl.intel.profile import PersonaSignal, TaskSignal, load_persona_signal, load_task_signal
+from system_sl.intel.profile import TaskSignal, load_task_signal
 from system_sl.intel.registry import SourceRegistry, SourceValidationError
 from system_sl.intel.scoring import (
     ArticleScore,
@@ -37,7 +37,6 @@ __all__ = [
     "GENERAL_TOPIC",
     "IntelStore",
     "NewsSource",
-    "PersonaSignal",
     "SourceFetchOutcome",
     "SourceHealthTracker",
     "SourceRegistry",
@@ -51,7 +50,6 @@ __all__ = [
     "fallback_summary",
     "fetch_all",
     "get_intel_service",
-    "load_persona_signal",
     "load_task_signal",
     "normalized_weights",
     "parse_feed",
