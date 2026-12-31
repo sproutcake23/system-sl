@@ -1327,6 +1327,36 @@ class TasksWindow(QWidget):
 
         root.addWidget(self.view_stack, stretch=1)
 
+        # Bright elevated task composer at the top of the view.
+        self.composer_bar = QFrame()
+        self.composer_bar.setObjectName("taskComposer")
+        self.composer_bar.setFrameShape(QFrame.NoFrame)
+        comp_vbox = QVBoxLayout(self.composer_bar)
+        comp_vbox.setContentsMargins(10, 8, 10, 8)
+        comp_layout = QHBoxLayout()
+        comp_layout.setSpacing(8)
+        self.top_title_input = QLineEdit()
+        self.top_title_input.setPlaceholderText("Add a new task...")
+        self.top_title_input.setToolTip("Type a title and press Enter to add the task")
+        self.top_title_input.returnPressed.connect(self._on_add_from_top)
+        comp_layout.addWidget(self.top_title_input, stretch=3)
+        self.top_domain_input = QLineEdit()
+        self.top_domain_input.setPlaceholderText("#domain")
+        self.top_domain_input.setMaximumWidth(110)
+        comp_layout.addWidget(self.top_domain_input)
+        self.top_weight_combo = _make_weight_combo("medium")
+        self.top_weight_combo.setMaximumWidth(120)
+        comp_layout.addWidget(self.top_weight_combo)
+        self.top_deadline_check, self.top_deadline_edit = _make_optional_deadline()
+        comp_layout.addWidget(self.top_deadline_check)
+        comp_layout.addWidget(self.top_deadline_edit)
+        self.top_add_button = QPushButton("+ Add")
+        self.top_add_button.setObjectName("confirmPrimary")
+        self.top_add_button.clicked.connect(self._on_add_from_top)
+        comp_layout.addWidget(self.top_add_button)
+        comp_vbox.addLayout(comp_layout)
+        root.insertWidget(0, self.composer_bar)
+
         # Compact inspector strip for the selected task's backend metadata.
         self.details_bar = QFrame()
         self.details_bar.setObjectName("taskDetailsBar")
@@ -2572,6 +2602,29 @@ class TasksWindow(QWidget):
         except OSError as e:
             self._report_write_failure(get_tasks_file_path("tasks.json"), e)
         self._refresh_list()
+
+    def _on_add_from_top(self):
+        """Add a task from the top composer bar, then switch focus to Tasks."""
+        title = self.top_title_input.text().strip()
+        if not title:
+            self._set_status(tr("Title is required."))
+            return
+        category = self.top_domain_input.text().strip().lower() or DEFAULT_CATEGORY
+        weight = self.top_weight_combo.currentData() or "medium"
+        picked_date = _deadline_edit_value(self.top_deadline_check, self.top_deadline_edit)
+        deadline = None if picked_date is None else picked_date.toString("yyyy-MM-dd")
+        try:
+            saved, match = create_task_with_goal_match(
+                title, weight, deadline=deadline, task_type=category, embedder=self._embedder
+            )
+        except (ValueError, OSError, RuntimeError) as exc:
+            self._set_status(str(exc))
+            return
+        self.top_title_input.clear()
+        self.top_domain_input.clear()
+        self.top_deadline_check.setChecked(False)
+        self._refresh_list()
+        self.tasks_changed.emit()
 
     def _on_add(self):
         title = self.title_input.text().strip()
