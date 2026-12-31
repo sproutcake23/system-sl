@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
     QWidget,
+    QSplitter,
+    QFrame,
     QPushButton,
     QCheckBox,
     QComboBox,
@@ -344,8 +346,6 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(main_container)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
 
         # left box (collapsible sidebar)
         self._sidebar = QWidget()
@@ -452,14 +452,68 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(self.theme_quick_btn)
         left_layout.addWidget(self.settings_button)
 
-        # right box — browser-style tab workspace
+        # right box — split pane: primary feature tabs (~70%) + Agent dock (~30%)
         self._general_settings_page = self._build_general_settings_page()
         self.tab_workspace = TabWorkspace(self._create_tab_page, self)
         self.tab_workspace.tabs.currentChanged.connect(self._sync_sidebar_active)
         self._sync_sidebar_active()
-        layout.addWidget(self._sidebar, stretch=1)
-        layout.addWidget(self.tab_workspace, stretch=3)
+        self.agent_dock_panel = self._create_tab_page(AGENT)
+        self.agent_dock_panel.setObjectName("agentDockPanel")
+        self.agent_dock_panel.set_docked(True)
+        self.agent_dock_panel.settings_requested.connect(
+            lambda: self.open_settings(SettingsPane.LLM_TAB)
+        )
+        self.agent_dock_panel.goals_changed.connect(self._on_goals_changed)
+        self.agent_dock_panel.tasks_changed.connect(
+            lambda: self.tab_workspace.open_or_focus(TASKS)
+        )
+        self.agent_dock_panel.busy_changed.connect(self._on_chat_busy_changed)
+
+        self.agent_dock = QFrame()
+        self.agent_dock.setObjectName("agentDock")
+        dock_layout = QVBoxLayout(self.agent_dock)
+        dock_layout.setContentsMargins(0, 0, 0, 0)
+        dock_layout.setSpacing(0)
+
+        dock_header = QFrame()
+        dock_header.setObjectName("chatCommandBar")
+        dock_header_layout = QHBoxLayout(dock_header)
+        dock_header_layout.setContentsMargins(10, 6, 10, 6)
+        dock_label = QLabel("Agent & Search")
+        dock_label.setStyleSheet("font-weight: 600; font-size: 12px;")
+        dock_header_layout.addWidget(dock_label)
+        dock_header_layout.addStretch(1)
+        self.dock_toggle = QPushButton()
+        self.dock_toggle.setIcon(get_icon("sidebar_collapse"))
+        self.dock_toggle.setFixedSize(SIDEBAR_BUTTON_SIZE, SIDEBAR_BUTTON_SIZE)
+        self.dock_toggle.setToolTip("Collapse Agent dock")
+        self.dock_toggle.setAccessibleName("Collapse Agent dock")
+        self.dock_toggle.clicked.connect(self._toggle_agent_dock)
+        dock_header_layout.addWidget(self.dock_toggle)
+        dock_layout.addWidget(dock_header)
+        dock_layout.addWidget(self.agent_dock_panel, stretch=1)
+
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, main_container)
+        self.splitter.setObjectName("mainSplitter")
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(self.tab_workspace)
+        self.splitter.addWidget(self.agent_dock)
+        self.splitter.setStretchFactor(0, 7)
+        self.splitter.setStretchFactor(1, 3)
+        self.splitter.splitterMoved.connect(self._save_splitter_sizes)
+        self._agent_dock_user_collapsed = self.settings.value(
+            "agent_dock_collapsed", False, type=bool
+        )
+        self._dock_was_visible_before_narrow = False
+        if self._agent_dock_user_collapsed:
+            self.agent_dock.setVisible(False)
+            self.dock_toggle.setIcon(get_icon("sidebar_expand"))
+            self.dock_toggle.setToolTip("Expand Agent dock")
+
+        layout.addWidget(self._sidebar)
+        layout.addWidget(self.splitter, stretch=1)
         self._main_layout = layout
+        QTimer.singleShot(0, self._apply_splitter_sizes)
 
         # Browser-like tab shortcuts. Ctrl+Shift+S (sidebar) is unaffected.
         QShortcut(QKeySequence("Ctrl+T"), self, activated=self._new_agent_tab)
@@ -478,7 +532,8 @@ class MainWindow(QMainWindow):
         self.tab_workspace.restore_session(
             restore=self.settings.value(
                 RESTORE_TABS_KEY, RESTORE_TABS_DEFAULT, type=bool
-            )
+            ),
+            default_kind=ACTIVITY,
         )
 
         self._apply_sidebar_state()
@@ -776,9 +831,17 @@ class MainWindow(QMainWindow):
         if panel is not None and hasattr(panel, "prewarm_agent"):
             panel.prewarm_agent()
 
+    def _all_chat_panels(self):
+        """Every Agent panel: workspace tabs plus the persistent right dock."""
+        panels = list(self.tab_workspace.chat_panels())
+        dock_panel = getattr(self, "agent_dock_panel", None)
+        if dock_panel is not None:
+            panels.append(dock_panel)
+        return panels
+
     @property
     def chat_panel(self):
-        """The Agent page currently on screen (compatibility accessor)."""
+        """The Agent page currently on screen in the tab workspace."""
         return self.tab_workspace.active_chat_panel()
 
     @property
@@ -862,7 +925,7 @@ class MainWindow(QMainWindow):
             pane.knowledge_run_requested.connect(self._on_knowledge_run_requested)
             pane.close_requested.connect(self._close_settings_tab)
             pane.set_llm_available(
-                not any(p.is_busy() for p in self.tab_workspace.chat_panels())
+                not any(p.is_busy() for p in self._all_chat_panels())
             )
             return pane
 
@@ -876,7 +939,7 @@ class MainWindow(QMainWindow):
         from system_sl.chatbot import reload_agent
 
         reload_agent()
-        for panel in self.tab_workspace.chat_panels():
+        for panel in self._all_chat_panels():
             panel.reload_llm_settings(reload_global=False)
 
     def _close_settings_tab(self) -> None:
@@ -903,18 +966,87 @@ class MainWindow(QMainWindow):
             self._stop_notifier()
 
     def _on_chat_busy_changed(self, _busy: bool) -> None:
-        busy = any(p.is_busy() for p in self.tab_workspace.chat_panels())
+        busy = any(p.is_busy() for p in self._all_chat_panels())
         pane = self.tab_workspace.get_page(SETTINGS)
         if pane is not None and hasattr(pane, "set_llm_available"):
             pane.set_llm_available(not busy)
 
     def _new_agent_tab(self) -> None:
-        self.tab_workspace.new_agent_tab()
+        """Focus the persistent Agent dock (v1 split-pane layout)."""
+        if self._agent_dock_user_collapsed:
+            self._agent_dock_user_collapsed = False
+        self.agent_dock.setHidden(False)
+        self._apply_splitter_sizes()
+        self.settings.setValue("agent_dock_collapsed", False)
+        self.settings.sync()
+        self.agent_dock_panel.input_box.setFocus()
         self.raise_()
         self.activateWindow()
 
     def _close_current_tab(self) -> None:
-        self.tab_workspace.close_tab(self.tab_workspace.current_index())
+        if not self.agent_dock.isHidden():
+            self._toggle_agent_dock()
+        elif self.tab_workspace.current_index() >= 0:
+            self.tab_workspace.close_tab(self.tab_workspace.current_index())
+
+    def _apply_splitter_sizes(self) -> None:
+        """Restore saved 70/30 split, or use proportional defaults."""
+        if not hasattr(self, "splitter"):
+            return
+        total = self.splitter.width()
+        if total <= 0:
+            return
+        saved = self.settings.value("splitter_sizes", None)
+        sizes = None
+        if saved:
+            try:
+                parsed = [int(v) for v in saved]
+                if len(parsed) == 2 and sum(parsed) > 0:
+                    sizes = parsed
+            except (TypeError, ValueError):
+                sizes = None
+        if sizes is None:
+            sizes = [int(total * 0.7), int(total * 0.3)]
+        self.splitter.setSizes(sizes)
+
+    def _save_splitter_sizes(self, *_args) -> None:
+        if hasattr(self, "splitter") and not self.agent_dock.isHidden():
+            self.settings.setValue("splitter_sizes", list(self.splitter.sizes()))
+            self.settings.sync()
+
+    def _toggle_agent_dock(self) -> None:
+        visible = self.agent_dock.isHidden()
+        self.agent_dock.setHidden(not visible)
+        self._agent_dock_user_collapsed = not visible
+        self.settings.setValue("agent_dock_collapsed", not visible)
+        self.settings.sync()
+        self.dock_toggle.setIcon(
+            get_icon("sidebar_expand" if not visible else "sidebar_collapse")
+        )
+        self.dock_toggle.setToolTip(
+            "Expand Agent dock" if not visible else "Collapse Agent dock"
+        )
+        self.dock_toggle.setAccessibleName(self.dock_toggle.toolTip())
+        if visible:
+            self._apply_splitter_sizes()
+
+    def resizeEvent(self, event) -> None:
+        """Auto-collapse the Agent dock below ~1000px to avoid clipping."""
+        super().resizeEvent(event)
+        if not hasattr(self, "agent_dock"):
+            return
+        if self.width() < 1000:
+            if not self.agent_dock.isHidden():
+                self._dock_was_visible_before_narrow = not self._agent_dock_user_collapsed
+                self.agent_dock.setHidden(True)
+        elif (
+            self._dock_was_visible_before_narrow
+            and not self._agent_dock_user_collapsed
+            and self.agent_dock.isHidden()
+        ):
+            self.agent_dock.setHidden(False)
+            self._dock_was_visible_before_narrow = False
+            self._apply_splitter_sizes()
 
     def _build_general_settings_page(self) -> QWidget:
         """Build the Settings window's General tab."""
@@ -1883,6 +2015,9 @@ class MainWindow(QMainWindow):
         for page in pages.all_pages():
             if hasattr(page, "refresh_theme"):
                 page.refresh_theme(tokens)
+        dock_panel = getattr(self, "agent_dock_panel", None)
+        if dock_panel is not None:
+            dock_panel.refresh_theme(tokens)
 
     def _on_theme_status(self, message: str) -> None:
         self._theme_status_text = message
@@ -1990,6 +2125,9 @@ class MainWindow(QMainWindow):
             self._reminders_dialog.close()
         # Every tab is shut down (and the layout saved) by the workspace.
         self.tab_workspace.shutdown_all()
+        dock_panel = getattr(self, "agent_dock_panel", None)
+        if dock_panel is not None:
+            dock_panel.shutdown()
         self.hide()
         self._stop_notifier()
         self._sync_cancel.set()
@@ -1999,7 +2137,7 @@ class MainWindow(QMainWindow):
         shutdown_workers()
         from system_sl.chatbot.memory import close_checkpointer
 
-        if all(panel.worker_stopped() for panel in self.tab_workspace.chat_panels()):
+        if all(panel.worker_stopped() for panel in self._all_chat_panels()):
             close_checkpointer()
 
     def open_tasks_window(self):
