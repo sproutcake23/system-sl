@@ -1648,9 +1648,9 @@ QLabel#activityKpi, QLabel#activityKpiFocus {{
     font-size: 12px;
 }}
 QLabel#activityKpiFocus {{
-    color: {t['sys_color_text_highlight']};
-    background-color: {t['sys_color_primary_soft']};
-    border: 1px solid {t['sys_color_border_subtle']};
+    color: {t['sys_color_accent_data']};
+    background-color: {t['sys_color_data_soft']};
+    border: 1px solid {t['sys_color_edge_light']};
     font-weight: 600;
 }}
 QLabel#activityMeta {{
@@ -1678,9 +1678,15 @@ QLabel#activityBannerText {{
     font-size: 12px;
 }}
 QLabel#activityEmpty {{
-    color: {t['sys_color_text_muted']};
+    color: {t['sys_color_text_secondary']};
     font-size: 12px;
-    padding: 18px;
+    font-weight: 600;
+    padding: 6px;
+}}
+QFrame#activityEmptyCard {{
+    background-color: {t['sys_color_interactive']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-radius: {t['radius_md']};
 }}
 QLabel#activityTitleName {{
     color: {t['sys_color_text_main']};
@@ -1725,7 +1731,7 @@ QFrame#activityCard {{
     border-radius: {t['radius_sm']};
 }}
 QFrame#activityCardActive {{
-    background-color: {t['sys_color_interactive']};
+    background-color: {t['sys_color_data_soft']};
     border: 1px solid {t['sys_color_edge_light']};
     border-left: 3px solid {t['sys_color_accent_data']};
     border-radius: {t['radius_sm']};
@@ -1753,8 +1759,8 @@ QTableCornerButton::section {{
     border: none;
 }}
 QTableWidget::item:selected {{
-    background-color: {t['sys_color_primary_soft']};
-    color: {t['sys_color_text_highlight']};
+    background-color: {t['sys_color_data_soft']};
+    color: {t['sys_color_accent_data']};
 }}
 QProgressBar#activityBar {{
     background-color: {t['sys_color_disabled_surface']};
