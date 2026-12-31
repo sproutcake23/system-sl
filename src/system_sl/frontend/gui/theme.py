@@ -1221,14 +1221,14 @@ QFrame#intelStateCard {{
     border: 1px solid {t['sys_color_border_subtle']};
     border-radius: {t['radius_lg']};
 }}
-QPushButton#intelEnablePrimary {{
-    background-color: {t['sys_color_primary']};
+QPushButton#intelEnablePrimary, QPushButton#confirmPrimary {{
+    background-color: {t['sys_color_accent_cta']};
     border: none;
-    color: {t['sys_color_on_primary']};
+    color: {t['sys_color_on_accent_cta']};
     font-weight: 600;
 }}
-QPushButton#intelEnablePrimary:hover {{
-    background-color: {t['sys_color_primary_light']};
+QPushButton#intelEnablePrimary:hover, QPushButton#confirmPrimary:hover {{
+    background-color: {t['sys_color_accent_cta']};
 }}
 
 QPushButton#intelChip {{
@@ -1246,9 +1246,9 @@ QPushButton#intelChip:hover {{
 }}
 
 QPushButton#intelChip:checked {{
-    background-color: {t['sys_color_primary_soft']};
+    background-color: {t['sys_color_data_soft']};
     color: {t['sys_color_text_highlight']};
-    border: 1px solid {t['sys_color_primary']};
+    border: 1px solid {t['sys_color_accent_data']};
 }}
 
 QPushButton#intelAction {{
@@ -1390,6 +1390,19 @@ QLabel#goalsEmpty {{
     font-size: 12px;
     padding: 24px;
 }}
+QFrame#quadrantPanelQ4 {{
+    background-color: {t['sys_color_warning_soft']};
+    border-radius: {t['radius_sm']};
+}}
+QTableWidget::item {{
+    padding: 5px 8px;
+    border-bottom: 1px solid {t['sys_color_border_subtle']};
+}}
+QFrame#dialogCard {{
+    background-color: {t['sys_color_interactive']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-radius: {t['radius_md']};
+}}
 QLabel#batchHeader {{
     color: {t['sys_color_text_main']};
     font-size: 13px;
@@ -1495,9 +1508,9 @@ def get_reasoning_stylesheet(t=None) -> str:
     t = derive_tokens(t)
     return f"""
 QTextEdit#reasoningView {{
-    background-color: {t['sys_color_surface_raised']};
-    border: 1px solid {t['sys_color_border_subtle']};
-    border-left: 2px solid {t['sys_color_border']};
+    background-color: {t['sys_color_data_soft']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-left: 2px solid {t['sys_color_accent_data']};
     border-radius: {t['radius_sm']};
     color: {t['sys_color_text_secondary']};
     font-style: italic;
@@ -1585,11 +1598,6 @@ def get_dialog_stylesheet(t=None) -> str:
     return f"""
 QDialog {{
     background-color: {t['sys_color_background']};
-}}
-QFrame#dialogCard {{
-    background-color: {t['sys_color_surface_raised']};
-    border: 1px solid {t['sys_color_border_hairline']};
-    border-radius: {t['radius_md']};
 }}
 QLabel#statusChip {{
     background-color: {t['sys_color_primary_soft']};
