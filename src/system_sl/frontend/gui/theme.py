@@ -888,8 +888,8 @@ QFrame#taskConfirmBar QLabel {{
 }}
 
 /* --- Tasks window bottom action bar --- */
-QFrame#bottomBar {{
-    background-color: {t['sys_color_glass_raised']};
+QFrame#bottomBar, QFrame#taskComposer {{
+    background-color: {t['sys_color_interactive']};
     border: 1px solid {t['sys_color_edge_light']};
     border-radius: {t['radius_md']};
 }}
@@ -1629,7 +1629,6 @@ QLabel#activityKpi, QLabel#activityKpiFocus {{
     border-radius: {t['radius_pill']};
     padding: 4px 12px;
     font-size: 12px;
-    font-variant-numeric: tabular-nums;
 }}
 QLabel#activityKpiFocus {{
     color: {t['sys_color_text_highlight']};
