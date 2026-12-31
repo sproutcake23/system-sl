@@ -16,22 +16,22 @@ import base64
 import logging
 import re
 
-# --- Light theme: Porcelain (crisp daylight, deepened accents for contrast) ---
+# --- Light theme: Porcelain (aqua-to-lavender daylight, crisp white controls) ---
 LIGHT_TOKENS = {
-    "sys_color_background": "#eef4f5",
+    "sys_color_background": "#d8eef2",
     "sys_color_surface": "#ffffff",
-    "sys_color_surface_raised": "#f7fbfb",
-    "sys_color_border": "#b6cfd3",
-    "sys_color_border_muted": "#d3e3e5",
+    "sys_color_surface_raised": "#f7fbfd",
+    "sys_color_border": "#a7cdd6",
+    "sys_color_border_muted": "#cde0e6",
     "sys_color_primary": "#0369a1",
     "sys_color_primary_light": "#0284c7",
-    "sys_color_primary_dim": "rgba(3, 105, 161, 0.09)",
-    "sys_color_primary_hover": "rgba(3, 105, 161, 0.15)",
-    "sys_color_primary_pressed": "rgba(3, 105, 161, 0.24)",
+    "sys_color_primary_dim": "rgba(2, 132, 199, 0.09)",
+    "sys_color_primary_hover": "rgba(2, 132, 199, 0.15)",
+    "sys_color_primary_pressed": "rgba(2, 132, 199, 0.24)",
     "sys_color_text_main": "#0b2226",
-    "sys_color_text_secondary": "#3a5b61",
+    "sys_color_text_secondary": "#33555e",
     "sys_color_text_highlight": "#0369a1",
-    "sys_color_text_muted": "#58767b",
+    "sys_color_text_muted": "#526f77",
     "sys_color_on_primary": "#ffffff",
     "sys_color_button_text": "#0369a1",
     "sys_color_success": "#059669",
@@ -41,28 +41,28 @@ LIGHT_TOKENS = {
     "sys_color_selection_text": "#0b2226",
 }
 
-# --- Dark theme: Petrol Obsidian (deep petrol canvas, cyan data, coral CTA) ---
+# --- Dark theme: Petrol Obsidian (vibrant aqua data, coral CTA, deep petrol) ---
 DARK_TOKENS = {
-    "sys_color_background": "#07171b",
-    "sys_color_surface": "#0e262b",
-    "sys_color_surface_raised": "#143036",
-    "sys_color_border": "#274c54",
-    "sys_color_border_muted": "#1b393f",
-    "sys_color_primary": "#4cc9f0",
-    "sys_color_primary_light": "#7bdcf8",
-    "sys_color_primary_dim": "rgba(76, 201, 240, 0.12)",
-    "sys_color_primary_hover": "rgba(76, 201, 240, 0.18)",
-    "sys_color_primary_pressed": "rgba(76, 201, 240, 0.28)",
+    "sys_color_background": "#04161f",
+    "sys_color_surface": "#0b3444",
+    "sys_color_surface_raised": "#0e3d4f",
+    "sys_color_border": "#2e7385",
+    "sys_color_border_muted": "#1d5263",
+    "sys_color_primary": "#1fe0ff",
+    "sys_color_primary_light": "#6beeff",
+    "sys_color_primary_dim": "rgba(31, 224, 255, 0.12)",
+    "sys_color_primary_hover": "rgba(31, 224, 255, 0.18)",
+    "sys_color_primary_pressed": "rgba(31, 224, 255, 0.28)",
     "sys_color_text_main": "#eaf7f7",
-    "sys_color_text_secondary": "#9fc3c7",
-    "sys_color_text_highlight": "#7bdcf8",
-    "sys_color_text_muted": "#6f9499",
-    "sys_color_on_primary": "#061b20",
-    "sys_color_button_text": "#7bdcf8",
-    "sys_color_success": "#34d399",
-    "sys_color_alert": "#ff6b8a",
+    "sys_color_text_secondary": "#a8d2dc",
+    "sys_color_text_highlight": "#6beeff",
+    "sys_color_text_muted": "#7ea8b3",
+    "sys_color_on_primary": "#04161f",
+    "sys_color_button_text": "#6beeff",
+    "sys_color_success": "#2ee59d",
+    "sys_color_alert": "#ff5c8a",
     "sys_color_on_alert": "#1a080f",
-    "sys_color_disabled_surface": "rgba(150, 230, 230, 0.04)",
+    "sys_color_disabled_surface": "rgba(72, 228, 255, 0.04)",
     "sys_color_selection_text": "#eaf7f7",
 }
 
@@ -319,50 +319,67 @@ def derive_tokens(tokens: dict | None = None) -> dict:
         t["sys_color_primary"], 0.12 if dark else 0.09
     )
     t["sys_color_top_highlight"] = _rgba_hex("#ffffff", 0.08 if dark else 0.75)
-    # Brighter, clearly elevated interactive surface for inputs and active cards.
-    t["sys_color_interactive"] = (
-        _mix_hex(surface, t["sys_color_text_main"], 0.09) if dark else "#ffffff"
-    )
     t["sys_color_code_bg"] = _mix_hex(
         surface, t["sys_color_background"], 0.55 if dark else 0.5
     )
     t["sys_color_shadow"] = (
-        "rgba(0, 0, 0, 0.38)" if dark else "rgba(15, 23, 42, 0.08)"
+        "rgba(0, 0, 0, 0.42)" if dark else "rgba(15, 23, 42, 0.09)"
     )
-    t["sys_color_warning"] = "#fbbf24" if dark else "#b45309"
+    t["sys_color_warning"] = "#ffc53d" if dark else "#b45309"
     t["sys_color_warning_soft"] = (
-        "rgba(251, 191, 36, 0.12)" if dark else "rgba(180, 83, 9, 0.09)"
+        "rgba(255, 197, 61, 0.14)" if dark else "rgba(180, 83, 9, 0.09)"
+    )
+    t["sys_color_data_soft"] = _rgba_hex(
+        t["sys_color_primary"], 0.14 if dark else 0.10
+    )
+    t["sys_color_danger_soft"] = (
+        "rgba(255, 92, 138, 0.14)" if dark else "rgba(220, 38, 38, 0.09)"
     )
 
-    # --- Petrol Glass derived tokens (QSS-only; never passed to QPalette) ---
+    # --- Vibrant Petrol Glass derived tokens (QSS-only, never in QPalette) ---
     t["sys_color_ambient_a"] = ambient_a
     t["sys_color_ambient_b"] = ambient_b
-    t["sys_color_edge_light"] = (
-        "rgba(150, 230, 230, 0.16)" if dark else "rgba(11, 34, 38, 0.12)"
-    )
-    fixed_dark_palette = t["sys_color_primary"].lower() in ("#4cc9f0", "#6ea8e5")
-    if dark and fixed_dark_palette:
-        glass_fill, glass_raised_fill = "#0c2228", "#122e35"
-        accent_cta, on_accent_cta = "#ff4d6d", "#18080e"
+    primary_hex = t["sys_color_primary"].lower()
+    if dark and primary_hex == "#1fe0ff":
+        glass_fill, glass_raised_fill, interactive_fill = (
+            "#0c2e3b", "#104052", "#14485a"
+        )
+        edge_light = "rgba(72, 228, 255, 0.24)"
+        accent_cta, on_accent_cta = "#ff3d6e", "#18080e"
+    elif dark and primary_hex == "#38bdf8":
+        glass_fill, glass_raised_fill, interactive_fill = (
+            "#0a2042", "#12345f", "#123462"
+        )
+        edge_light = "rgba(96, 180, 255, 0.22)"
+        accent_cta, on_accent_cta = "#ff4f79", "#18080e"
     elif dark:
         # Dynamic wallust: tint glass from the wallpaper surface, never replace
         # the wallust-derived accent with a hardcoded coral.
-        glass_fill, glass_raised_fill = _mix_hex(surface, "#ffffff", 0.02), _mix_hex(
-            surface, "#ffffff", 0.05
-        )
+        glass_fill = _mix_hex(surface, "#ffffff", 0.02)
+        glass_raised_fill = _mix_hex(surface, "#ffffff", 0.05)
+        interactive_fill = _mix_hex(surface, "#ffffff", 0.09)
+        edge_light = _rgba_hex(t["sys_color_primary"], 0.22)
         accent_cta, on_accent_cta = t["sys_color_primary"], t["sys_color_on_primary"]
     else:
-        glass_fill, glass_raised_fill = "#ffffff", "#ffffff"
-        accent_cta, on_accent_cta = "#d92d50", "#ffffff"
+        glass_fill, glass_raised_fill, interactive_fill = "#ffffff", "#ffffff", "#ffffff"
+        edge_light = "rgba(11, 34, 38, 0.14)"
+        accent_cta, on_accent_cta = "#e11d48", "#ffffff"
+    t["sys_color_edge_light"] = edge_light
     t["sys_color_glass"] = _glass_rgba(
-        glass_fill, 0.78 if dark else 0.88, ambient_b, dark
+        glass_fill, 0.82 if dark else 0.88, ambient_b, dark
     )
     t["sys_color_glass_raised"] = _glass_rgba(
-        glass_raised_fill, 0.88 if dark else 0.96, ambient_b, dark
+        glass_raised_fill, 0.9 if dark else 0.96, ambient_b, dark
+    )
+    t["sys_color_interactive"] = (
+        _glass_rgba(interactive_fill, 0.96, ambient_b, dark)
+        if dark else interactive_fill
     )
     t["sys_color_accent_cta"] = accent_cta
     t["sys_color_on_accent_cta"] = on_accent_cta
-    t["sys_color_accent_data"] = t["sys_color_primary"]
+    t["sys_color_accent_data"] = (
+        t["sys_color_primary_light"] if not dark else t["sys_color_primary"]
+    )
 
     t["radius_sm"] = "8px"
     t["radius_md"] = "12px"
