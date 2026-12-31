@@ -319,7 +319,6 @@ def derive_tokens(tokens: dict | None = None) -> dict:
         t["sys_color_primary"], 0.12 if dark else 0.09
     )
     t["sys_color_top_highlight"] = _rgba_hex("#ffffff", 0.08 if dark else 0.75)
-    t["sys_color_border_default"] = t["sys_color_edge_light"]
     t["sys_color_code_bg"] = _mix_hex(
         surface, t["sys_color_background"], 0.55 if dark else 0.5
     )
@@ -366,6 +365,7 @@ def derive_tokens(tokens: dict | None = None) -> dict:
         edge_light = "rgba(11, 34, 38, 0.14)"
         accent_cta, on_accent_cta = "#e11d48", "#ffffff"
     t["sys_color_edge_light"] = edge_light
+    t["sys_color_border_default"] = edge_light
     t["sys_color_glass"] = _glass_rgba(
         glass_fill, 0.82 if dark else 0.88, ambient_b, dark
     )
