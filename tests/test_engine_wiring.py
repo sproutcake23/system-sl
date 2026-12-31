@@ -244,21 +244,26 @@ def test_run_prioritization_wires_goal_signals_and_low_energy_toggle(isolated):
         cognitive_weight="light",
     )
 
-    # Normal energy: heavy goal task and light goal task tie on P, so tie-breaker applies;
-    # imminent task is always ranked first.
+    # Normal energy (unified scoring from #176): the two goal tasks tie at
+    # do-now 0.80 with the stalled-goal boost, heavy breaks the tie first,
+    # and both outrank the imminent non-goal bugfix.
     normal = engine.run_prioritization(display=False, now=now)
     assert normal["task_count"] == 4
     assert normal["context"] == "growth"
     assert normal["low_energy"] is False
     ranked = normal["all_tasks_ranked"]
     assert set(ranked[0]) == EXPECTED_TASK_FIELDS
-    assert ranked[0]["title"] == "Urgent heavy bugfix"
-    assert ranked[0]["imminent"] is True
-    assert ranked[0]["quadrant"] == "Q3"
+    assert ranked[0]["title"] == "Heavy goal milestone"
+    assert ranked[0]["imminent"] is False
+    assert ranked[0]["quadrant"] == "Q1"
+    assert ranked[0]["stalled_boost_applied"] is True
+    imminent = next(t for t in ranked if t["title"] == "Urgent heavy bugfix")
+    assert imminent["imminent"] is True
+    assert imminent["quadrant"] == "Q3"
     assert any(t["stalled_boost_applied"] for t in ranked)
 
-    # Turn on 4-hour low-energy toggle: light goal task now beats heavy goal task,
-    # while imminent heavy task keeps fit_factor=1.0 and remains #1.
+    # Turn on 4-hour low-energy toggle: the light goal task now beats the
+    # heavy goal task (fit factor drops the heavy task's do-now score).
     goals_mod.set_low_energy(True, now=now)
     assert goals_mod.is_low_energy_active(now=now + timedelta(hours=1)) is True
     assert goals_mod.is_low_energy_active(now=now + timedelta(hours=5)) is False
@@ -266,18 +271,18 @@ def test_run_prioritization_wires_goal_signals_and_low_energy_toggle(isolated):
     low = engine.run_prioritization(display=False, now=now + timedelta(minutes=30))
     assert low["low_energy"] is True
     low_titles = [t["title"] for t in low["all_tasks_ranked"]]
-    assert low_titles[0] == "Urgent heavy bugfix"
+    assert low_titles[0] == "Light goal doc"
     assert low_titles.index("Light goal doc") < low_titles.index("Heavy goal milestone")
 
     on_disk = json.loads(Path(engine.PRIORITIZE_FILE_PATH).read_text())
     assert on_disk == low
-    assert engine.get_quadrant(ranked[0]["id"]) == "Q3"
-    assert "Urgent heavy bugfix" in engine.get_task_summary_for_chat(top_n=1)
+    assert engine.get_quadrant(ranked[0]["id"]) == "Q1"
+    assert "Light goal doc" in engine.get_task_summary_for_chat(top_n=1)
 
     # dynamic_context still resolves ranked tasks cleanly.
     top = dynamic_context.load_top_tasks(top_n=1)
-    assert top[0]["title"] == "Urgent heavy bugfix"
-    assert dynamic_context._task_priority(top[0], dynamic_context._priority_index()) == "medium"
+    assert top[0]["title"] == "Light goal doc"
+    assert dynamic_context._task_priority(top[0], dynamic_context._priority_index()) == "high"
 
 
 def test_due_reminders_and_completion_reset(isolated, monkeypatch):
