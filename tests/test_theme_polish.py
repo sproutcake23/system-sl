@@ -346,6 +346,52 @@ def test_petrol_glass_contrast_and_brightness_dynamic(wallust, accent):
         assert _composite_glass_luminance(t[key], t["sys_color_ambient_b"]) <= 0.18
 
 
+@pytest.mark.parametrize("mode", ["system", "light", "dark"])
+def test_p3_vibrant_derived_tokens(mode):
+    from system_sl.frontend.gui.theme import _qcolor, derive_tokens, get_tokens_for_mode
+    from system_sl.utils import wallust_theme as wallust
+
+    t = derive_tokens(get_tokens_for_mode(mode))
+    required = (
+        "sys_color_ambient_a",
+        "sys_color_ambient_b",
+        "sys_color_glass",
+        "sys_color_glass_raised",
+        "sys_color_interactive",
+        "sys_color_edge_light",
+        "sys_color_accent_cta",
+        "sys_color_on_accent_cta",
+        "sys_color_accent_data",
+        "sys_color_data_soft",
+        "sys_color_danger_soft",
+        "sys_color_warning_soft",
+    )
+    for key in required:
+        assert t.get(key), (mode, key)
+    assert wallust._contrast(
+        _qcolor(t, "sys_color_on_accent_cta").name(),
+        _qcolor(t, "sys_color_accent_cta").name(),
+    ) >= 4.5, mode
+
+
+def test_deadline_clock_pill_states():
+    from datetime import datetime, timedelta
+
+    from system_sl.frontend.gui.popup_windows import _TaskRowDelegate
+
+    soon = (datetime.now() + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M")
+    later = (datetime.now() + timedelta(days=3)).strftime("%Y-%m-%d")
+    past = (datetime.now() - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+
+    assert _TaskRowDelegate._deadline_state(past, False)[0] == "sys_color_alert"
+    assert _TaskRowDelegate._deadline_state(soon, False)[0] == "sys_color_warning"
+    assert _TaskRowDelegate._deadline_state(later, False)[0] == "sys_color_text_secondary"
+    assert _TaskRowDelegate._deadline_state(past, True) == (
+        "sys_color_text_muted",
+        "sys_color_disabled_surface",
+    )
+
+
 @pytest.mark.parametrize("accent", ["#ff2d95", "#f5d90a", "#9b9b9b"])
 def test_contrast_matrix_dynamic_extreme_accents(wallust, accent):
     from system_sl.frontend.gui.theme import _qcolor, derive_tokens
