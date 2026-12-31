@@ -79,6 +79,14 @@ from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.utils.data_health import DataIssue, record_issue
 from system_sl.utils.i18n import tr
 from system_sl.utils.paths import get_tasks_file_path
+from system_sl.utils.task_display import (
+    CONTEXT_COLORS as _CONTEXT_COLORS,
+    QUADRANT_DISPLAY as _QUADRANT_CONFIG,
+    compact_task_badges as _compact_task_badges,
+    format_context_banner as _format_context_banner,
+    quadrant_accent as _shared_quadrant_accent,
+    why_here_reason as _why_here_reason,
+)
 from system_sl.utils.worker_threads import new_worker_thread
 
 # GUI-added tasks no longer carry a user-chosen category — the model assigns one
@@ -106,6 +114,7 @@ _REASON_ROLE = Qt.UserRole + 3
 _RANK_ROLE = Qt.UserRole + 4
 _TASK_META_ROLE = Qt.UserRole + 5
 _LOCAL_RANK_ROLE = Qt.UserRole + 6
+_INTENSITY_ROLE = Qt.UserRole + 7
 
 _WEIGHT_OPTIONS = (
     ("Light", "light"),
@@ -120,12 +129,6 @@ _IMPACT_OPTIONS = (
     ("2 — Supporting", 2),
     ("1 — Low impact", 1),
 )
-
-_CONTEXT_COLORS = {
-    "growth": "#22c55e",
-    "pressure": "#ef4444",
-    "recovery": "#c084fc",
-}
 
 # Icon (from the project's FontAwesome iconpack) used alongside each context badge.
 _CONTEXT_ICONS = {
@@ -305,41 +308,7 @@ class _TaskRowDelegate(QStyledItemDelegate):
     @staticmethod
     def _build_badges(meta: dict) -> list[tuple[str, str]]:
         """Return compact ``(label, kind)`` badges for a ranked task dict."""
-        badges: list[tuple[str, str]] = []
-        goal_name = meta.get("goal_name")
-        goal_source = str(meta.get("goal_source") or "none")
-        sug_name = meta.get("suggested_goal_name")
-        try:
-            imp_val = float(meta.get("importance") or 0.0)
-        except (TypeError, ValueError):
-            imp_val = 0.0
-        if goal_name:
-            if not meta.get("deadline") and not meta.get("imminent") and imp_val >= 0.60:
-                badges.append(("CORE GOAL", "core"))
-            short = goal_name if len(goal_name) <= 16 else goal_name[:15].rstrip() + "…"
-            src_mark = {"confirmed": "✓ ", "manual": "★ "}.get(goal_source, "")
-            badges.append((f"{src_mark}{short}", "goal"))
-        elif sug_name:
-            badges.append(("PENDING GOAL", "suggest"))
-            short = sug_name if len(sug_name) <= 14 else sug_name[:13].rstrip() + "…"
-            badges.append((f"? {short}", "suggest"))
-
-        if meta.get("stalled_boost_applied"):
-            badges.append(("STALLED", "warn"))
-        if meta.get("fits_now") is False:
-            badges.append(("HEAVY", "warn"))
-        if meta.get("imminent"):
-            badges.append(("DUE", "alert"))
-        else:
-            dl = meta.get("deadline")
-            if isinstance(dl, str) and len(dl) >= 10:
-                badges.append((dl[5:10], "muted"))
-
-        weight = str(meta.get("cognitive_weight") or "").lower()
-        w_tag = {"light": "L", "medium": "M", "heavy": "H"}.get(weight)
-        if w_tag:
-            badges.append((w_tag, "muted"))
-        return badges
+        return _compact_task_badges(meta)
 
     def paint(self, painter, option, index):
         if index.data(_ROW_KIND_ROLE) != "task":
@@ -376,15 +345,32 @@ class _TaskRowDelegate(QStyledItemDelegate):
         painter.save()
         painter.setRenderHint(painter.RenderHint.Antialiasing)
 
-        # Soft amber hold tint + left bar for SUGGEST tasks sitting in Q4 BACKLOG.
+        # Soft amber hold tint for SUGGEST tasks sitting in Q4 BACKLOG.
         if is_pending_goal and not selected:
             tint = QColor("#f59e0b")
             tint.setAlpha(20)
             painter.fillRect(opt.rect.adjusted(1, 1, -1, -1), tint)
+
+        # Subtle 2px left-edge visual intensity bar normalized within the quadrant.
+        raw_intensity = index.data(_INTENSITY_ROLE)
+        if isinstance(raw_intensity, (int, float)):
+            intensity = max(0.0, min(1.0, float(raw_intensity)))
+            bar_color = QColor("#f59e0b" if is_pending_goal else primary_color)
+            bar_color.setAlpha(int(round(50 + 185 * intensity)))
+            painter.fillRect(
+                QRect(
+                    opt.rect.left() + 1,
+                    opt.rect.top() + 2,
+                    2,
+                    max(1, opt.rect.height() - 4),
+                ),
+                bar_color,
+            )
+        elif is_pending_goal and not selected:
             bar = QColor("#f59e0b")
             bar.setAlpha(180)
             painter.fillRect(
-                QRect(opt.rect.left() + 1, opt.rect.top() + 2, 3, max(1, opt.rect.height() - 4)),
+                QRect(opt.rect.left() + 1, opt.rect.top() + 2, 2, max(1, opt.rect.height() - 4)),
                 bar,
             )
 
@@ -488,64 +474,19 @@ class _RankingWorker(QObject):
         self.finished.emit(result)
 
 
-# Quadrant → display config for the Eisenhower matrix.
-# Grid lines follow the app theme (sys_color_primary).
-_QUADRANT_CONFIG = {
-    "Q1": {"title": "DO NOW · FOCUS", "short": "DO NOW", "icon": "quadrant_q1"},
-    "Q2": {"title": "PLAN AHEAD", "short": "PLAN AHEAD", "icon": "quadrant_q2"},
-    "Q3": {"title": "URGENT · LOW IMPACT", "short": "URGENT · LOW IMPACT", "icon": "quadrant_q3"},
-    "Q4": {"title": "BACKLOG / NOISE", "short": "BACKLOG", "icon": "quadrant_q4"},
-}
+def _is_dark_theme(tokens: dict | None = None) -> bool:
+    tokens = tokens or get_current_theme_tokens()
+    bg = QColor(tokens.get("sys_color_background", "#0a0a0a"))
+    return bg.lightnessF() < 0.5
 
 
-def _why_here_reason(task: dict) -> str:
-    """Concise deterministic 4-7 word explanation for why a task is in its quadrant."""
-    quad = str(task.get("quadrant") or "")
-    q_label = _QUADRANT_CONFIG.get(quad, {}).get("short", quad or "LIST")
-    goal_name = str(task.get("goal_name") or "").strip()
-    short_goal = goal_name if len(goal_name) <= 18 else goal_name[:17].rstrip() + "…"
-    imminent = bool(task.get("imminent"))
-    stalled = bool(task.get("stalled_boost_applied"))
-    has_dl = bool(task.get("deadline"))
-    try:
-        imp = float(task.get("importance") or 0.0)
-    except (TypeError, ValueError):
-        imp = 0.0
+def _quadrant_accent(quadrant_key: str, tokens: dict | None = None) -> str:
+    return _shared_quadrant_accent(quadrant_key, is_dark=_is_dark_theme(tokens))
 
-    if quad == "Q1":
-        if imminent and goal_name:
-            return f"Why {q_label}: Due soon, aligned to {short_goal}"
-        if stalled:
-            return f"Why {q_label}: Stalled high-impact goal"
-        if goal_name and not has_dl:
-            return f"Why {q_label}: High alignment to {short_goal}"
-        return f"Why {q_label}: Urgent and important"
-    if quad == "Q2":
-        if stalled:
-            return f"Why {q_label}: Stalled goal promoted for focus"
-        if goal_name and imp >= 0.60 and not has_dl:
-            return f"Why {q_label}: Core goal ({short_goal}), beats minor due"
-        if goal_name:
-            return f"Why {q_label}: Supports {short_goal}, low urgency"
-        return f"Why {q_label}: Important, not yet urgent"
-    if quad == "Q3":
-        if imminent and not goal_name:
-            return f"Why {q_label}: Due soon, no linked goal (low I)"
-        if imminent:
-            return f"Why {q_label}: Due soon, lower goal impact"
-        if not goal_name:
-            return f"Why {q_label}: Urgent, unlinked task (low I)"
-        return f"Why {q_label}: Urgent, lower goal impact"
-    if quad == "Q4":
-        sug_name = str(task.get("suggested_goal_name") or "").strip()
-        if sug_name and not goal_name:
-            sc = task.get("suggested_goal_score")
-            sc_txt = f" ({sc:.2f})" if isinstance(sc, (int, float)) else ""
-            return f"Why {q_label}: Pending goal match{sc_txt}"
-        if goal_name:
-            return f"Why {q_label}: Weak goal match, low urgency"
-        return f"Why {q_label}: Low urgency, unlinked goal"
-    return f"Why {q_label}: Unranked task"
+
+def _rgba(hex_color: str, alpha: float) -> str:
+    c = QColor(hex_color)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha:.2f})"
 
 _QUADRANT_ORDER = ("Q1", "Q2", "Q3", "Q4")
 
@@ -570,27 +511,33 @@ class _QuadrantPanel(QFrame):
         selected_color = tokens.get("sys_color_primary", "#ffd700")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(4)
+        layout.setContentsMargins(10, 9, 10, 9)
+        layout.setSpacing(3)
 
-        # Header: quadrant title + live breakdown summary.
+        # Header: accent dot + quadrant title + action pill + live breakdown summary.
         hdr_row = QHBoxLayout()
         hdr_row.setContentsMargins(0, 0, 0, 0)
         hdr_row.setSpacing(6)
+
+        self.accent_dot = QLabel("●")
+        hdr_row.addWidget(self.accent_dot)
+
         title_lbl = QLabel(cfg["title"])
-        title_lbl.setStyleSheet(
-            f"font-weight: bold; font-size: 11px; letter-spacing: 1px; color: {title_color};"
-        )
         self.title_label = title_lbl
         hdr_row.addWidget(title_lbl)
 
-        self.summary_label = QLabel("")
-        self.summary_label.setStyleSheet(
-            f"font-size: 10px; color: {tokens.get('sys_color_text_secondary', '#94a3b8')};"
-        )
-        hdr_row.addWidget(self.summary_label)
+        self.action_pill = QLabel(cfg.get("action", ""))
+        hdr_row.addWidget(self.action_pill)
+
         hdr_row.addStretch(1)
+
+        self.summary_label = QLabel("")
+        hdr_row.addWidget(self.summary_label)
         layout.addLayout(hdr_row)
+
+        self.subtitle_label = QLabel(cfg.get("subtitle", ""))
+        self.subtitle_label.setWordWrap(True)
+        layout.addWidget(self.subtitle_label)
 
         # Task list inside the panel.
         self.list = QListWidget()
@@ -598,12 +545,10 @@ class _QuadrantPanel(QFrame):
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list.setFrameShape(QFrame.NoFrame)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.list.setStyleSheet(
-            "QListWidget { background: transparent; border: none; outline: none; }"
-            "QListWidget::item { background: transparent; border: none; padding: 2px 4px; }"
-            f"QListWidget::item:selected {{ background: #2a2a2a; color: {selected_color}; }}"
-        )
+        self.list.setSpacing(2)
         layout.addWidget(self.list)
+
+        self.refresh_theme(tokens)
 
     def set_summary(self, text: str) -> None:
         self.summary_label.setText(text)
@@ -636,15 +581,229 @@ class _QuadrantPanel(QFrame):
         self.list.setEnabled(enabled)
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
-        """Recolour the panel header after a palette change."""
+        """Apply soft, distinct quadrant card styling aligned with the active theme."""
         tokens = tokens or get_current_theme_tokens()
-        primary = tokens.get("sys_color_primary", "#ffd700")
+        dark = _is_dark_theme(tokens)
+        accent = _quadrant_accent(self.quadrant_key, tokens)
         muted = tokens.get("sys_color_text_secondary", "#94a3b8")
-        self.title_label.setStyleSheet(
-            f"font-weight: bold; font-size: 11px; letter-spacing: 1px; color: {primary};"
+        subtle = tokens.get("sys_color_text_muted", "#7a7a7a")
+        primary = tokens.get("sys_color_primary", "#ffd700")
+        card_bg = _rgba(accent, 0.06 if dark else 0.05)
+        card_border = _rgba(accent, 0.30 if dark else 0.28)
+        pill_bg = _rgba(accent, 0.14 if dark else 0.12)
+        sel_bg = _rgba(accent, 0.18 if dark else 0.15)
+        hover_bg = "rgba(255, 255, 255, 0.04)" if dark else "rgba(15, 23, 42, 0.04)"
+
+        self.setStyleSheet(
+            f"QFrame#quadrantPanel{self.quadrant_key} {{"
+            f" background-color: {card_bg};"
+            f" border: 1px solid {card_border};"
+            " border-radius: 8px; }"
         )
-        self.summary_label.setStyleSheet(f"font-size: 10px; color: {muted};")
+        self.accent_dot.setStyleSheet(
+            f"font-size: 9px; color: {accent}; background: transparent; border: none;"
+        )
+        self.title_label.setStyleSheet(
+            f"font-weight: bold; font-size: 11px; letter-spacing: 0.8px;"
+            f" color: {accent}; background: transparent; border: none;"
+        )
+        self.action_pill.setStyleSheet(
+            f"font-size: 9px; font-weight: bold; letter-spacing: 0.5px;"
+            f" color: {accent}; background-color: {pill_bg};"
+            f" border: 1px solid {_rgba(accent, 0.30)};"
+            " border-radius: 4px; padding: 1px 6px;"
+        )
+        self.summary_label.setStyleSheet(
+            f"font-size: 10px; font-weight: bold; color: {muted};"
+            " background: transparent; border: none;"
+        )
+        self.subtitle_label.setStyleSheet(
+            f"font-size: 10px; color: {subtle};"
+            " background: transparent; border: none; padding-bottom: 3px;"
+        )
+        self.list.setStyleSheet(
+            "QListWidget { background: transparent; border: none; outline: none; }"
+            "QListWidget::item { background: transparent; border: none; border-radius: 5px; padding: 2px 4px; }"
+            f"QListWidget::item:hover {{ background: {hover_bg}; }}"
+            f"QListWidget::item:selected {{ background: {sel_bg}; color: {primary}; }}"
+        )
         self.list.viewport().update()
+
+
+class _HorizontalAxisHeader(QWidget):
+    """Top X-axis track using standard QLabels and hairline guides."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("matrixXAxis")
+        self._w_i = 0.6
+        self._w_u = 0.4
+        self._context = "growth"
+        self.is_primary = False
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 5, 10, 5)
+        layout.setSpacing(8)
+
+        self.left_label = QLabel("URGENT · DUE SOON  ←")
+        self.left_line = QFrame()
+        self.left_line.setFrameShape(QFrame.HLine)
+        self.center_label = QLabel("TIME / URGENCY (40%)")
+        self.right_line = QFrame()
+        self.right_line.setFrameShape(QFrame.HLine)
+        self.right_label = QLabel("→  NOT URGENT · LATER")
+
+        layout.addWidget(self.left_label)
+        layout.addWidget(self.left_line, stretch=1)
+        layout.addWidget(self.center_label)
+        layout.addWidget(self.right_line, stretch=1)
+        layout.addWidget(self.right_label)
+
+        self.set_weights(0.6, 0.4, "growth")
+
+    def set_weights(
+        self, w_i: float, w_u: float, context_name: str = "growth"
+    ) -> None:
+        self._w_i = float(w_i)
+        self._w_u = float(w_u)
+        self._context = str(context_name or "growth").lower()
+        self.is_primary = self._w_u > self._w_i
+        urg_pct = int(round(self._w_u * 100))
+        imp_pct = int(round(self._w_i * 100))
+        self.center_label.setText(f"TIME / URGENCY ({urg_pct}%)")
+
+        if self._context == "pressure":
+            why = f"weighted at {urg_pct}% because deadlines lead today (PRESSURE mode)"
+        elif self._context == "recovery":
+            why = f"weighted at {urg_pct}% while clearing backlog/overdue work (RECOVERY mode)"
+        else:
+            why = f"weighted at {urg_pct}% while goals lead at {imp_pct}% (GROWTH mode)"
+        self.setToolTip(
+            f"X-Axis: Driven by deadline proximity, overdue decay, and stalled-goal boosts — {why}."
+        )
+        self.refresh_theme()
+
+    def refresh_theme(self, tokens: dict | None = None) -> None:
+        tokens = tokens or get_current_theme_tokens()
+        dark = _is_dark_theme(tokens)
+        primary = tokens.get("sys_color_primary", "#ffd700")
+        muted = tokens.get("sys_color_text_muted", "#7a7a7a")
+        secondary = tokens.get("sys_color_text_secondary", "#94a3b8")
+        border = tokens.get("sys_color_border", "#262626")
+        accent = _CONTEXT_COLORS["pressure"] if self.is_primary else tokens.get("sys_color_text_highlight", primary)
+        track_bg = "rgba(255, 255, 255, 0.02)" if dark else "rgba(15, 23, 42, 0.02)"
+        pill_fg = accent if self.is_primary else muted
+        pill_bg = _rgba(accent, 0.14 if dark else 0.10) if self.is_primary else "transparent"
+        pill_border = _rgba(accent, 0.45) if self.is_primary else border
+        end_color = secondary if self.is_primary else muted
+        line_color = _rgba(accent, 0.40) if self.is_primary else border
+
+        self.setStyleSheet(
+            f"QWidget#matrixXAxis {{ background-color: {track_bg};"
+            f" border-bottom: 1px solid {border}; }}"
+        )
+        self.left_label.setStyleSheet(
+            f"font-size: 9px; font-weight: bold; letter-spacing: 0.6px;"
+            f" color: {end_color}; background: transparent; border: none;"
+        )
+        self.right_label.setStyleSheet(
+            f"font-size: 9px; font-weight: bold; letter-spacing: 0.6px;"
+            f" color: {muted}; background: transparent; border: none;"
+        )
+        self.center_label.setStyleSheet(
+            f"font-size: 10px; font-weight: bold; letter-spacing: 0.8px;"
+            f" color: {pill_fg}; background-color: {pill_bg};"
+            f" border: 1px solid {pill_border}; border-radius: 10px; padding: 2px 10px;"
+        )
+        for ln in (self.left_line, self.right_line):
+            ln.setStyleSheet(
+                f"background-color: {line_color}; max-height: 1px; border: none;"
+            )
+
+
+class _VerticalAxisRail(QWidget):
+    """Left Y-axis track using standard QLabels and a crisp vertical hairline."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("matrixYAxis")
+        self._w_i = 0.6
+        self._w_u = 0.4
+        self._context = "growth"
+        self.is_primary = True
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 12, 8, 12)
+        layout.setSpacing(6)
+
+        self.top_label = QLabel("▲ High Importance (60%)")
+        self.top_label.setAlignment(Qt.AlignCenter)
+        self.top_label.setWordWrap(True)
+
+        self.axis_line = QFrame()
+        self.axis_line.setFrameShape(QFrame.VLine)
+        self.axis_line.setFixedWidth(1)
+
+        self.bottom_label = QLabel("▼ Low Importance")
+        self.bottom_label.setAlignment(Qt.AlignCenter)
+        self.bottom_label.setWordWrap(True)
+
+        layout.addWidget(self.top_label)
+        layout.addWidget(self.axis_line, stretch=1, alignment=Qt.AlignHCenter)
+        layout.addWidget(self.bottom_label)
+
+        self.set_weights(0.6, 0.4, "growth")
+
+    def set_weights(
+        self, w_i: float, w_u: float, context_name: str = "growth"
+    ) -> None:
+        self._w_i = float(w_i)
+        self._w_u = float(w_u)
+        self._context = str(context_name or "growth").lower()
+        self.is_primary = self._w_i >= self._w_u
+        imp_pct = int(round(self._w_i * 100))
+        urg_pct = int(round(self._w_u * 100))
+        self.top_label.setText(f"▲ High Importance ({imp_pct}%)")
+        self.bottom_label.setText("▼ Low Importance")
+
+        if self._context == "pressure":
+            why = f"weighted at {imp_pct}% while urgent deadlines take {urg_pct}% (PRESSURE mode)"
+        elif self._context == "recovery":
+            why = f"weighted at {imp_pct}% while clearing backlog/overdue work (RECOVERY mode)"
+        else:
+            why = f"weighted at {imp_pct}% because goal impact leads today (GROWTH mode)"
+        self.setToolTip(f"Y-Axis: Driven by goal impact and match alignment — {why}.")
+        self.refresh_theme()
+
+    def refresh_theme(self, tokens: dict | None = None) -> None:
+        tokens = tokens or get_current_theme_tokens()
+        dark = _is_dark_theme(tokens)
+        primary = tokens.get("sys_color_primary", "#ffd700")
+        muted = tokens.get("sys_color_text_muted", "#7a7a7a")
+        accent = _CONTEXT_COLORS["growth"] if self.is_primary else tokens.get("sys_color_text_highlight", primary)
+        border = tokens.get("sys_color_border", "#262626")
+        track_bg = "rgba(255, 255, 255, 0.02)" if dark else "rgba(15, 23, 42, 0.02)"
+        top_fg = accent if self.is_primary else muted
+        top_bg = _rgba(accent, 0.14 if dark else 0.10) if self.is_primary else "transparent"
+        top_border = _rgba(accent, 0.45) if self.is_primary else border
+        line_color = _rgba(accent, 0.40) if self.is_primary else border
+
+        self.setStyleSheet(
+            f"QWidget#matrixYAxis {{ background-color: {track_bg};"
+            f" border-right: 1px solid {border}; }}"
+        )
+        self.top_label.setStyleSheet(
+            f"font-size: 9px; font-weight: bold; color: {top_fg};"
+            f" background-color: {top_bg}; border: 1px solid {top_border};"
+            " border-radius: 6px; padding: 4px 5px;"
+        )
+        self.axis_line.setStyleSheet(
+            f"background-color: {line_color}; max-width: 1px; border: none;"
+        )
+        self.bottom_label.setStyleSheet(
+            f"font-size: 9px; font-weight: bold; color: {muted};"
+            " background: transparent; border: none;"
+        )
 
 
 class _MatrixContainer(QWidget):
@@ -658,14 +817,14 @@ class _MatrixContainer(QWidget):
         super().__init__(parent)
         self._panels: dict[str, _QuadrantPanel] = {}
         self._layout = QGridLayout(self)
-        self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(0)
-
-        self.refresh_theme()
+        self._layout.setContentsMargins(8, 8, 8, 8)
+        self._layout.setSpacing(8)
 
         for q in _QUADRANT_ORDER:
             panel = _QuadrantPanel(q, self)
             self._panels[q] = panel
+
+        self.refresh_theme()
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
         """Follow the app palette instead of a hardcoded black background."""
@@ -720,35 +879,10 @@ class _MatrixContainer(QWidget):
         if n == 0:
             return
 
-        # Apply quadrant panel borders for graph-like cross lines using theme color.
+        # Every quadrant card paints its own soft accent border & tint.
         tokens = get_current_theme_tokens()
-        grid_color = tokens.get("sys_color_primary", "#ffd700")
-
-        # Scope each rule to the panel's object name: a bare ``QFrame`` selector
-        # would also match the QListWidget inside every panel (QListWidget is a
-        # QFrame), drawing stray in-quadrant lines instead of just the cross.
-        def _border_rule(quadrant: str, declarations: str) -> str:
-            return f"QFrame#quadrantPanel{quadrant} {{ {declarations} }}"
-
-        if n == 4:
-            # Q1: bottom + right border; Q2: bottom border; Q3: right border; Q4: none
-            self._panels["Q1"].setStyleSheet(
-                _border_rule(
-                    "Q1",
-                    f"border-bottom: 1px solid {grid_color};"
-                    f" border-right: 1px solid {grid_color};",
-                )
-            )
-            self._panels["Q2"].setStyleSheet(
-                _border_rule("Q2", f"border-bottom: 1px solid {grid_color};")
-            )
-            self._panels["Q3"].setStyleSheet(
-                _border_rule("Q3", f"border-right: 1px solid {grid_color};")
-            )
-            self._panels["Q4"].setStyleSheet(_border_rule("Q4", "border: none;"))
-        else:
-            for q, panel in self._panels.items():
-                panel.setStyleSheet(_border_rule(q, "border: none;"))
+        for panel in self._panels.values():
+            panel.refresh_theme(tokens)
 
         if n == 1:
             panel = self._panels[active[0]]
@@ -858,6 +992,15 @@ class TasksWindow(QWidget):
         self.context_badge.setObjectName("contextBadge")
         header_row.addWidget(self.context_badge)
 
+        self.how_ranking_works_button = QPushButton("?")
+        self.how_ranking_works_button.setFixedWidth(22)
+        self.how_ranking_works_button.setCursor(Qt.PointingHandCursor)
+        self.how_ranking_works_button.setToolTip(
+            "How ranking works: Up = More Important, Left = More Urgent"
+        )
+        self.how_ranking_works_button.clicked.connect(self._show_ranking_help_dialog)
+        header_row.addWidget(self.how_ranking_works_button)
+
         header_row.addStretch(1)
 
         self.review_suggested_button = QPushButton()
@@ -936,17 +1079,67 @@ class TasksWindow(QWidget):
         self.next_up_bar.setVisible(False)
         root.addWidget(self.next_up_bar)
 
-        # Eisenhower matrix view (ranked tasks) + fallback list view (unranked)
+        # Eisenhower matrix view (with live-weighted X/Y axis frame) + fallback list
         self.view_stack = QStackedWidget()
 
+        self.axis_frame = QFrame()
+        self.axis_frame.setObjectName("matrixAxisFrame")
+        axis_outer = QVBoxLayout(self.axis_frame)
+        axis_outer.setContentsMargins(0, 0, 0, 0)
+        axis_outer.setSpacing(0)
+
+        # Graph title header: names the chart & summarizes active axis balance.
+        self.matrix_header = QFrame()
+        self.matrix_header.setObjectName("matrixHeader")
+        hdr_layout = QHBoxLayout(self.matrix_header)
+        hdr_layout.setContentsMargins(12, 8, 12, 8)
+        hdr_layout.setSpacing(10)
+
+        title_stack = QVBoxLayout()
+        title_stack.setSpacing(1)
+        self.matrix_title_label = QLabel("Priority Matrix")
+        self.matrix_subtitle_label = QLabel(
+            "Eisenhower 2×2  ·  Up = More Important  ·  Left = More Urgent"
+        )
+        title_stack.addWidget(self.matrix_title_label)
+        title_stack.addWidget(self.matrix_subtitle_label)
+        hdr_layout.addLayout(title_stack, stretch=1)
+
+        self.weight_balance_label = QLabel("Goals 60%  |  Urgency 40%")
+        hdr_layout.addWidget(self.weight_balance_label)
+        axis_outer.addWidget(self.matrix_header)
+
+        axis_grid = QGridLayout()
+        axis_grid.setContentsMargins(0, 0, 0, 0)
+        axis_grid.setSpacing(0)
+
+        self.axis_corner = QLabel("I \\ U")
+        self.axis_corner.setAlignment(Qt.AlignCenter)
+        self.axis_corner.setFixedWidth(112)
+        self.axis_corner.setToolTip(
+            "Rows = Importance (Y-axis)  ·  Columns = Urgency / Time (X-axis)"
+        )
+        axis_grid.addWidget(self.axis_corner, 0, 0)
+
+        self.x_axis_header = _HorizontalAxisHeader(self.axis_frame)
+        axis_grid.addWidget(self.x_axis_header, 0, 1)
+
+        self.y_axis_rail = _VerticalAxisRail(self.axis_frame)
+        self.y_axis_rail.setFixedWidth(112)
+        axis_grid.addWidget(self.y_axis_rail, 1, 0)
+
         # Matrix: adaptive quadrant panels
-        self.matrix = _MatrixContainer(self)
+        self.matrix = _MatrixContainer(self.axis_frame)
         for q_panel in self.matrix.panels().values():
             q_panel.list.itemSelectionChanged.connect(
                 lambda lst=q_panel.list: self._on_matrix_selection_changed(lst)
             )
             q_panel.list.itemDoubleClicked.connect(lambda _item: self._on_edit())
-        self.view_stack.addWidget(self.matrix)
+        axis_grid.addWidget(self.matrix, 1, 1)
+        axis_grid.setColumnStretch(1, 1)
+        axis_grid.setRowStretch(1, 1)
+        axis_outer.addLayout(axis_grid, stretch=1)
+        self.view_stack.addWidget(self.axis_frame)
 
         # Fallback list: sequential unranked tasks
         self.tasks_list_widget = QListWidget()
@@ -1116,6 +1309,41 @@ class TasksWindow(QWidget):
             "QPushButton { background: transparent; border: 1px solid #f59e0b; "
             "color: #f59e0b; padding: 2px 8px; font-size: 11px; }"
         )
+        self.how_ranking_works_button.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: 1px solid {border}; "
+            f"color: {tokens.get('sys_color_text_secondary', '#aaaaaa')}; "
+            "padding: 2px 8px; font-size: 11px; }"
+            f"QPushButton:hover {{ border-color: {tokens.get('sys_color_primary', '#ffd700')};"
+            f" color: {tokens.get('sys_color_primary', '#ffd700')}; }}"
+        )
+        bg = tokens.get("sys_color_background", "#0a0a0a")
+        fg = tokens.get("sys_color_text_main", "#e2e8f0")
+        subtle = tokens.get("sys_color_text_muted", "#7a7a7a")
+        dark = _is_dark_theme(tokens)
+        hdr_bg = "rgba(255, 255, 255, 0.03)" if dark else "rgba(15, 23, 42, 0.03)"
+        self.axis_frame.setStyleSheet(
+            f"QFrame#matrixAxisFrame {{ background-color: {bg};"
+            f" border: 1px solid {border}; border-radius: 10px; }}"
+        )
+        self.matrix_header.setStyleSheet(
+            f"QFrame#matrixHeader {{ background-color: {hdr_bg};"
+            f" border-bottom: 1px solid {border};"
+            " border-top-left-radius: 10px; border-top-right-radius: 10px; }"
+        )
+        self.matrix_title_label.setStyleSheet(
+            f"font-size: 13px; font-weight: bold; letter-spacing: 0.4px;"
+            f" color: {fg}; background: transparent; border: none;"
+        )
+        self.matrix_subtitle_label.setStyleSheet(
+            f"font-size: 10px; color: {subtle}; background: transparent; border: none;"
+        )
+        self.axis_corner.setStyleSheet(
+            f"font-size: 9px; font-weight: bold; color: {subtle};"
+            f" background-color: {hdr_bg};"
+            f" border-right: 1px solid {border}; border-bottom: 1px solid {border};"
+        )
+        self.x_axis_header.refresh_theme(tokens)
+        self.y_axis_rail.refresh_theme(tokens)
         primary = tokens.get("sys_color_primary", "#ffd700")
         self.next_up_bar.setStyleSheet(
             f"QFrame#nextUpBar {{ background-color: {surface};"
@@ -1133,15 +1361,62 @@ class TasksWindow(QWidget):
         label = key.upper()
         imp_pct = int(round(w_i * 100))
         urg_pct = int(round(w_u * 100))
+        banner = _format_context_banner(key, w_i, w_u)
         tip = f"Context: {label} (Importance {imp_pct}% · Urgency {urg_pct}%)"
         icon = get_icon(_CONTEXT_ICONS.get(key, "info"), color=color, size=12)
         self.context_icon_label.setPixmap(icon.pixmap(QSize(12, 12)))
         self.context_icon_label.setToolTip(tip)
-        self.context_badge.setText(f"{label}  ({imp_pct}% I · {urg_pct}% U)")
+        self.context_badge.setText(banner)
         self.context_badge.setToolTip(tip)
         self.context_badge.setStyleSheet(
             f"padding: 2px 4px; font-weight: bold; font-size: 11px; color: {color};"
         )
+        self.x_axis_header.set_weights(w_i, w_u, key)
+        self.y_axis_rail.set_weights(w_i, w_u, key)
+        tokens = get_current_theme_tokens()
+        border = tokens.get("sys_color_border", "#262626")
+        dark = _is_dark_theme(tokens)
+        self.weight_balance_label.setText(f"Goals {imp_pct}%  ·  Urgency {urg_pct}%")
+        self.weight_balance_label.setStyleSheet(
+            f"font-size: 10px; font-weight: bold; color: {color};"
+            f" background-color: {_rgba(color, 0.14 if dark else 0.10)};"
+            f" border: 1px solid {_rgba(color, 0.35 if dark else 0.30)};"
+            " border-radius: 10px; padding: 3px 10px;"
+        )
+
+    def _show_ranking_help_dialog(self) -> None:
+        dialog = QDialog(_dialog_parent(self))
+        dialog.setWindowTitle("How ranking works")
+        dialog.setModal(True)
+        dialog.setMinimumWidth(420)
+        tokens = get_current_theme_tokens()
+        bg = tokens.get("sys_color_background", "#0a0a0a")
+        fg = tokens.get("sys_color_text_main", "#e2e8f0")
+        border = tokens.get("sys_color_border", "#262626")
+        dialog.setStyleSheet(
+            f"QDialog {{ background-color: {bg}; color: {fg}; border: 1px solid {border}; }}"
+        )
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(16, 14, 16, 12)
+        layout.setSpacing(10)
+
+        body = QLabel(
+            "1. <b>Up = More Important</b>, <b>Left = More Urgent</b>.<br>"
+            "2. Inside each box, items are ordered <b>1 → N</b> top-to-bottom by priority.<br>"
+            "3. <b>NEXT UP</b> shows your global top 3 based on today's active weights."
+        )
+        body.setTextFormat(Qt.RichText)
+        body.setWordWrap(True)
+        body.setStyleSheet(f"font-size: 12px; color: {fg}; line-height: 1.4;")
+        layout.addWidget(body)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        ok_btn = QPushButton("Got it")
+        ok_btn.clicked.connect(dialog.accept)
+        btn_row.addWidget(ok_btn)
+        layout.addLayout(btn_row)
+        dialog.exec()
 
     def _sync_low_energy_button(self, now: datetime | None = None) -> None:
         current_now = now or datetime.now()
@@ -1316,7 +1591,7 @@ class TasksWindow(QWidget):
             # Strict rank_tasks() ordering: imminent tier first, then do_now_score.
             self._order = list(ranked)
             # Eisenhower matrix view.
-            self.view_stack.setCurrentWidget(self.matrix)
+            self.view_stack.setCurrentWidget(self.axis_frame)
             signature = self._ranking_render_signature(result, counts)
             if signature != self._render_signature:
                 self._render_matrix(self._order, counts)
@@ -1389,9 +1664,11 @@ class TasksWindow(QWidget):
             return
 
         tokens = get_current_theme_tokens()
-        border = tokens.get("sys_color_border", "#333333")
+        dark = _is_dark_theme(tokens)
         fg = tokens.get("sys_color_text_main", "#e2e8f0")
         for idx, task in enumerate(top, start=1):
+            q_key = str(task.get("quadrant") or "")
+            q_accent = _quadrant_accent(q_key, tokens)
             title = str(task.get("title") or "untitled")
             short = title if len(title) <= 24 else title[:23].rstrip() + "…"
             cue = ""
@@ -1401,14 +1678,16 @@ class TasksWindow(QWidget):
                 cue = " · STALLED"
             elif task.get("goal_name") and not task.get("deadline") and float(task.get("importance") or 0) >= 0.60:
                 cue = " · CORE"
-            btn = QPushButton(f"#{idx} {short}{cue}")
+            btn = QPushButton(f"● #{idx} {short}{cue}")
             btn.setCursor(Qt.PointingHandCursor)
-            q_short = _QUADRANT_CONFIG.get(str(task.get("quadrant") or ""), {}).get("short", "")
+            q_short = _QUADRANT_CONFIG.get(q_key, {}).get("short", "")
             btn.setToolTip(f"{title} ({q_short}) — {_why_here_reason(task)}")
             btn.setStyleSheet(
-                f"QPushButton {{ background: transparent; border: 1px solid {border};"
-                f" color: {fg}; border-radius: 3px; padding: 2px 8px; font-size: 11px; }}"
-                f"QPushButton:hover {{ border-color: {tokens.get('sys_color_primary', '#ffd700')}; }}"
+                f"QPushButton {{ background-color: {_rgba(q_accent, 0.08 if dark else 0.07)};"
+                f" border: 1px solid {_rgba(q_accent, 0.35)};"
+                f" color: {fg}; border-radius: 5px; padding: 3px 9px; font-size: 11px; }}"
+                f"QPushButton:hover {{ background-color: {_rgba(q_accent, 0.16 if dark else 0.13)};"
+                f" border-color: {q_accent}; }}"
             )
             tid = task.get("id") or title
             btn.clicked.connect(
@@ -1467,12 +1746,24 @@ class TasksWindow(QWidget):
         self._matrix_style = style
         self.matrix.relayout(active_quadrants, style=style)
 
-        # Compute a fixed rank-column width from the largest per-quadrant count.
+        # Compute a fixed rank-column width from the largest per-quadrant count
+        # and strictly sort each quadrant descending by do_now_score.
         by_quad: dict[str, list[dict]] = {q: [] for q in _QUADRANT_ORDER}
+        overflow_tasks: list[dict] = []
         for task in tasks:
             q = str(task.get("quadrant") or "")
             if q in by_quad:
                 by_quad[q].append(task)
+            else:
+                overflow_tasks.append(task)
+        for q in _QUADRANT_ORDER:
+            by_quad[q].sort(
+                key=lambda t: (
+                    -float(t.get("do_now_score") or 0.0),
+                    str(t.get("deadline") or "\uffff"),
+                    str(t.get("title") or "").casefold(),
+                )
+            )
         max_local = max((len(v) for v in by_quad.values()), default=0)
         chip_width = 0
         if max_local > 0:
@@ -1484,15 +1775,20 @@ class TasksWindow(QWidget):
         for q, panel in self.matrix.panels().items():
             panel.set_rank_chip_width(chip_width)
             panel.set_summary(self._quadrant_summary(q, by_quad[q]))
+            scores = [float(t.get("do_now_score") or 0.0) for t in by_quad[q]]
+            max_dn = max(scores) if scores else 0.0
+            min_dn = min(scores) if scores else 0.0
+            span = max_dn - min_dn
+            for local_rank, task in enumerate(by_quad[q], start=1):
+                if span > 1e-9:
+                    dn = float(task.get("do_now_score") or 0.0)
+                    intensity = 0.22 + 0.78 * ((dn - min_dn) / span)
+                else:
+                    intensity = 1.0
+                self._add_task_to_matrix(task, local_rank=local_rank, intensity=intensity)
 
-        local_counters: dict[str, int] = {q: 0 for q in _QUADRANT_ORDER}
-        for task in tasks:
-            q = str(task.get("quadrant") or "")
-            if q in local_counters:
-                local_counters[q] += 1
-                self._add_task_to_matrix(task, local_rank=local_counters[q])
-            else:
-                self._add_task_to_matrix(task, local_rank=None)
+        for task in overflow_tasks:
+            self._add_task_to_matrix(task, local_rank=None, intensity=None)
 
         self._refresh_next_up_bar(tasks)
 
@@ -1504,7 +1800,12 @@ class TasksWindow(QWidget):
         for task in tasks:
             self._add_task_to_list(task)
 
-    def _add_task_to_matrix(self, task: dict, local_rank: int | None = None) -> None:
+    def _add_task_to_matrix(
+        self,
+        task: dict,
+        local_rank: int | None = None,
+        intensity: float | None = None,
+    ) -> None:
         title = str(task.get("title") or "untitled")
         quad = str(task.get("quadrant") or "")
 
@@ -1514,6 +1815,7 @@ class TasksWindow(QWidget):
         item.setData(_ROW_KIND_ROLE, "task")
         item.setData(_RANK_ROLE, task.get("rank"))
         item.setData(_LOCAL_RANK_ROLE, local_rank)
+        item.setData(_INTENSITY_ROLE, intensity)
         item.setData(_QUADRANT_ROLE, quad or None)
         item.setData(_TASK_META_ROLE, task)
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
@@ -1554,7 +1856,7 @@ class TasksWindow(QWidget):
         self._update_selected_inspector()
 
     def _current_task_dict(self) -> dict | None:
-        if self.view_stack.currentWidget() is self.matrix:
+        if self.view_stack.currentWidget() is self.axis_frame:
             item = self.matrix.current_item()
         else:
             item = self.tasks_list_widget.currentItem()
@@ -1851,7 +2153,7 @@ class TasksWindow(QWidget):
         self.suggestion_bar.setVisible(False)
 
     def _selected(self):
-        if self.view_stack.currentWidget() is self.matrix:
+        if self.view_stack.currentWidget() is self.axis_frame:
             item = self.matrix.current_item()
         else:
             item = self.tasks_list_widget.currentItem()

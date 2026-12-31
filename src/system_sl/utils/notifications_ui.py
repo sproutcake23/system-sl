@@ -10,7 +10,7 @@ Tasks window.
 import logging
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -24,6 +24,14 @@ from PySide6.QtWidgets import (
 from system_sl.utils.audio_manager import play_sound, get_current_sound
 from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.utils.i18n import tr
+from system_sl.utils.task_display import (
+    CONTEXT_COLORS,
+    QUADRANT_DISPLAY,
+    compact_task_badges,
+    format_context_banner,
+    quadrant_accent,
+    why_here_reason,
+)
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +95,11 @@ class SystemNotification(QWidget):
         header_layout.addWidget(self.header_text)
         header_layout.addStretch()
 
+        self.context_strip = QLabel("")
+        self.context_strip.setObjectName("notifContext")
+        self.context_strip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.context_strip.setVisible(False)
+
         self.content_area = QFrame()
         self.content_layout = QVBoxLayout(self.content_area)
         self.content_layout.setContentsMargins(24, 0, 24, 0)
@@ -94,10 +107,21 @@ class SystemNotification(QWidget):
 
         self._task_group = QButtonGroup(self)
         self._task_group.setExclusive(True)
+        self._task_group.buttonToggled.connect(self._on_selection_changed)
+
+        self.reason_label = QLabel("")
+        self.reason_label.setObjectName("notifReason")
+        self.reason_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.reason_label.setWordWrap(True)
+        self.reason_label.setVisible(False)
 
         self.container_layout.addWidget(self.header_frame)
+        self.container_layout.addSpacing(6)
+        self.container_layout.addWidget(self.context_strip)
         self.container_layout.addStretch()
         self.container_layout.addWidget(self.content_area)
+        self.container_layout.addSpacing(6)
+        self.container_layout.addWidget(self.reason_label)
         self.hint_label = QLabel(tr("Select a task, then press C to mark it completed"))
         self.hint_label.setObjectName("notifHint")
         self.hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -161,6 +185,8 @@ class SystemNotification(QWidget):
             }}
             #headerText {{ color: {text_main}; font-size: 20px; letter-spacing: 4px; }}
             #notifMessage {{ font-size: 22px; color: {text_main}; }}
+            #notifContext {{ font-size: 11px; font-weight: 700; letter-spacing: 0.4px; color: {text_secondary}; }}
+            #notifReason {{ font-size: 11px; color: {text_secondary}; }}
             #notifHint {{ font-size: 12px; color: {text_secondary}; }}
             QPushButton {{
                 border: 1px solid {primary};
@@ -191,48 +217,168 @@ class SystemNotification(QWidget):
         """)
 
     @staticmethod
-    def _normalize_task(item) -> tuple[str, str]:
-        """Return ``(key, title)`` for a task dict or legacy title string."""
+    def _normalize_entry(item) -> tuple[str, str, dict]:
+        """Return ``(key, title, meta_dict)`` for a task dict or legacy title string."""
         if isinstance(item, dict):
             title = str(item.get("title") or "")
             key = str(item.get("id") or title)
-            return key, title
+            return key, title, item
         title = str(item)
-        return title, title
+        return title, title, {}
 
-    def display_message(self, message: list) -> None:
+    @staticmethod
+    def _is_dark_theme(tokens: dict) -> bool:
+        return QColor(tokens.get("sys_color_background", "#060912")).lightnessF() < 0.5
+
+    def _on_selection_changed(self, _button, _checked: bool) -> None:
+        row = self.selected_task()
+        if row is None:
+            self.reason_label.setText("")
+            self.reason_label.setVisible(False)
+            return
+        meta = getattr(row, "task_meta", None) or {}
+        if meta.get("quadrant"):
+            self.reason_label.setText(why_here_reason(meta))
+            self.reason_label.setVisible(True)
+        else:
+            self.reason_label.setText("")
+            self.reason_label.setVisible(False)
+
+    def _build_task_card(
+        self, key: str, title: str, meta: dict, tokens: dict
+    ) -> tuple[QFrame, QPushButton]:
+        is_dark = self._is_dark_theme(tokens)
+        primary = tokens.get("sys_color_primary", "#00d9ff")
+        text_secondary = tokens.get("sys_color_text_secondary", "#8fa3bf")
+        surface = tokens.get("sys_color_surface", "#0b0f1a")
+        quad = str(meta.get("quadrant") or "")
+        accent = quadrant_accent(quad, is_dark=is_dark) if quad else primary
+
+        card = QFrame()
+        card.setObjectName("notifTaskCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(0)
+
+        row = QPushButton(title)
+        # Task titles are literal text; never render one as HTML.
+        row.setObjectName("taskRow")
+        row.setCheckable(True)
+        row.setAutoDefault(False)
+        row.setDefault(False)
+        row.setCursor(Qt.CursorShape.PointingHandCursor)
+        row.setToolTip(str(meta.get("reason") or tr("Select this task")))
+        row.task_key = key
+        row.task_title = title
+        row.task_meta = meta
+        row.card_widget = card
+        if quad:
+            c = QColor(accent)
+            tint = f"rgba({c.red()}, {c.green()}, {c.blue()}, {0.07 if is_dark else 0.05:.2f})"
+            row.setStyleSheet(
+                f"QPushButton#taskRow {{ border-left: 3px solid {accent}; background: {tint}; }}"
+                f"QPushButton#taskRow:checked {{ border-color: {accent}; color: {primary}; }}"
+            )
+        card_layout.addWidget(row)
+
+        if quad or meta.get("goal_name") or meta.get("suggested_goal_name"):
+            meta_row = QFrame()
+            meta_layout = QHBoxLayout(meta_row)
+            meta_layout.setContentsMargins(12, 2, 10, 4)
+            meta_layout.setSpacing(6)
+            meta_row.setStyleSheet(f"background: {surface}; border: none;")
+
+            rank = meta.get("rank")
+            if isinstance(rank, int):
+                rk_lbl = QLabel(f"#{rank}")
+                rk_lbl.setStyleSheet(
+                    f"font-size: 10px; font-weight: 700; color: {accent}; background: transparent;"
+                )
+                meta_layout.addWidget(rk_lbl)
+
+            if quad in QUADRANT_DISPLAY:
+                q_lbl = QLabel(QUADRANT_DISPLAY[quad]["short"])
+                q_lbl.setStyleSheet(
+                    f"font-size: 9px; font-weight: 700; letter-spacing: 0.5px;"
+                    f" color: {accent}; background: transparent;"
+                )
+                meta_layout.addWidget(q_lbl)
+
+            for label, kind in compact_task_badges(meta)[:4]:
+                if kind == "core":
+                    col = "#4ade80" if is_dark else "#16a34a"
+                elif kind in ("suggest", "warn"):
+                    col = "#f59e0b"
+                elif kind == "alert":
+                    col = "#f87171" if is_dark else "#dc2626"
+                elif kind == "goal":
+                    col = primary
+                else:
+                    col = text_secondary
+                chip = QLabel(label)
+                chip.setStyleSheet(
+                    f"font-size: 9px; font-weight: 600; color: {col};"
+                    f" border: 1px solid {col}; border-radius: 3px; padding: 0px 4px;"
+                    " background: transparent;"
+                )
+                meta_layout.addWidget(chip)
+
+            meta_layout.addStretch(1)
+            card_layout.addWidget(meta_row)
+
+        return card, row
+
+    def display_message(self, message: list, *, context: dict | None = None) -> None:
         entries = [
-            self._normalize_task(item)
+            self._normalize_entry(item)
             for item in (message or [])
             if item is not None
         ]
-        entries = [(key, title) for key, title in entries if title.strip()]
+        entries = [(key, title, meta) for key, title, meta in entries if title.strip()]
         if not entries:
             return
 
-        self.refresh_theme()
+        tokens = get_current_theme_tokens()
+        self.refresh_theme(tokens)
+
+        if isinstance(context, dict):
+            ctx_name = str(context.get("context") or "growth").lower()
+            w_i = float(context.get("importance_weight", 0.6))
+            w_u = float(context.get("urgency_weight", 0.4))
+            low_e = bool(context.get("low_energy", False))
+            banner = format_context_banner(ctx_name, w_i, w_u, low_energy=low_e)
+            sug_count = sum(
+                1 for _, _, m in entries if not m.get("goal_name") and m.get("suggested_goal_name")
+            )
+            if sug_count:
+                banner += f"  ·  {sug_count} pending goal"
+            ctx_color = CONTEXT_COLORS.get(ctx_name, "#22c55e")
+            self.context_strip.setText(banner)
+            self.context_strip.setStyleSheet(
+                f"font-size: 11px; font-weight: 700; color: {ctx_color};"
+            )
+            self.context_strip.setVisible(True)
+        else:
+            self.context_strip.setText("")
+            self.context_strip.setVisible(False)
+
+        self.reason_label.setText("")
+        self.reason_label.setVisible(False)
+
         while self.content_layout.count():
             item = self.content_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
-                self._task_group.removeButton(widget)
                 widget.deleteLater()
+        for existing in list(self.task_rows):
+            self._task_group.removeButton(existing)
         self.task_rows = []
 
-        for key, title in entries:
-            row = QPushButton(title)
-            # Task titles are literal text; never render one as HTML.
-            row.setObjectName("taskRow")
-            row.setCheckable(True)
-            row.setAutoDefault(False)
-            row.setDefault(False)
-            row.setCursor(Qt.CursorShape.PointingHandCursor)
-            row.setToolTip(tr("Select this task"))
-            row.task_key = key
-            row.task_title = title
+        for key, title, meta in entries:
+            card, row = self._build_task_card(key, title, meta, tokens)
             self._task_group.addButton(row)
             self.task_rows.append(row)
-            self.content_layout.addWidget(row)
+            self.content_layout.addWidget(card)
 
         play_sound(get_current_sound())
         self.show_system_style()
@@ -283,12 +429,15 @@ class SystemNotification(QWidget):
     def _remove_task_row(self, row: QPushButton) -> None:
         self.task_rows = [r for r in self.task_rows if r is not row]
         self._task_group.removeButton(row)
-        self.content_layout.removeWidget(row)
-        row.deleteLater()
+        card = getattr(row, "card_widget", row)
+        self.content_layout.removeWidget(card)
+        card.deleteLater()
         if self.task_rows:
             # Keep the next task ready for another C press.
             self.task_rows[0].setChecked(True)
-        if not self.task_rows:
+        else:
+            self.reason_label.setText("")
+            self.reason_label.setVisible(False)
             self.hide()
 
     def _mark_completed_directly(self, key: str, title: str) -> None:

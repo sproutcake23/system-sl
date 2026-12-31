@@ -122,3 +122,106 @@ def test_controller_marks_notified_task_completed(monkeypatch):
     controller.deleteLater()
     window.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_notification_shows_connected_context_badges_and_why_here():
+    app = QApplication.instance() or QApplication([])
+    notifications_ui.play_sound = lambda *a, **k: None
+    notifications_ui.get_current_sound = lambda *a, **k: "dummy.wav"
+
+    window = notifications_ui.SystemNotification()
+    window.display_message(
+        [
+            {
+                "id": "t1",
+                "title": "Submit capstone draft",
+                "rank": 1,
+                "quadrant": "Q1",
+                "importance": 1.0,
+                "urgency": 0.85,
+                "imminent": True,
+                "goal_name": "Finish capstone",
+                "goal_source": "auto",
+                "cognitive_weight": "heavy",
+                "fits_now": False,
+                "reason": "due soon / overdue, goal: Finish capstone",
+            },
+            {
+                "id": "t2",
+                "title": "Review graph notes",
+                "rank": 2,
+                "quadrant": "Q4",
+                "importance": 0.19,
+                "urgency": 0.10,
+                "suggested_goal_name": "Finish capstone",
+                "suggested_goal_score": 0.29,
+                "cognitive_weight": "light",
+                "reason": "no deadline, weight: light",
+            },
+        ],
+        context={
+            "context": "pressure",
+            "importance_weight": 0.35,
+            "urgency_weight": 0.65,
+            "low_energy": True,
+        },
+    )
+
+    assert window.content_layout.count() == 2
+    assert not window.context_strip.isHidden()
+    assert "PRESSURE MODE — Deadlines lead today (65% U · 35% I)" in window.context_strip.text()
+    assert "Low-Energy ON" in window.context_strip.text()
+    assert "1 pending goal" in window.context_strip.text()
+
+    window.task_rows[0].click()
+    app.processEvents()
+    assert not window.reason_label.isHidden()
+    assert "Why DO NOW: Due soon, aligned to Finish capstone" in window.reason_label.text()
+
+    window.task_rows[1].click()
+    app.processEvents()
+    assert "Why BACKLOG: Pending goal match (0.29)" in window.reason_label.text()
+
+    # Plain legacy call hides ranked strips.
+    window.display_message(["Legacy task"])
+    assert window.context_strip.isHidden()
+    assert window.reason_label.isHidden()
+
+    window.close()
+    app.processEvents()
+
+
+def test_background_worker_passes_enriched_ranked_tasks_and_meta(monkeypatch):
+    from system_sl.services import background_service
+
+    monkeypatch.setattr(background_service, "get_topn_tasks", None)
+    monkeypatch.setattr(background_service, "get_topn_task", None)
+    monkeypatch.setattr(
+        background_service,
+        "run_prioritization",
+        lambda display=False: {
+            "context": "growth",
+            "importance_weight": 0.6,
+            "urgency_weight": 0.4,
+            "low_energy": False,
+            "all_tasks_ranked": [
+                {"id": "x1", "title": "Top 1", "rank": 1, "quadrant": "Q1"},
+                {"id": "x2", "title": "Top 2", "rank": 2, "quadrant": "Q2"},
+                {"id": "x3", "title": "Top 3", "rank": 3, "quadrant": "Q3"},
+                {"id": "x4", "title": "Top 4", "rank": 4, "quadrant": "Q4"},
+            ],
+        },
+    )
+    worker = background_service._NotificationWorker()
+    emitted = []
+    worker.finished.connect(emitted.append)
+    worker.run()
+
+    assert len(emitted) == 1
+    assert [t["id"] for t in emitted[0]] == ["x1", "x2", "x3"]
+    assert worker.ranking_meta == {
+        "context": "growth",
+        "importance_weight": 0.6,
+        "urgency_weight": 0.4,
+        "low_energy": False,
+    }
