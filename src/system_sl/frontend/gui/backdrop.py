@@ -26,7 +26,7 @@ from system_sl.frontend.gui.theme import (
 
 _FRAME_INSET = 5
 _FRAME_RADIUS = 14
-_GRID_STEP = 32
+_GRID_STEP = 24
 
 
 class AmbientBackdrop(QWidget):
@@ -73,9 +73,9 @@ class AmbientBackdrop(QWidget):
         painter.setBrush(wash)
         painter.drawRoundedRect(rect, _FRAME_RADIUS, _FRAME_RADIUS)
 
-        # Subtle 32px architectural grid at very low alpha.
+        # Subtle 24px architectural grid at ~2% alpha, only on the backdrop.
         grid = _parse_css_color(t["sys_color_edge_light"]) or QColor("#96e6e6")
-        grid.setAlpha(10)
+        grid.setAlpha(5)
         painter.setPen(QPen(grid, 1))
         for x in range(rect.left() + _GRID_STEP, rect.right(), _GRID_STEP):
             painter.drawLine(x, rect.top(), x, rect.bottom())
