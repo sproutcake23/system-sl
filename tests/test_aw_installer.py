@@ -353,3 +353,25 @@ def test_windows_zip_incorrect_archive_checksum_refused(windows_installer_env):
             env["manifest"], fetcher=env["fetcher"], dest_dir=env["dest"]
         )
     assert not env["dest"].exists() or not any(env["dest"].iterdir())
+
+
+def test_download_http_error_names_status_and_url(tmp_path, monkeypatch):
+    import urllib.error
+
+    def fail(*args, **kwargs):
+        raise urllib.error.HTTPError(
+            "https://example.invalid/aw-windows-x86_64.zip",
+            404,
+            "Not Found",
+            {},
+            None,
+        )
+
+    monkeypatch.setattr(aw_installer.urllib.request, "urlopen", fail)
+    with pytest.raises(aw_installer.AWInstallError) as excinfo:
+        aw_installer.download(
+            "https://example.invalid/aw-windows-x86_64.zip", tmp_path / "out.zip"
+        )
+    message = str(excinfo.value)
+    assert "HTTP 404 Not Found" in message
+    assert "https://example.invalid/aw-windows-x86_64.zip" in message

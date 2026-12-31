@@ -31,6 +31,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -112,6 +113,10 @@ def download(url: str, dest: Path, progress_cb=None) -> Path:
                         progress_cb(done, total_int)
     except AWInstallError:
         raise
+    except urllib.error.HTTPError as exc:
+        raise AWInstallError(
+            f"Download failed: HTTP {exc.code} {exc.reason} for {url}"
+        ) from exc
     except Exception as exc:
         raise AWInstallError(f"Download failed: {exc}") from exc
     return dest

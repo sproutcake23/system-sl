@@ -366,6 +366,9 @@ def test_windows_daemon_starts_server_and_two_watchers(daemon, monkeypatch, tmp_
     monkeypatch.setattr(daemon.aw_env, "wait_for_session", lambda timeout=180: session)
     monkeypatch.setattr(daemon.aw_env, "session_environment", lambda session=None: {})
     monkeypatch.setattr(
+        daemon.aw_env, "prepare_watcher_runtime_dirs", lambda: None
+    )
+    monkeypatch.setattr(
         daemon,
         "runtime_config",
         lambda: {"port": 5611, "db_path": str(db), "idle_timeout": 180},

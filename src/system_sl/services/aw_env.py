@@ -161,6 +161,30 @@ def is_windows() -> bool:
     return sys.platform.startswith("win") or os.name == "nt"
 
 
+def windows_watcher_queue_dir() -> Path:
+    """The shared aw-client queue directory of the official Windows watchers."""
+    base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+    return (
+        Path(base) / "activitywatch" / "activitywatch" / "aw-client" / "queued"
+    )
+
+
+def prepare_watcher_runtime_dirs() -> None:
+    """Pre-create the directory the two Windows watchers race to create.
+
+    aw-client's RequestQueue does a non-atomic ``exists()`` then ``makedirs()``
+    for its queue directory. The window and AFK watchers start together, so
+    one can lose that race with FileExistsError and exit. Creating the shared
+    directory first removes the race; failures are left to the watcher itself.
+    """
+    if not is_windows():
+        return
+    try:
+        windows_watcher_queue_dir().mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+
 def is_linux() -> bool:
     return sys.platform.startswith("linux")
 

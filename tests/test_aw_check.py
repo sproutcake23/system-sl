@@ -168,6 +168,7 @@ def test_run_probe_windows_starts_server_and_two_watchers(monkeypatch, tmp_path)
     monkeypatch.setattr(aw_check, "_free_port", lambda: 4321)
     monkeypatch.setattr(aw_check, "_wait_for_server", lambda port, timeout: True)
     monkeypatch.setattr(aw_check.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(aw_env, "prepare_watcher_runtime_dirs", lambda: None)
     monkeypatch.setattr(
         aw_check,
         "_collect_events",

@@ -1030,6 +1030,7 @@ def run_activitywatch_daemon(port: int | None = None) -> int:
                 return 1
 
         if windows:
+            aw_env.prepare_watcher_runtime_dirs()
             window_watcher = _Child(
                 "aw-watcher-window",
                 [

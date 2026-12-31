@@ -255,6 +255,7 @@ def _run_probe(session: aw_env.SessionInfo, duration: float) -> dict:
                 return report
 
             if windows:
+                aw_env.prepare_watcher_runtime_dirs()
                 with open(window_log, "wb") as window_out:
                     window_proc = subprocess.Popen(
                         [
@@ -300,7 +301,17 @@ def _run_probe(session: aw_env.SessionInfo, duration: float) -> dict:
                     report["window_backend"], report["idle_backend"] = (
                         _windows_backends()
                     )
-                time.sleep(max(1.0, duration))
+                # The official watchers pre-merge heartbeats in aw-client and
+                # only flush a merged event every ``commit_interval`` seconds
+                # (10s by default). Stopping at the default 10s probe length
+                # can kill them just before the first flush. Wait for both
+                # events (or a short grace beyond the requested duration).
+                deadline = time.monotonic() + max(1.0, duration) + 5.0
+                while time.monotonic() < deadline:
+                    events = _collect_events(port)
+                    if _latest(events["window"]) and _latest(events["afk"]):
+                        break
+                    time.sleep(0.5)
                 _stop(window_proc)
                 window_proc = None
                 _stop(afk_proc)

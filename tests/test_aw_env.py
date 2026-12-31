@@ -334,3 +334,21 @@ def test_extension_script_is_bundled():
     )
     assert (extension / "metadata.json").is_file()
     assert (extension / "extension.js").is_file()
+
+
+def test_prepare_watcher_runtime_dirs_creates_shared_queue_dir(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(aw_env.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    aw_env.prepare_watcher_runtime_dirs()
+    queue = tmp_path / "activitywatch" / "activitywatch" / "aw-client" / "queued"
+    assert queue.is_dir()
+
+
+def test_prepare_watcher_runtime_dirs_noop_off_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(aw_env.sys, "platform", "linux")
+    monkeypatch.setattr(aw_env.os, "name", "posix", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    aw_env.prepare_watcher_runtime_dirs()
+    assert not (tmp_path / "activitywatch").exists()
