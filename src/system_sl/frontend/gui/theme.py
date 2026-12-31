@@ -319,6 +319,7 @@ def derive_tokens(tokens: dict | None = None) -> dict:
         t["sys_color_primary"], 0.12 if dark else 0.09
     )
     t["sys_color_top_highlight"] = _rgba_hex("#ffffff", 0.08 if dark else 0.75)
+    t["sys_color_border_default"] = t["sys_color_edge_light"]
     t["sys_color_code_bg"] = _mix_hex(
         surface, t["sys_color_background"], 0.55 if dark else 0.5
     )
@@ -709,10 +710,10 @@ QTabBar::tab:disabled {{
 }}
 
 /* --- Main tab workspace: calm segmented pill tab bar --- */
-/* Browser-style focused tabs: active tab merges with the content surface. */
+/* Browser-style focused tabs: active tab merges into the pane surface below. */
 QTabWidget#mainTabs::pane {{
     background-color: {t['sys_color_surface']};
-    border: 1px solid {t['sys_color_edge_light']};
+    border: 1px solid {t['sys_color_border_default']};
     border-top: none;
     border-radius: 0px {t['radius_md']} {t['radius_md']} {t['radius_md']};
 }}
@@ -720,17 +721,18 @@ QTabWidget#mainTabs::pane {{
 QTabWidget#mainTabs > QTabBar {{
     background-color: transparent;
     border: none;
-    padding: 2px 4px 0px 4px;
+    padding: 6px 6px 0px 6px;
 }}
 
 QTabWidget#mainTabs > QTabBar::tab {{
     background-color: transparent;
     border: 1px solid transparent;
     border-bottom: none;
-    border-radius: 8px 8px 0px 0px;
+    border-radius: 9px 9px 0px 0px;
     color: {t['sys_color_text_muted']};
-    padding: 7px 14px;
+    padding: 6px 14px 7px 14px;
     margin-right: 2px;
+    margin-bottom: -1px;
 }}
 
 QTabWidget#mainTabs > QTabBar::tab:hover {{
@@ -740,9 +742,9 @@ QTabWidget#mainTabs > QTabBar::tab:hover {{
 
 QTabWidget#mainTabs > QTabBar::tab:selected {{
     background-color: {t['sys_color_surface']};
-    border: 1px solid {t['sys_color_edge_light']};
+    border: 1px solid {t['sys_color_border_default']};
     border-bottom: none;
-    border-top: 2px solid {t['sys_color_accent_data']};
+    border-top: 2px solid {t['sys_color_accent_cta']};
     color: {t['sys_color_text_main']};
     font-weight: 600;
 }}
