@@ -46,7 +46,32 @@ def show_issue_dialogs(parent: QWidget | None, issues: list[DataIssue]) -> list[
     return boxes
 
 
-def drain_data_issues(parent: QWidget | None) -> str:
+def show_issue_toasts(parent: QWidget | None, issues: list[DataIssue]) -> list:
+    """Show a compact corner toast for each issue not already explained."""
+    from system_sl.frontend.gui.toast import show_toast
+
+    toasts = []
+    for issue in issues:
+        key = issue.dedupe_key()
+        if key is None or key in _shown_keys:
+            continue
+        _shown_keys.add(key)
+        detail = issue.message()
+        advice = issue.advice()
+        body = f"{detail}\n{advice}" if advice else detail
+        toasts.append(
+            show_toast(
+                parent,
+                body,
+                level="warning",
+                title=issue.title(),
+                duration_ms=8000,
+            )
+        )
+    return toasts
+
+
+def drain_data_issues(parent: QWidget | None, *, use_toast: bool = False) -> str:
     """Take every queued issue, show new ones, and return a combined summary.
 
     The summary holds one line per distinct problem, for a status label.
@@ -55,7 +80,10 @@ def drain_data_issues(parent: QWidget | None) -> str:
     issues = pop_issues()
     if not issues:
         return ""
-    show_issue_dialogs(parent, issues)
+    if use_toast:
+        show_issue_toasts(parent, issues)
+    else:
+        show_issue_dialogs(parent, issues)
     summary = combine_messages(issues)
     set_latest_summary(summary)
     return summary
@@ -90,7 +118,7 @@ class DataIssueMonitor(QObject):
         """Drain and show anything queued since the last check."""
         if not has_issues():
             return ""
-        return drain_data_issues(self._widget)
+        return drain_data_issues(self._widget, use_toast=True)
 
     def stop(self) -> None:
         self.timer.stop()

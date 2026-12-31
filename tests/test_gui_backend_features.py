@@ -103,7 +103,11 @@ def test_suggest_bar_confirm_and_dismiss_and_description(gui_env):
     window.title_input.setText("Docker network notes")
     window.description_input.setText("Bridge setup")
     window._on_add()
-    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+    assert _pump(
+        lambda: getattr(window, "_pending_adds", 0) == 0
+        and window._ranking_thread is None
+        and not window._refresh_pending
+    )
 
     assert not window.suggestion_bar.isHidden()
     assert "Learn Docker" in window.suggestion_label.text()
@@ -123,7 +127,11 @@ def test_suggest_bar_confirm_and_dismiss_and_description(gui_env):
     # Add another SUGGEST task and dismiss -> stays unlinked.
     window.title_input.setText("Container tips")
     window._on_add()
-    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+    assert _pump(
+        lambda: getattr(window, "_pending_adds", 0) == 0
+        and window._ranking_thread is None
+        and not window._refresh_pending
+    )
     assert not window.suggestion_bar.isHidden()
     window._on_dismiss_suggestion()
     assert window.suggestion_bar.isHidden()
@@ -187,6 +195,7 @@ def test_goals_manager_extra_columns_and_check_reminders(gui_env):
     goals_mod.update_goal(goal.id, plan_window_days=3, progress_window_days=14)
 
     window = GoalsManagerWindow(embedder=embedder)
+    assert _pump(lambda: not getattr(window, "_goals_refreshing", False))
     assert window.goals_table.columnCount() == 8
     assert window.goals_table.item(0, 5).text().endswith("d ago")
     assert window.goals_table.item(0, 6).text() == "3d / 14d"

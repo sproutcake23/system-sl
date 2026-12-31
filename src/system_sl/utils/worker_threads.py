@@ -10,10 +10,12 @@ closed or deleted at any time; a result arriving after that is dropped
 because Qt disconnects signals to destroyed receivers.
 """
 
+from collections.abc import Callable
 import logging
 import time
+from typing import Any
 
-from PySide6.QtCore import QObject, QThread, Slot
+from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 
 log = logging.getLogger(__name__)
@@ -76,6 +78,58 @@ def new_worker_thread(worker: QObject) -> QThread:
     _live[thread] = worker
     thread.finished.connect(_get_releaser().on_finished)
     return thread
+
+
+class FunctionWorker(QObject):
+    """Generic one-shot worker that executes a callable off the GUI thread.
+
+    Results and errors are emitted as Qt signals so receivers on the GUI
+    thread handle them safely via queued delivery. If a receiver QObject is
+    deleted before the call finishes, Qt automatically disconnects its slots
+    and drops the late delivery.
+    """
+
+    result = Signal(object)
+    failed = Signal(str)
+    done = Signal()
+
+    def __init__(self, fn: Callable[[], Any]) -> None:
+        super().__init__()
+        self._fn = fn
+
+    def run(self) -> None:
+        try:
+            value = self._fn()
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+        else:
+            self.result.emit(value)
+        finally:
+            self.done.emit()
+
+
+def run_in_background(
+    fn: Callable[[], Any],
+    *,
+    on_result: Callable[[Any], None] | None = None,
+    on_error: Callable[[str], None] | None = None,
+    on_done: Callable[[], None] | None = None,
+) -> tuple[FunctionWorker, QThread]:
+    """Run ``fn()`` on a tracked worker thread without blocking the GUI.
+
+    Pass bound methods of a ``QObject`` as callbacks whenever possible so Qt
+    automatically drops results if the owner is closed/deleted mid-flight.
+    """
+    worker = FunctionWorker(fn)
+    thread = new_worker_thread(worker)
+    if on_result is not None:
+        worker.result.connect(on_result)
+    if on_error is not None:
+        worker.failed.connect(on_error)
+    if on_done is not None:
+        worker.done.connect(on_done)
+    thread.start()
+    return worker, thread
 
 
 def _release(thread: QThread) -> None:

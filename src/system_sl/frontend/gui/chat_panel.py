@@ -32,7 +32,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QAbstractItemView,
     QProgressBar,
-    QProgressDialog,
     QFrame,
     QFileDialog,
     QSizePolicy,
@@ -66,9 +65,11 @@ core_update_goal = None
 load_goals = None
 
 from system_sl.frontend.gui.theme import get_current_theme_tokens
+from system_sl.frontend.gui.toast import show_toast
 from system_sl.frontend.gui.icons import get_icon
+from system_sl.services.background_tasks import get_background_task_manager
 from system_sl.utils.i18n import tr
-from system_sl.utils.worker_threads import new_worker_thread
+from system_sl.utils.worker_threads import new_worker_thread, run_in_background
 
 # Lazy-loaded chatbot imports (moved to functions to avoid startup cost)
 # from system_sl.chatbot import ...
@@ -832,15 +833,15 @@ class LLMSettingsPage(QWidget):
         base_url = self.base_url_edit.text().strip()
 
         if fetch_provider not in ("openrouter", "ollama", "lm_studio"):
-            QMessageBox.warning(self, "Not Supported", f"Model fetching not supported for {fetch_provider}")
+            show_toast(self, f"Model fetching not supported for {fetch_provider}", level="warning", title="Not Supported")
             return
 
         if not api_key:
-            QMessageBox.warning(self, "Missing API Key", "Please enter an API key first")
+            show_toast(self, "Please enter an API key first", level="warning", title="Missing API Key")
             return
 
         if not base_url:
-            QMessageBox.warning(self, "Missing Base URL", "Please enter a base URL first")
+            show_toast(self, "Please enter a base URL first", level="warning", title="Missing Base URL")
             return
 
         # Disable UI during fetch
@@ -890,7 +891,7 @@ class LLMSettingsPage(QWidget):
         """Handle fetch failure."""
         if self.sender() is not self._fetch_worker:
             return
-        QMessageBox.critical(self, "Fetch Failed", f"Could not fetch models:\n{error}")
+        show_toast(self, f"Could not fetch models: {error}", level="error", title="Fetch Failed")
 
     def _cleanup_fetch_thread(self, thread: "QThread | None" = None) -> None:
         if thread is not None and thread is not self._fetch_thread:
@@ -1061,7 +1062,7 @@ class LLMSettingsPage(QWidget):
 
         errors = validate_config(config)
         if errors:
-            QMessageBox.warning(self, "Invalid Config", "\n".join(errors))
+            show_toast(self, "\n".join(errors), level="warning", title="Invalid Config")
             return
 
         if self._test_thread is not None:
@@ -1090,12 +1091,12 @@ class LLMSettingsPage(QWidget):
     def _on_test_succeeded(self, response: str) -> None:
         if self.sender() is not self._test_worker:
             return  # a test abandoned when the dialog closed
-        QMessageBox.information(self, "Success", f"Connection OK!\nResponse: {response}")
+        show_toast(self, f"Connection OK! Response: {response}", level="success", title="LLM Test")
 
     def _on_test_failed(self, error: str) -> None:
         if self.sender() is not self._test_worker:
             return
-        QMessageBox.critical(self, "Connection Failed", error)
+        show_toast(self, error, level="error", title="Connection Failed")
 
     def _cleanup_test_thread(self, thread: "QThread | None" = None) -> None:
         if thread is not None and thread is not self._test_thread:
@@ -1116,7 +1117,7 @@ class LLMSettingsPage(QWidget):
         config = self._collect_config()
         errors = validate_config(config)
         if errors:
-            QMessageBox.warning(self, "Invalid Config", "\n".join(errors))
+            show_toast(self, "\n".join(errors), level="warning", title="Invalid Config")
             return False
         preset_key = self.preset_combo.currentData() or "custom"
         save_config(config, preset_key=preset_key)
@@ -1873,10 +1874,8 @@ class ChatPanel(QWidget):
         # worker binary, downloaded on first enable in frozen builds.
         self._research_thread: QThread | None = None
         self._research_worker: _ResearchWorkerInstallWorker | None = None
-        self._research_dialog: QProgressDialog | None = None
         self._browser_worker: _ResearchBrowserInstallWorker | None = None
         self._browser_thread: QThread | None = None
-        self._browser_dialog: QProgressDialog | None = None
         self.research_btn = QPushButton()
         self.research_btn.setIcon(get_icon("research"))
         self.research_btn.setFixedWidth(36)
@@ -2217,11 +2216,11 @@ class ChatPanel(QWidget):
             choice, config, active_override=self._provider_override
         )
         if effective is None:
-            QMessageBox.information(
+            show_toast(
                 self,
-                "API key needed",
-                f"An API key is required for {choice.preset}.\n"
-                "Add one in Settings → LLM to use this model.",
+                f"An API key is required for {choice.preset}. Add one in Settings → LLM to use this model.",
+                level="warning",
+                title="API key needed",
             )
             self._select_model_in_combo(self._current_model or config.system_model)
             self.settings_preset_requested.emit(choice.preset)
@@ -2494,18 +2493,23 @@ class ChatPanel(QWidget):
         # Settle anything still tied to this conversation before it goes.
         self._clear_proposals()
         self._session = None
-        try:
-            delete_conversation(self._thread_id)
-        except Exception:
-            logger.warning("could not delete conversation %s", self._thread_id, exc_info=True)
-            self._append_alert("could not delete this conversation")
-            return
+        doomed_id = self._thread_id
 
-        remaining = list_conversations()
-        if remaining:
-            self._open_conversation(remaining[0]["id"])
-        else:
-            self._on_new_chat()
+        def _delete_and_list():
+            delete_conversation(doomed_id)
+            return list_conversations()
+
+        def _done(remaining: list) -> None:
+            if remaining:
+                self._open_conversation(remaining[0]["id"])
+            else:
+                self._on_new_chat()
+
+        def _fail(error: str) -> None:
+            logger.warning("could not delete conversation %s: %s", doomed_id, error)
+            self._append_alert("could not delete this conversation")
+
+        run_in_background(_delete_and_list, on_result=_done, on_error=_fail)
 
     def _on_history_changed(self, index: int) -> None:
         """Reopen the conversation picked in the dropdown."""
@@ -2814,18 +2818,35 @@ class ChatPanel(QWidget):
         self._update_research_button_tooltip()
 
     def _update_research_button_tooltip(self) -> None:
-        from system_sl.chatbot.deep_research import worker_status
-
         state = "ON" if self.research_btn.isChecked() else "OFF"
-        status = worker_status()
-        worker_note = "worker installed" if status["installed"] else "worker downloads on first enable"
-        if not getattr(sys, "frozen", False) and not status["installed"]:
-            worker_note = "source-checkout worker"
         self.research_btn.setToolTip(
             f"Deep Research: {state}\n"
-            "Click to toggle. Recursively crawls websites (minutes, many pages).\n"
-            f"Browser: {status['browser']}\n{worker_note.capitalize()}"
+            "Click to toggle. Recursively crawls websites (minutes, many pages)."
         )
+
+        def _probe():
+            from system_sl.chatbot.deep_research import worker_status
+
+            return worker_status()
+
+        def _apply(status: dict) -> None:
+            if not status:
+                return
+            current_state = "ON" if self.research_btn.isChecked() else "OFF"
+            worker_note = (
+                "worker installed"
+                if status.get("installed")
+                else "worker downloads on first enable"
+            )
+            if not getattr(sys, "frozen", False) and not status.get("installed"):
+                worker_note = "source-checkout worker"
+            self.research_btn.setToolTip(
+                f"Deep Research: {current_state}\n"
+                "Click to toggle. Recursively crawls websites (minutes, many pages).\n"
+                f"Browser: {status.get('browser', 'unknown')}\n{worker_note.capitalize()}"
+            )
+
+        run_in_background(_probe, on_result=_apply)
 
     def _on_deep_research_toggled(self, checked: bool) -> None:
         """Persist the Deep Research toggle, downloading the worker first if needed."""
@@ -2882,76 +2903,62 @@ class ChatPanel(QWidget):
             self._start_research_browser_download()
 
     def _start_research_browser_download(self) -> None:
-        self._browser_worker = _ResearchBrowserInstallWorker()
-        self._browser_thread = QThread(self)
-        self._browser_worker.moveToThread(self._browser_thread)
-        self._browser_thread.started.connect(self._browser_worker.run)
-        self._browser_worker.finished.connect(self._on_research_browser_ready)
-        self._browser_worker.failed.connect(self._on_research_browser_failed)
-        self._browser_worker.progress.connect(self._on_research_browser_progress)
-        self._browser_worker.finished.connect(self._browser_thread.quit)
-        self._browser_worker.failed.connect(self._browser_thread.quit)
-        thread = self._browser_thread
-        thread.finished.connect(lambda: self._cleanup_research_browser_thread(thread))
-        dialog = QProgressDialog(
-            "Downloading Chrome Headless Shell...", "Cancel", 0, 0, self
-        )
-        dialog.setWindowTitle("Deep Research browser")
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        dialog.setMinimumDuration(0)
-        dialog.canceled.connect(self._browser_worker.cancel)
-        dialog.show()
-        self._browser_dialog = dialog
-        self._browser_thread.start()
-
-    def _on_research_browser_progress(self, done: int, total: int) -> None:
-        if self.sender() is not self._browser_worker or self._browser_dialog is None:
+        manager = get_background_task_manager()
+        job_id = "research-browser-install"
+        if manager.is_running(job_id):
+            show_toast(self, "Browser download is already running.", level="info", title="Deep Research")
             return
-        if total > 0:
-            self._browser_dialog.setMaximum(total)
-            self._browser_dialog.setValue(done)
-        else:
-            self._browser_dialog.setMaximum(0)
+        host = self.window() or self
 
-    def _close_research_browser_dialog(self) -> None:
-        if self._browser_dialog is not None:
-            self._browser_dialog.close()
-            self._browser_dialog.deleteLater()
-            self._browser_dialog = None
-
-    def _on_research_browser_ready(self, _path: str) -> None:
-        if self.sender() is not self._browser_worker:
-            return
-        self._close_research_browser_dialog()
-        self._update_research_button_tooltip()
-        QMessageBox.information(
-            self,
-            "Optional browser ready",
-            "Chrome Headless Shell is installed. Deep Research can now render "
-            "JavaScript-heavy pages.",
-        )
-
-    def _on_research_browser_failed(self, error: str) -> None:
-        if self.sender() is not self._browser_worker:
-            return
-        self._close_research_browser_dialog()
-        if "cancel" in error.lower():
-            QMessageBox.information(
-                self, "Deep Research browser", "Browser download cancelled."
+        def _job(ctx):
+            from system_sl.research.browser_install import (
+                BrowserInstallError,
+                ensure_installed,
             )
-        else:
-            QMessageBox.warning(self, "Optional browser download failed", error)
 
-    def _cleanup_research_browser_thread(self, thread: QThread | None = None) -> None:
-        if thread is not None and thread is not self._browser_thread:
-            return
-        self._close_research_browser_dialog()
-        if self._browser_worker is not None:
-            self._browser_worker.deleteLater()
-            self._browser_worker = None
-        if self._browser_thread is not None:
-            self._browser_thread.deleteLater()
-            self._browser_thread = None
+            try:
+                return str(
+                    ensure_installed(
+                        progress_cb=lambda done, total: ctx.report_bytes(
+                            done, total, prefix="Downloading "
+                        ),
+                        cancel_event=ctx.cancel_event,
+                    )
+                )
+            except BrowserInstallError as exc:
+                raise RuntimeError(str(exc)) from exc
+
+        def _done(_path: str) -> None:
+            self._update_research_button_tooltip()
+            show_toast(
+                host,
+                "Chrome Headless Shell is installed. Deep Research can now render JS-heavy pages.",
+                level="success",
+                title="Optional browser ready",
+            )
+
+        def _failed(error: str, cancelled: bool) -> None:
+            if cancelled or "cancel" in error.lower():
+                show_toast(host, "Browser download cancelled.", level="info", title="Deep Research browser")
+            else:
+                show_toast(host, error, level="warning", title="Optional browser download failed")
+
+        manager.start_job(
+            job_id,
+            "Downloading Deep Research browser",
+            _job,
+            kind="download",
+            status_text="Downloading Chrome Headless Shell…",
+            cancellable=True,
+            on_done=_done,
+            on_error=_failed,
+        )
+        show_toast(
+            host,
+            "Downloading Chrome Headless Shell in the background. You can keep using the app.",
+            level="info",
+            title="Deep Research browser",
+        )
 
     def _ensure_research_worker_prompt(self) -> bool:
         """True if a worker is runnable now; otherwise prompt/download and False."""
@@ -2961,13 +2968,21 @@ class ChatPanel(QWidget):
         status = worker_status()
         if status["runnable"]:
             return True
+        if get_background_task_manager().is_running("research-worker-install"):
+            show_toast(
+                self,
+                "Deep Research worker is already downloading in the background.",
+                level="info",
+                title="Deep Research",
+            )
+            return False
         info = installer_status()
         if not info["configured"]:
-            QMessageBox.warning(
+            show_toast(
                 self,
-                "Deep Research unavailable",
-                "The research worker download has not been published for this "
-                "build yet. Deep Research will become available in a later release.",
+                "The research worker download has not been published for this build yet.",
+                level="warning",
+                title="Deep Research unavailable",
             )
             return False
         size = info.get("download_size")
@@ -2986,88 +3001,76 @@ class ChatPanel(QWidget):
         return False
 
     def _start_research_worker_download(self) -> None:
+        manager = get_background_task_manager()
+        job_id = "research-worker-install"
+        if manager.is_running(job_id):
+            show_toast(self, "Research worker is already downloading.", level="info", title="Deep Research")
+            return
         self.research_btn.setEnabled(False)
-        self._research_worker = _ResearchWorkerInstallWorker()
-        self._research_thread = QThread(self)
-        self._research_worker.moveToThread(self._research_thread)
-        self._research_thread.started.connect(self._research_worker.run)
-        self._research_worker.finished.connect(self._on_research_worker_ready)
-        self._research_worker.failed.connect(self._on_research_worker_failed)
-        self._research_worker.progress.connect(self._on_research_worker_progress)
-        self._research_worker.finished.connect(self._research_thread.quit)
-        self._research_worker.failed.connect(self._research_thread.quit)
-        thread = self._research_thread
-        thread.finished.connect(lambda: self._cleanup_research_thread(thread))
+        host = self.window() or self
 
-        dialog = QProgressDialog(
-            "Downloading the Deep Research worker...", "Cancel", 0, 0, self
+        def _job(ctx):
+            from system_sl.services.research_installer import (
+                ResearchInstallError,
+                ensure_installed,
+            )
+
+            try:
+                return str(
+                    ensure_installed(
+                        progress_cb=lambda done, total: ctx.report_bytes(
+                            done, total, prefix="Downloading "
+                        ),
+                        cancel_event=ctx.cancel_event,
+                    )
+                )
+            except ResearchInstallError as exc:
+                raise RuntimeError(str(exc)) from exc
+
+        def _done(_path: str) -> None:
+            from system_sl.chatbot import load_config, reload_agent, save_config
+
+            self.research_btn.setEnabled(True)
+            config = load_config()
+            config.deep_research_enabled = True
+            save_config(config)
+            run_in_background(reload_agent)
+            self._session = None
+            self.research_btn.setChecked(True)
+            self._update_research_button_tooltip()
+            self._maybe_offer_browser_download()
+            show_toast(
+                host,
+                "The research worker is installed and Deep Research is now on.",
+                level="success",
+                title="Deep Research ready",
+            )
+
+        def _failed(error: str, cancelled: bool) -> None:
+            self.research_btn.setEnabled(True)
+            self.research_btn.setChecked(False)
+            self._update_research_button_tooltip()
+            if cancelled or "cancel" in error.lower():
+                show_toast(host, "Research worker download cancelled.", level="info", title="Deep Research")
+            else:
+                show_toast(host, error, level="error", title="Research worker download failed")
+
+        manager.start_job(
+            job_id,
+            "Downloading Deep Research worker",
+            _job,
+            kind="download",
+            status_text="Downloading Deep Research worker…",
+            cancellable=True,
+            on_done=_done,
+            on_error=_failed,
         )
-        dialog.setWindowTitle("Deep Research")
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        dialog.setMinimumDuration(0)
-        dialog.canceled.connect(self._research_worker.cancel)
-        dialog.show()
-        self._research_dialog = dialog
-        self._research_thread.start()
-
-    def _on_research_worker_progress(self, done: int, total: int) -> None:
-        if self.sender() is not self._research_worker or self._research_dialog is None:
-            return
-        if total > 0:
-            self._research_dialog.setMaximum(total)
-            self._research_dialog.setValue(done)
-        else:
-            self._research_dialog.setMaximum(0)
-
-    def _close_research_dialog(self) -> None:
-        if self._research_dialog is not None:
-            self._research_dialog.close()
-            self._research_dialog.deleteLater()
-            self._research_dialog = None
-
-    def _on_research_worker_ready(self, _path: str) -> None:
-        if self.sender() is not self._research_worker:
-            return
-        self._close_research_dialog()
-        from system_sl.chatbot import load_config, reload_agent, save_config
-
-        config = load_config()
-        config.deep_research_enabled = True
-        save_config(config)
-        reload_agent()
-        self._session = None
-        self.research_btn.setChecked(True)
-        self._update_research_button_tooltip()
-        self._maybe_offer_browser_download()
-        QMessageBox.information(
-            self,
-            "Deep Research ready",
-            "The research worker is installed. Deep Research is on — the "
-            "assistant can now crawl websites recursively when asked.",
+        show_toast(
+            host,
+            "Downloading the Deep Research worker in the background. You can keep using the app.",
+            level="info",
+            title="Deep Research",
         )
-
-    def _on_research_worker_failed(self, error: str) -> None:
-        if self.sender() is not self._research_worker:
-            return
-        self._close_research_dialog()
-        self.research_btn.setChecked(False)
-        self._update_research_button_tooltip()
-        if "cancel" in error.lower():
-            QMessageBox.information(self, "Deep Research", "Research worker download cancelled.")
-        else:
-            QMessageBox.critical(self, "Research worker download failed", error)
-
-    def _cleanup_research_thread(self, thread: QThread | None = None) -> None:
-        if thread is not None and thread is not self._research_thread:
-            return  # a retired download thread finishing late
-        self._close_research_dialog()
-        if self._research_worker is not None:
-            self._research_worker.deleteLater()
-            self._research_worker = None
-        if self._research_thread is not None:
-            self._research_thread.deleteLater()
-            self._research_thread = None
-        self.research_btn.setEnabled(True)
 
     def eventFilter(self, obj: QObject, event) -> bool:
         """Handle Enter/Shift+Enter in the input box."""
@@ -6010,7 +6013,6 @@ class ChatPanel(QWidget):
                 research_worker.cancel()
             except Exception:
                 logger.debug("could not cancel the research worker download", exc_info=True)
-        self._close_research_dialog()
         if research_thread is not None:
             _retire_thread(research_thread, research_worker)
         else:

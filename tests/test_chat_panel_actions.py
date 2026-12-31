@@ -406,6 +406,12 @@ def test_delete_chat_removes_it_and_opens_the_next(panel, monkeypatch):
 
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     widget._on_delete_chat()
+    deadline = time.monotonic() + 5.0
+    while (
+        memory_mod.get_conversation(doomed) is not None or widget._thread_id != keep
+    ) and time.monotonic() < deadline:
+        _app.processEvents()
+        time.sleep(0.01)
     assert memory_mod.get_conversation(doomed) is None
     assert widget._thread_id == keep
     assert widget.history_combo.findData(doomed) < 0

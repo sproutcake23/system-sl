@@ -36,9 +36,11 @@ from PySide6.QtWidgets import (
 
 from system_sl.frontend.gui.icons import get_icon
 from system_sl.frontend.gui.theme import get_current_theme_tokens
+from system_sl.frontend.gui.toast import show_toast
 from system_sl.intel.briefing import BriefingService, get_intel_service
 from system_sl.intel.topics import TOPICS
 from system_sl.services.intel_scheduler import IntelRefreshWorker
+from system_sl.utils.worker_threads import run_in_background
 
 SECTION_META = (
     ("goals", "01", "Relevant to Your Journey", "Intelligence aligned with your active goals and long-term direction."),
@@ -373,12 +375,17 @@ class SourceEditorDialog(QDialog):
 
         root.addLayout(form)
 
-        buttons = QDialogButtonBox(
+        self._buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
+        self._buttons.accepted.connect(self._save)
+        self._buttons.rejected.connect(self.reject)
+        root.addWidget(self._buttons)
+        self._closed = False
+
+    def done(self, result: int) -> None:
+        self._closed = True
+        super().done(result)
 
     def _save(self) -> None:
         payload = {
@@ -391,15 +398,27 @@ class SourceEditorDialog(QDialog):
             "interval_minutes": self.interval_spin.value() or None,
             "extract": self.extract_check.isChecked(),
         }
-        try:
-            self.service.add_source(payload)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Invalid source", str(exc))
-            return
-        except Exception as exc:  # noqa: BLE001 - a bad source must not crash Intel
-            QMessageBox.warning(self, "Could not add source", str(exc))
-            return
-        self.accept()
+        save_btn = self._buttons.button(QDialogButtonBox.StandardButton.Save)
+        if save_btn is not None:
+            save_btn.setEnabled(False)
+
+        def _done(_res=None) -> None:
+            if self._closed:
+                return
+            self.accept()
+
+        def _fail(error: str) -> None:
+            if self._closed:
+                return
+            if save_btn is not None:
+                save_btn.setEnabled(True)
+            show_toast(self.parentWidget() or self, error, level="warning", title="Could not add source")
+
+        run_in_background(
+            lambda: self.service.add_source(payload),
+            on_result=_done,
+            on_error=_fail,
+        )
 
 
 class IntelPreferencesDialog(QDialog):
@@ -412,6 +431,7 @@ class IntelPreferencesDialog(QDialog):
         self.setMinimumSize(680, 600)
         self._topic_checks: dict[str, QCheckBox] = {}
         self._source_checks: dict[str, QCheckBox] = {}
+        self._closed = False
 
         root = QVBoxLayout(self)
         root.setSpacing(10)
@@ -465,12 +485,12 @@ class IntelPreferencesDialog(QDialog):
         goal_row = QHBoxLayout()
         goal_row.addWidget(_label("Goal-based sources", "settingsHeading"))
         goal_row.addStretch(1)
-        pick_button = QPushButton("Pick sources from goals")
-        pick_button.setObjectName("intelAction")
-        pick_button.setIcon(get_icon("success"))
-        pick_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        pick_button.clicked.connect(self._pick_goal_sources)
-        goal_row.addWidget(pick_button)
+        self._pick_button = QPushButton("Pick sources from goals")
+        self._pick_button.setObjectName("intelAction")
+        self._pick_button.setIcon(get_icon("success"))
+        self._pick_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pick_button.clicked.connect(self._pick_goal_sources)
+        goal_row.addWidget(self._pick_button)
         root.addLayout(goal_row)
 
         self.plan_label = _label("", "intelMeta")
@@ -480,11 +500,11 @@ class IntelPreferencesDialog(QDialog):
         self.suggest_edit = QLineEdit()
         self.suggest_edit.setPlaceholderText("Suggest a source: feed URL, domain or publication name")
         suggest_row.addWidget(self.suggest_edit, stretch=1)
-        suggest_button = QPushButton("Suggest")
-        suggest_button.setObjectName("intelAction")
-        suggest_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        suggest_button.clicked.connect(self._suggest_source)
-        suggest_row.addWidget(suggest_button)
+        self._suggest_button = QPushButton("Suggest")
+        self._suggest_button.setObjectName("intelAction")
+        self._suggest_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._suggest_button.clicked.connect(self._suggest_source)
+        suggest_row.addWidget(self._suggest_button)
         root.addLayout(suggest_row)
 
         root.addWidget(_label("Preferred topics", "settingsHeading"))
@@ -610,43 +630,83 @@ class IntelPreferencesDialog(QDialog):
             self._rebuild_sources()
             self._reload()
 
+    def done(self, result: int) -> None:
+        self._closed = True
+        super().done(result)
+
     def _pick_goal_sources(self) -> None:
-        try:
-            plan = self.service.plan_sources(force=True)
-        except Exception as exc:  # noqa: BLE001 - planning must never crash the dialog
-            QMessageBox.warning(self, "Could not pick sources", str(exc))
-            return
-        domains = plan.get("domains") if isinstance(plan, dict) else []
-        skipped = str(plan.get("skipped") or "") if isinstance(plan, dict) else ""
-        if not domains and skipped:
-            QMessageBox.information(self, "Goal-based sources", f"No domains picked ({skipped}).")
-        self._rebuild_sources()
-        self._reload()
+        self._pick_button.setEnabled(False)
+        self._pick_button.setText("Picking…")
+
+        def _done(plan) -> None:
+            if self._closed:
+                return
+            self._pick_button.setEnabled(True)
+            self._pick_button.setText("Pick sources from goals")
+            domains = plan.get("domains") if isinstance(plan, dict) else []
+            skipped = str(plan.get("skipped") or "") if isinstance(plan, dict) else ""
+            if not domains and skipped:
+                show_toast(
+                    self.parentWidget() or self,
+                    f"No domains picked ({skipped}).",
+                    level="info",
+                    title="Goal-based sources",
+                )
+            self._rebuild_sources()
+            self._reload()
+
+        def _fail(error: str) -> None:
+            if self._closed:
+                return
+            self._pick_button.setEnabled(True)
+            self._pick_button.setText("Pick sources from goals")
+            show_toast(self.parentWidget() or self, error, level="warning", title="Could not pick sources")
+
+        run_in_background(
+            lambda: self.service.plan_sources(force=True),
+            on_result=_done,
+            on_error=_fail,
+        )
 
     def _suggest_source(self) -> None:
         query = self.suggest_edit.text().strip()
         if not query:
             return
-        try:
+        self._suggest_button.setEnabled(False)
+        self._suggest_button.setText("Searching…")
+
+        def _resolve():
             result = self.service.suggest_source(query)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Could not resolve suggestion", str(exc))
-            return
-        if not result or not isinstance(result.get("payload"), dict):
-            QMessageBox.information(
-                self,
-                "Source not found",
-                "Could not resolve that to a working RSS/Atom feed. Try a feed URL or domain.",
-            )
-            return
-        try:
+            if not result or not isinstance(result.get("payload"), dict):
+                return None
             self.service.add_source(result["payload"])
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Could not add source", str(exc))
-            return
-        self.suggest_edit.clear()
-        self._rebuild_sources()
-        self._reload()
+            return result["payload"]
+
+        def _done(payload) -> None:
+            if self._closed:
+                return
+            self._suggest_button.setEnabled(True)
+            self._suggest_button.setText("Suggest")
+            if payload is None:
+                show_toast(
+                    self.parentWidget() or self,
+                    "Could not resolve that to a working RSS/Atom feed. Try a feed URL or domain.",
+                    level="info",
+                    title="Source not found",
+                )
+                return
+            self.suggest_edit.clear()
+            self._rebuild_sources()
+            self._reload()
+
+        def _fail(error: str) -> None:
+            if self._closed:
+                return
+            self._suggest_button.setEnabled(True)
+            self._suggest_button.setText("Suggest")
+            show_toast(self.parentWidget() or self, error, level="warning", title="Could not add source")
+
+        run_in_background(_resolve, on_result=_done, on_error=_fail)
 
     def _show_plan(self) -> None:
         try:
@@ -680,7 +740,7 @@ class IntelPreferencesDialog(QDialog):
         try:
             self.service.remove_source(source_id)
         except Exception as exc:  # noqa: BLE001 - removal must not crash the dialog
-            QMessageBox.warning(self, "Could not remove source", str(exc))
+            show_toast(self.parentWidget() or self, str(exc), level="warning", title="Could not remove source")
             return
         self._rebuild_sources()
         self._reload()
@@ -1209,23 +1269,16 @@ class DailyIntelWindow(QWidget):
         try:
             add_tasks("general", title.strip())
         except ValueError:
-            QMessageBox.information(
-                self,
-                "Add Quest",
-                "A quest with this title already exists.",
-            )
+            show_toast(self, "A quest with this title already exists.", level="info", title="Add Quest")
             return
         except Exception as exc:  # noqa: BLE001 - a quest failure must not crash Intel
-            QMessageBox.warning(
-                self,
-                "Add Quest",
-                f"The quest could not be added: {exc}",
-            )
+            show_toast(self, f"The quest could not be added: {exc}", level="warning", title="Add Quest")
             return
-        QMessageBox.information(
+        show_toast(
             self,
-            "Add Quest",
             "Quest added. It will influence tomorrow's briefing.",
+            level="success",
+            title="Add Quest",
         )
 
     def _enable_daily_intel(self) -> None:

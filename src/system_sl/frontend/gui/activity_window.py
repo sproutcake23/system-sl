@@ -46,8 +46,10 @@ from system_sl.frontend.gui.activity_charts import (
 )
 from system_sl.frontend.gui.icons import get_icon
 from system_sl.frontend.gui.theme import get_current_theme_tokens
+from system_sl.frontend.gui.toast import show_toast
 from system_sl.services import activity_store
-from system_sl.utils.worker_threads import new_worker_thread
+from system_sl.services.background_tasks import get_background_task_manager
+from system_sl.utils.worker_threads import new_worker_thread, run_in_background
 
 log = logging.getLogger(__name__)
 
@@ -606,28 +608,41 @@ class ActivityWindow(QWidget):
             return False
 
     def _load_data(self) -> None:
-        try:
-            self._summary = activity_store.day_summary(self._day)
-        except Exception:
-            log.debug("could not read activity summary", exc_info=True)
-            self._summary = {
-                "day": self._day.isoformat(),
-                "total_seconds": 0,
-                "active_seconds": 0,
-                "apps": [],
-                "break_seconds": 0,
-                "breaks": [],
-                "focus_blocks": 0,
-                "longest_focus_seconds": 0,
-                "first_activity_utc": None,
-                "last_activity_utc": None,
-            }
-        try:
-            self._timeline = activity_store.day_timeline(self._day)
-        except Exception:
-            log.debug("could not read activity timeline", exc_info=True)
-            self._timeline = self._empty_timeline()
-        self._render_summary()
+        gen = getattr(self, "_load_generation", 0) + 1
+        self._load_generation = gen
+        day = self._day
+
+        def _fetch() -> tuple[dict, dict]:
+            try:
+                summary = activity_store.day_summary(day)
+            except Exception:
+                log.debug("could not read activity summary", exc_info=True)
+                summary = {
+                    "day": day.isoformat(),
+                    "total_seconds": 0,
+                    "active_seconds": 0,
+                    "apps": [],
+                    "break_seconds": 0,
+                    "breaks": [],
+                    "focus_blocks": 0,
+                    "longest_focus_seconds": 0,
+                    "first_activity_utc": None,
+                    "last_activity_utc": None,
+                }
+            try:
+                timeline = activity_store.day_timeline(day)
+            except Exception:
+                log.debug("could not read activity timeline", exc_info=True)
+                timeline = self._empty_timeline()
+            return summary, timeline
+
+        def _apply(payload: tuple[dict, dict]) -> None:
+            if self._shutting_down or gen != getattr(self, "_load_generation", 0):
+                return
+            self._summary, self._timeline = payload
+            self._render_summary()
+
+        run_in_background(_fetch, on_result=_apply)
 
     def _start_sync(self, *, force: bool = False) -> None:
         if self._shutting_down:
@@ -648,29 +663,41 @@ class ActivityWindow(QWidget):
         self._update_banner()
 
     def _update_banner(self) -> None:
-        text = ""
-        action = False
-        try:
-            from system_sl.services import aw_daemon
-            from system_sl.services.aw_env import support_status
+        gen = getattr(self, "_banner_generation", 0) + 1
+        self._banner_generation = gen
+        last_error = self._last_error
 
-            support = self._probe("support", support_status, ttl=60)
-            if not support.supported:
-                text = "ActivityWatch is not available on this machine."
-            elif not self._tracking_enabled():
-                text = "ActivityWatch tracking is off. Turn it on in Settings to record activity."
-                action = True
-            elif not aw_daemon.is_daemon_running():
-                text = "The tracker is not running right now. Showing saved activity."
-                action = True
-            elif self._last_error:
-                text = self._last_error
-        except Exception:
-            log.debug("could not read tracking status", exc_info=True)
+        def _probe() -> tuple[str, bool]:
+            text = ""
+            action = False
+            try:
+                from system_sl.services import aw_daemon
+                from system_sl.services.aw_env import support_status
 
-        self.banner_label.setText(text)
-        self.banner_action.setVisible(action)
-        self.banner.setVisible(bool(text))
+                support = self._probe("support", support_status, ttl=60)
+                if not support.supported:
+                    text = "ActivityWatch is not available on this machine."
+                elif not self._tracking_enabled():
+                    text = "ActivityWatch tracking is off. Turn it on in Settings to record activity."
+                    action = True
+                elif not aw_daemon.is_daemon_running():
+                    text = "The tracker is not running right now. Showing saved activity."
+                    action = True
+                elif last_error:
+                    text = last_error
+            except Exception:
+                log.debug("could not read tracking status", exc_info=True)
+            return text, action
+
+        def _apply(payload: tuple[str, bool]) -> None:
+            if self._shutting_down or gen != getattr(self, "_banner_generation", 0):
+                return
+            text, action = payload
+            self.banner_label.setText(text)
+            self.banner_action.setVisible(action)
+            self.banner.setVisible(bool(text))
+
+        run_in_background(_probe, on_result=_apply)
 
     # ------------------------------------------------------------------
     # Rendering
@@ -874,17 +901,37 @@ class ActivityWindow(QWidget):
             self.detail_layout.addStretch(1)
             return
 
-        try:
-            detail = activity_store.app_detail(self._day, app)
-        except Exception:
-            log.debug("could not read activity detail", exc_info=True)
-            detail = {
-                "app": app,
-                "seconds": 0,
-                "active_seconds": 0,
-                "sessions": [],
-                "titles": [],
-            }
+        gen = getattr(self, "_detail_generation", 0) + 1
+        self._detail_generation = gen
+        day = self._day
+
+        def _fetch_detail() -> dict:
+            try:
+                return activity_store.app_detail(day, app)
+            except Exception:
+                log.debug("could not read activity detail", exc_info=True)
+                return {
+                    "app": app,
+                    "seconds": 0,
+                    "active_seconds": 0,
+                    "sessions": [],
+                    "titles": [],
+                }
+
+        def _apply_detail(detail: dict) -> None:
+            if (
+                self._shutting_down
+                or gen != getattr(self, "_detail_generation", 0)
+                or app != self._selected_app
+                or day != self._day
+            ):
+                return
+            self._populate_detail_widgets(app, detail)
+
+        run_in_background(_fetch_detail, on_result=_apply_detail)
+
+    def _populate_detail_widgets(self, app: str, detail: dict) -> None:
+        self._clear_detail()
         self._detail = detail
         total = int(detail.get("seconds") or 0)
         active = int(detail.get("active_seconds") or 0)
@@ -1172,29 +1219,43 @@ class ActivityWindow(QWidget):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        try:
-            activity_store.delete_all_data()
-        except Exception:
-            log.debug("could not delete activity data", exc_info=True)
-            # Tracking is turned off before the files are removed, so the
-            # preference may already have changed even though a delete failed.
+        manager = get_background_task_manager()
+        if manager.is_running("activity-delete"):
+            return
+
+        def _done(_res=None) -> None:
+            self._selected_app = None
+            self._selected_title = None
+            self._last_error = ""
+            self._probe_cache.clear()
+            self.refresh(allow_sync=False)
+            self._update_banner()
+            self.tracking_changed.emit(self._tracking_enabled())
+            show_toast(self, "Activity history deleted.", level="success", title="Activity")
+
+        def _failed(_err: str, _cancelled: bool) -> None:
+            log.debug("could not delete activity data: %s", _err)
             self._probe_cache.clear()
             self.refresh(allow_sync=False)
             self.tracking_changed.emit(self._tracking_enabled())
-            QMessageBox.warning(
+            show_toast(
                 self,
-                "Could not delete activity history",
                 "Some files could not be removed. Close the app and delete "
                 "~/.local/share/system-sl/activitywatch manually.",
+                level="warning",
+                title="Could not delete activity history",
             )
-            return
-        self._selected_app = None
-        self._selected_title = None
-        self._last_error = ""
-        self._probe_cache.clear()
-        self.refresh(allow_sync=False)
-        self._update_banner()
-        self.tracking_changed.emit(self._tracking_enabled())
+
+        manager.start_job(
+            "activity-delete",
+            "Deleting activity history",
+            lambda _ctx: activity_store.delete_all_data(),
+            kind="system",
+            status_text="Removing databases…",
+            cancellable=False,
+            on_done=_done,
+            on_error=_failed,
+        )
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().showEvent(event)

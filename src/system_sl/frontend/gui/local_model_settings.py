@@ -6,9 +6,7 @@ provider in Settings -> LLM.
 
 from __future__ import annotations
 
-import threading
-
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -17,11 +15,11 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
-    QMessageBox,
 )
 
 from system_sl.chatbot.local_model_config import (
@@ -30,37 +28,17 @@ from system_sl.chatbot.local_model_config import (
     load_local_model_config,
     save_local_model_config,
 )
+from system_sl.frontend.gui.toast import show_toast
 from system_sl.services import model_installer
+from system_sl.services.background_tasks import get_background_task_manager
 from system_sl.services.local_model_service import (
     detect_local_models,
     get_local_model_service,
     probe_endpoint,
 )
+from system_sl.utils.worker_threads import run_in_background
 
-
-class _DownloadWorker(QThread):
-    progress = Signal(str)
-    done = Signal(str)
-    failed = Signal(str)
-
-    def __init__(self, model_key: str, parent=None):
-        super().__init__(parent)
-        self.model_key = model_key
-        self.cancel_event = threading.Event()
-
-    def run(self) -> None:
-        try:
-            url = get_local_model_service().ensure_managed_model(
-                self.model_key,
-                progress_cb=lambda msg: self.progress.emit(str(msg)),
-                cancel_event=self.cancel_event,
-            )
-            save_local_model_config(
-                LocalModelConfig(provider="managed", model_key=self.model_key)
-            )
-            self.done.emit(url)
-        except Exception as exc:  # noqa: BLE001
-            self.failed.emit(f"{type(exc).__name__}: {exc}")
+_LOCAL_MODEL_JOB_ID = "local-model-install"
 
 
 class LocalModelSetupDialog(QDialog):
@@ -70,7 +48,8 @@ class LocalModelSetupDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Choose Local Model")
         self.resize(560, 420)
-        self._worker: _DownloadWorker | None = None
+        self._closed = False
+        self._refresh_generation = 0
 
         layout = QVBoxLayout(self)
         intro = QLabel(
@@ -112,15 +91,15 @@ class LocalModelSetupDialog(QDialog):
         asset = model_installer.asset_for(model_installer.DEFAULT_MODEL_KEY)
         size_mb = int(asset.get("size") or 0) // (1024 * 1024)
         self.download_button.setToolTip(
-            f"Pinned model download (~{size_mb} MB). Reuses llama-server on PATH "
-            "when present, otherwise downloads the pinned binary."
+            f"Pinned model download (~{size_mb} MB). Runs in the background so "
+            "you can close this dialog and keep using the app."
         )
         self.download_button.clicked.connect(self._download_managed)
         layout.addWidget(self.download_button)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
-        self.progress.setVisible(False)
+        self.progress.setVisible(get_background_task_manager().is_running(_LOCAL_MODEL_JOB_ID))
         layout.addWidget(self.progress)
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
@@ -131,36 +110,79 @@ class LocalModelSetupDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+        if get_background_task_manager().is_running(_LOCAL_MODEL_JOB_ID):
+            self.download_button.setEnabled(False)
+            self.status_label.setText(
+                "Download running in the background — you can close this dialog and keep using the app."
+            )
+
         self._refresh()
 
-    # -- detection -------------------------------------------------------
+    # -- detection (off GUI thread) --------------------------------------
     def _refresh(self) -> None:
+        self._refresh_generation += 1
+        gen = self._refresh_generation
         self.model_list.clear()
-        found = detect_local_models()
-        for item in found:
-            from PySide6.QtWidgets import QListWidgetItem
+        self.refresh_button.setEnabled(False)
+        self.status_label.setText("Detecting local models…")
 
+        run_in_background(
+            detect_local_models,
+            on_result=lambda found, g=gen: self._on_detected(g, found),
+            on_error=lambda err, g=gen: self._on_detect_failed(g, err),
+        )
+
+    def _on_detected(self, gen: int, found) -> None:
+        if self._closed or gen != self._refresh_generation:
+            return
+        self.refresh_button.setEnabled(True)
+        self.model_list.clear()
+        items = list(found or [])
+        for item in items:
             row = QListWidgetItem(item["display"])
             row.setData(Qt.UserRole, item)
             self.model_list.addItem(row)
-        if not found:
+        if not items:
             self.status_label.setText(
                 "No running LM Studio/Ollama models detected. Start one, enter "
                 "a manual endpoint, or download Qwen3-0.6B below."
             )
         else:
             self.model_list.setCurrentRow(0)
-            self.status_label.setText(f"Detected {len(found)} local model(s).")
+            self.status_label.setText(f"Detected {len(items)} local model(s).")
+
+    def _on_detect_failed(self, gen: int, error: str) -> None:
+        if self._closed or gen != self._refresh_generation:
+            return
+        self.refresh_button.setEnabled(True)
+        self.status_label.setText(f"Could not detect local models: {error}")
 
     def _test_manual(self) -> None:
         url = self.manual_url.text().strip()
         if not is_loopback_url(url):
             self.status_label.setText("Endpoint must be on this machine (localhost).")
             return
-        ok = probe_endpoint(url)
+        self.test_button.setEnabled(False)
+        self.status_label.setText("Testing connection…")
+        run_in_background(
+            lambda: probe_endpoint(url),
+            on_result=self._on_manual_tested,
+            on_error=self._on_manual_test_failed,
+        )
+
+    def _on_manual_tested(self, ok: bool) -> None:
+        if self._closed:
+            return
+        self.test_button.setEnabled(True)
         self.status_label.setText("Connection OK." if ok else "No answer from that endpoint.")
         if ok and self.manual_model.text().strip():
-            QMessageBox.information(self, "Local Model", "Connection OK.")
+            show_toast(self.parentWidget() or self, "Connection OK.", level="success", title="Local Model")
+
+    def _on_manual_test_failed(self, error: str) -> None:
+        if self._closed:
+            return
+        self.test_button.setEnabled(True)
+        self.status_label.setText(f"Connection test failed: {error}")
 
     def _selected_manual(self) -> LocalModelConfig | None:
         url = self.manual_url.text().strip().rstrip("/")
@@ -205,36 +227,80 @@ class LocalModelSetupDialog(QDialog):
             return
         self.accept()
 
-    # -- managed download --------------------------------------------------
+    # -- managed download (non-modal via BackgroundTaskManager) ----------
     def _download_managed(self) -> None:
-        if self._worker is not None and self._worker.isRunning():
+        manager = get_background_task_manager()
+        if manager.is_running(_LOCAL_MODEL_JOB_ID):
+            self.status_label.setText(
+                "Download already running in the background — you can close this dialog."
+            )
             return
-        self._worker = _DownloadWorker(model_installer.DEFAULT_MODEL_KEY, self)
-        self._worker.progress.connect(self._on_progress)
-        self._worker.done.connect(self._on_download_done)
-        self._worker.failed.connect(self._on_download_failed)
-        self.progress.setVisible(True)
-        self.download_button.setEnabled(False)
-        self._worker.start()
+        model_key = model_installer.DEFAULT_MODEL_KEY
+        host = self.window() or self.parentWidget() or self
 
-    def _on_progress(self, message: str) -> None:
-        self.status_label.setText(message)
+        def _job(ctx):
+            url = get_local_model_service().ensure_managed_model(
+                model_key,
+                progress_cb=lambda msg: ctx.report_status(str(msg)),
+                cancel_event=ctx.cancel_event,
+            )
+            save_local_model_config(
+                LocalModelConfig(provider="managed", model_key=model_key)
+            )
+            return url
 
-    def _on_download_done(self, _url: str) -> None:
-        self.progress.setVisible(False)
-        self.download_button.setEnabled(True)
-        self.status_label.setText("Qwen3-0.6B (Q8_0) is ready. Click OK to use it.")
-        self.accept()
+        def _done(_url: str) -> None:
+            show_toast(
+                host,
+                "Qwen3-0.6B (Q8_0) is downloaded and configured.",
+                level="success",
+                title="Local Model ready",
+            )
+            if not self._closed:
+                self.progress.setVisible(False)
+                self.download_button.setEnabled(True)
+                self.status_label.setText("Qwen3-0.6B (Q8_0) is ready.")
+                self.accept()
 
-    def _on_download_failed(self, message: str) -> None:
-        self.progress.setVisible(False)
-        self.download_button.setEnabled(True)
-        self.status_label.setText(f"Download failed: {message}")
+        def _failed(message: str, cancelled: bool) -> None:
+            if cancelled:
+                show_toast(host, "Local model download cancelled.", level="info", title="Local Model")
+            else:
+                show_toast(host, message, level="error", title="Local Model download failed")
+            if not self._closed:
+                self.progress.setVisible(False)
+                self.download_button.setEnabled(True)
+                self.status_label.setText(
+                    "Download cancelled." if cancelled else f"Download failed: {message}"
+                )
+
+        started = manager.start_job(
+            _LOCAL_MODEL_JOB_ID,
+            "Downloading local model (Qwen3-0.6B)",
+            _job,
+            kind="download",
+            status_text="Starting download…",
+            cancellable=True,
+            on_done=_done,
+            on_error=_failed,
+        )
+        if started:
+            self.progress.setVisible(True)
+            self.download_button.setEnabled(False)
+            self.status_label.setText(
+                "Downloading in the background — you can close this dialog and keep using the app."
+            )
+            show_toast(
+                host,
+                "Downloading Qwen3-0.6B in the background. You can keep using the app.",
+                level="info",
+                title="Local Model",
+            )
 
     def done(self, result: int) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            self._worker.cancel_event.set()
-            self._worker.wait(2000)
+        # Never block or cancel the managed download when closing the dialog:
+        # it lives in BackgroundTaskManager and completes independently.
+        self._closed = True
         super().done(result)
 
 
@@ -245,6 +311,7 @@ class LocalModelSettingsPage(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._reload_generation = 0
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
@@ -273,17 +340,45 @@ class LocalModelSettingsPage(QWidget):
         row.addWidget(self.test_button)
         root.addLayout(row)
         root.addStretch(1)
+
+        get_background_task_manager().jobFinished.connect(self._on_bg_job_finished)
         self.reload()
 
+    def _on_bg_job_finished(self, job) -> None:
+        if getattr(job, "id", "") == _LOCAL_MODEL_JOB_ID and getattr(job, "state", "") == "succeeded":
+            self.reload()
+            self.saved.emit()
+
     def reload(self) -> None:
-        try:
-            status = get_local_model_service().status()
-        except Exception:
-            status = {}
+        self._reload_generation += 1
+        gen = self._reload_generation
+        self.status_label.setText("Checking local model status…")
+
+        def _fetch():
+            try:
+                return get_local_model_service().status()
+            except Exception:
+                return {}
+
+        run_in_background(
+            _fetch,
+            on_result=lambda status, g=gen: self._apply_status(g, status),
+        )
+
+    def _apply_status(self, gen: int, status) -> None:
+        if gen != self._reload_generation:
+            return
+        status = status or {}
         if not status.get("configured"):
             text = "No local model configured yet."
         elif status.get("provider") == "managed":
-            state = "running" if status.get("managed_running") else "installed, idle" if status.get("managed_installed") else "not downloaded"
+            state = (
+                "running"
+                if status.get("managed_running")
+                else "installed, idle"
+                if status.get("managed_installed")
+                else "not downloaded"
+            )
             text = f"Managed: {status.get('model_key')} ({state})"
             if status.get("managed_path"):
                 text += f"\n{status['managed_path']}"
@@ -294,7 +389,7 @@ class LocalModelSettingsPage(QWidget):
         self.status_label.setText(text)
 
     def _choose(self) -> None:
-        dialog = LocalModelSetupDialog(self)
+        dialog = LocalModelSetupDialog(self.window() or self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.reload()
             self.saved.emit()
@@ -307,5 +402,18 @@ class LocalModelSettingsPage(QWidget):
         if config.provider == "managed":
             self.status_label.setText("Managed model: use Choose / Detect Model to test downloads.")
             return
-        ok = probe_endpoint(config.base_url)
+        self.test_button.setEnabled(False)
+        self.status_label.setText("Testing connection…")
+        run_in_background(
+            lambda: probe_endpoint(config.base_url),
+            on_result=self._on_tested,
+            on_error=self._on_test_failed,
+        )
+
+    def _on_tested(self, ok: bool) -> None:
+        self.test_button.setEnabled(True)
         self.status_label.setText("Connection OK." if ok else "No answer from endpoint.")
+
+    def _on_test_failed(self, error: str) -> None:
+        self.test_button.setEnabled(True)
+        self.status_label.setText(f"Test failed: {error}")

@@ -71,8 +71,16 @@ def asset_for(manifest: dict, arch: str | None = None) -> dict:
     return {"url": url, "sha256": digest.lower(), "size": entry.get("size")}
 
 
-def download(url: str, dest: Path, progress_cb=None) -> Path:
+def download(
+    url: str,
+    dest: Path,
+    progress_cb=None,
+    *,
+    cancel_event=None,
+) -> Path:
     """Fetch ``url`` to ``dest``, reporting (done_bytes, total_bytes|None)."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise AWInstallError("Download cancelled")
     request = urllib.request.Request(
         url, headers={"User-Agent": "system-sl/activitywatch-installer"}
     )
@@ -83,6 +91,8 @@ def download(url: str, dest: Path, progress_cb=None) -> Path:
             done = 0
             with open(dest, "wb") as handle:
                 while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise AWInstallError("Download cancelled")
                     chunk = response.read(256 * 1024)
                     if not chunk:
                         break
@@ -143,6 +153,7 @@ def install_aw(
     fetcher=None,
     progress_cb=None,
     dest_dir: Path | None = None,
+    cancel_event=None,
 ) -> dict:
     """Download, verify, and install the pinned pair. Returns a summary dict.
 
@@ -155,6 +166,8 @@ def install_aw(
     arch = arch_key()
     if not arch:
         raise AWInstallError("No ActivityWatch download for this architecture")
+    if cancel_event is not None and cancel_event.is_set():
+        raise AWInstallError("Download cancelled")
     manifest = manifest if manifest is not None else aw_binaries.load_manifest()
     asset = asset_for(manifest, arch)
     dest_dir = Path(dest_dir) if dest_dir else aw_binaries.installed_bin_dir()
@@ -164,7 +177,12 @@ def install_aw(
     with tempfile.TemporaryDirectory(prefix=".aw-install-", dir=dest_dir) as tmp:
         tmp_path = Path(tmp)
         archive = tmp_path / "activitywatch.tar.gz"
-        fetch(asset["url"], archive, progress_cb)
+        if fetcher is None:
+            download(asset["url"], archive, progress_cb, cancel_event=cancel_event)
+        else:
+            fetch(asset["url"], archive, progress_cb)
+        if cancel_event is not None and cancel_event.is_set():
+            raise AWInstallError("Download cancelled")
         if not archive.is_file():
             raise AWInstallError("Download produced no file")
         digest = aw_binaries.sha256_file(archive)

@@ -24,14 +24,19 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QInputDialog,
     QLayout,
-    QProgressDialog,
     QSizePolicy,
     QSystemTrayIcon,
     QMenu,
     QSpinBox,
 )
+from system_sl.frontend.gui.background_tasks_widget import BackgroundTasksWidget
 from system_sl.frontend.gui.data_issue_reporter import DataIssueMonitor
 from system_sl.frontend.gui.settings_window import SettingsPane
+from system_sl.frontend.gui.toast import (
+    get_corner_overlay,
+    show_center_toast,
+    show_toast,
+)
 from system_sl.frontend.gui.tab_workspace import (
     ACTIVITY,
     AGENT,
@@ -52,6 +57,7 @@ from system_sl.utils import (
     secure_storage,
 )
 from system_sl.services import BackgroundServiceController, DailyIntelScheduler
+from system_sl.services.background_tasks import get_background_task_manager
 from system_sl.services.aw_daemon import (
     configured_break_minutes,
     enable_activitywatch,
@@ -78,7 +84,11 @@ from system_sl.utils.audio_manager import (
     default_sounds_dir,
 )
 from system_sl.utils.autostart_migration import initialize_application_autostart
-from system_sl.utils.worker_threads import new_worker_thread, shutdown_workers
+from system_sl.utils.worker_threads import (
+    new_worker_thread,
+    run_in_background,
+    shutdown_workers,
+)
 from system_sl.utils.notification_settings import (
     load_notification_interval_minutes,
     load_notifications_enabled,
@@ -302,17 +312,14 @@ class MainWindow(QMainWindow):
         self._sync_cancel = threading.Event()
         self._aw_install_thread = None
         self._aw_install_worker = None
-        self._aw_install_dialog = None
         self._searxng_status_worker = None
         self._searxng_select_worker = None
         self._searxng_action_thread = None
         self._searxng_action_worker = None
-        self._searxng_action_dialog = None
         self._searxng_heal_worker = None
         self._searxng_combo_guard = False
         self._model_warmup_thread = None
         self._model_warmup_worker = None
-        self._model_warmup_dialog = None
         self._allow_exit = False
         self._shutting_down = False
         self.close_to_tray_enabled = self.settings.value(
@@ -465,6 +472,13 @@ class MainWindow(QMainWindow):
             self._start_notifier(notify_now=False)
 
         self._data_issue_monitor = DataIssueMonitor(self)
+
+        self._corner_overlay = get_corner_overlay(self)
+        self._bg_tasks_widget = BackgroundTasksWidget(
+            self,
+            on_layout_changed=self._corner_overlay.reposition,
+        )
+        self._corner_overlay.set_aux_widget(self._bg_tasks_widget)
 
         QApplication.instance().aboutToQuit.connect(self._shutdown_for_quit)
         QTimer.singleShot(0, self.check_startup_reminders)
@@ -1313,7 +1327,7 @@ class MainWindow(QMainWindow):
         try:
             config = load_config()
         except Exception as exc:
-            QMessageBox.warning(self, "Web search", f"Could not read settings: {exc}")
+            show_toast(self, f"Could not read settings: {exc}", level="warning", title="Web search")
             self._revert_web_search_toggle(not checked)
             return
         if config.web_search_enabled == checked:
@@ -1322,7 +1336,7 @@ class MainWindow(QMainWindow):
         try:
             save_config(config)
         except Exception as exc:
-            QMessageBox.warning(self, "Web search", f"Could not save settings: {exc}")
+            show_toast(self, f"Could not save settings: {exc}", level="warning", title="Web search")
             self._revert_web_search_toggle(not checked)
             return
 
@@ -1332,7 +1346,7 @@ class MainWindow(QMainWindow):
             # drop the session built with the previous tool set.
             panel.reload_tool_settings(reload_global=index == 0)
         if not panels:
-            reload_agent()
+            run_in_background(reload_agent)
 
     def _revert_web_search_toggle(self, checked: bool) -> None:
         self.web_search_toggle.blockSignals(True)
@@ -1346,9 +1360,7 @@ class MainWindow(QMainWindow):
         try:
             config = load_config()
         except Exception as exc:
-            QMessageBox.warning(
-                self, "Knowledge folder", f"Could not read settings: {exc}"
-            )
+            show_toast(self, f"Could not read settings: {exc}", level="warning", title="Knowledge folder")
             self._revert_knowledge_folder_toggle(not checked)
             return
         if bool(getattr(config, "knowledge_folder_enabled", False)) == checked:
@@ -1357,9 +1369,7 @@ class MainWindow(QMainWindow):
         try:
             save_config(config)
         except Exception as exc:
-            QMessageBox.warning(
-                self, "Knowledge folder", f"Could not save settings: {exc}"
-            )
+            show_toast(self, f"Could not save settings: {exc}", level="warning", title="Knowledge folder")
             self._revert_knowledge_folder_toggle(not checked)
             return
 
@@ -1367,7 +1377,7 @@ class MainWindow(QMainWindow):
         for index, panel in enumerate(panels):
             panel.reload_tool_settings(reload_global=index == 0)
         if not panels:
-            reload_agent()
+            run_in_background(reload_agent)
 
     def _revert_knowledge_folder_toggle(self, checked: bool) -> None:
         self.knowledge_folder_toggle.blockSignals(True)
@@ -1382,7 +1392,7 @@ class MainWindow(QMainWindow):
         try:
             config = load_config()
         except Exception as exc:
-            QMessageBox.warning(self, "Web search", f"Could not read settings: {exc}")
+            show_toast(self, f"Could not read settings: {exc}", level="warning", title="Web search")
             self._revert_web_search_combo("ddgs")
             return
 
@@ -1415,7 +1425,7 @@ class MainWindow(QMainWindow):
         try:
             config = load_config()
         except Exception as exc:
-            QMessageBox.warning(self, "Web search", f"Could not read settings: {exc}")
+            show_toast(self, f"Could not read settings: {exc}", level="warning", title="Web search")
             self._revert_web_search_combo("ddgs")
             return
 
@@ -1433,7 +1443,7 @@ class MainWindow(QMainWindow):
                 except Exception as exc:
                     self._revert_web_search_combo("ddgs")
                     self._set_searxng_status_text(f"Could not save settings: {exc}")
-                    QMessageBox.warning(self, "Web search", f"Could not save settings: {exc}")
+                    show_toast(self, f"Could not save settings: {exc}", level="warning", title="Web search")
                     return
             self._apply_searxng_status(status)
             return
@@ -1443,14 +1453,12 @@ class MainWindow(QMainWindow):
             self._set_searxng_status_text(
                 status.detail or "SearXNG needs JSON output enabled."
             )
-            QMessageBox.warning(
+            show_toast(
                 self,
-                "SearXNG needs JSON output",
-                f"SearXNG is running at {status.url}, but the JSON output format "
-                "is disabled, so the app cannot query it.\n\n"
-                "Add 'json' under search.formats in its settings.yml and restart "
-                "SearXNG, then select SearXNG again. The existing instance was "
-                "left untouched.",
+                f"SearXNG at {status.url} has JSON output disabled. Enable 'json' "
+                "under search.formats in settings.yml and restart it.",
+                level="warning",
+                title="SearXNG needs JSON output",
             )
             return
 
@@ -1459,22 +1467,22 @@ class MainWindow(QMainWindow):
             self._set_searxng_status_text(
                 status.detail or f"{status.url} is in use by another service."
             )
-            QMessageBox.warning(
+            show_toast(
                 self,
-                "SearXNG unavailable",
-                f"Something is already using {status.url}, but it does not look "
-                "like a usable SearXNG instance. Free the port or stop the other "
-                "service, then try again.",
+                f"Something else is already using {status.url}. Free the port and retry.",
+                level="warning",
+                title="SearXNG unavailable",
             )
             return
 
         if status.state != "unreachable":
             self._revert_web_search_combo("ddgs")
             self._set_searxng_status_text(status.detail or "SearXNG is unavailable.")
-            QMessageBox.warning(
+            show_toast(
                 self,
-                "SearXNG unavailable",
                 status.detail or f"Could not use SearXNG at {status.url}.",
+                level="warning",
+                title="SearXNG unavailable",
             )
             return
 
@@ -1493,7 +1501,7 @@ class MainWindow(QMainWindow):
             if status.managed_installed and status.managed_url:
                 message += f" The managed install is configured at {status.managed_url}."
             self._set_searxng_status_text(message)
-            QMessageBox.warning(self, "SearXNG unavailable", message)
+            show_toast(self, message, level="warning", title="SearXNG unavailable")
             return
 
         if not status.docker:
@@ -1504,7 +1512,7 @@ class MainWindow(QMainWindow):
                 "SearXNG again."
             )
             self._set_searxng_status_text(message)
-            QMessageBox.warning(self, "SearXNG unavailable", message)
+            show_toast(self, message, level="warning", title="SearXNG unavailable")
             return
 
         answer = QMessageBox.question(
@@ -1526,57 +1534,45 @@ class MainWindow(QMainWindow):
         self._set_searxng_status_text("SearXNG is not installed.")
 
     def _begin_searxng_action(self, action: str, url: str) -> None:
-        """Run install/start in a worker with a modal progress window."""
-        if self._searxng_action_thread is not None:
+        """Run install/start in the background without blocking the window."""
+        manager = get_background_task_manager()
+        job_id = "searxng-action"
+        if manager.is_running(job_id):
+            show_toast(self, "SearXNG setup is already running.", level="info", title="SearXNG")
             return
         self.web_search_combo.setEnabled(False)
-        worker = _SearxngActionWorker(action)
-        dialog = QProgressDialog(
-            "Downloading SearXNG..." if action == "install" else "Starting SearXNG...",
-            "Cancel",
-            0,
-            0,
-            self,
-        )
-        dialog.setWindowTitle(
-            "Installing SearXNG" if action == "install" else "Starting SearXNG"
-        )
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        dialog.setMinimumWidth(380)
-        dialog.setMinimumDuration(0)
-        dialog.canceled.connect(self._cancel_searxng_action)
-        # Closing the window (X/Esc) also cancels; programmatic close() and
-        # QDialog reject paths do not necessarily emit canceled().
-        dialog.rejected.connect(self._cancel_searxng_action)
-        self._searxng_action_dialog = dialog
-        self._searxng_action_worker = worker
-        thread = new_worker_thread(worker)
-        self._searxng_action_thread = thread
-        worker.progress.connect(self._on_searxng_action_progress)
-        worker.finished.connect(self._on_searxng_action_finished)
-        worker.failed.connect(self._on_searxng_action_failed)
-        thread.finished.connect(self._cleanup_searxng_action)
-        dialog.show()
-        thread.start()
+        label = "Installing SearXNG" if action == "install" else "Starting SearXNG"
+        initial = "Downloading SearXNG…" if action == "install" else "Starting SearXNG…"
 
-    def _cancel_searxng_action(self) -> None:
-        if self._searxng_action_worker is None:
-            return
-        self._searxng_action_worker.cancel()
-        dialog = self._searxng_action_dialog
-        if dialog is not None:
-            dialog.setLabelText("Cancelling SearXNG...")
+        def _job(ctx):
+            from system_sl.services import searxng
 
-    def _on_searxng_action_progress(self, message: str) -> None:
-        if self.sender() is not self._searxng_action_worker:
-            return
-        dialog = self._searxng_action_dialog
-        if dialog is not None:
-            dialog.setLabelText(message)
+            if action == "install":
+                return searxng.install_searxng(
+                    progress_cb=ctx.report_status,
+                    cancel_event=ctx.cancel_event,
+                )
+            return searxng.start_managed(
+                progress_cb=ctx.report_status,
+                cancel_event=ctx.cancel_event,
+            )
+
+        started = manager.start_job(
+            job_id,
+            label,
+            _job,
+            kind="install",
+            status_text=initial,
+            cancellable=True,
+            on_done=self._on_searxng_action_finished,
+            on_error=self._on_searxng_action_failed,
+        )
+        if not started:
+            self.web_search_combo.setEnabled(True)
 
     def _on_searxng_action_finished(self, url: str) -> None:
-        if self.sender() is not self._searxng_action_worker:
-            return
+        if hasattr(self, "web_search_combo"):
+            self.web_search_combo.setEnabled(True)
         from system_sl.chatbot import load_config, save_config
 
         try:
@@ -1589,10 +1585,11 @@ class MainWindow(QMainWindow):
             self._set_searxng_status_text(
                 f"SearXNG is running at {url}, but saving the setting failed: {exc}"
             )
-            QMessageBox.warning(
+            show_toast(
                 self,
-                "SearXNG",
-                f"SearXNG is running at {url}, but the setting could not be saved: {exc}",
+                f"SearXNG is running at {url}, but saving the setting failed: {exc}",
+                level="warning",
+                title="SearXNG",
             )
             return
         self._searxng_combo_guard = True
@@ -1603,36 +1600,28 @@ class MainWindow(QMainWindow):
         self._set_searxng_status_text(
             f"SearXNG is running at {url} (managed by THE SYSTEM)."
         )
-        QMessageBox.information(
+        show_toast(
             self,
-            "SearXNG ready",
-            f"SearXNG is running at {url} in the background and is now the "
-            "search backend. Queries go to it strictly; DDGS is not used while "
-            "SearXNG is selected.",
+            f"SearXNG is running at {url} as the strict search backend.",
+            level="success",
+            title="SearXNG ready",
         )
 
-    def _on_searxng_action_failed(self, message: str) -> None:
-        if self.sender() is not self._searxng_action_worker:
-            return
+    def _on_searxng_action_failed(self, message: str, cancelled: bool = False) -> None:
+        if hasattr(self, "web_search_combo"):
+            self.web_search_combo.setEnabled(True)
         self._revert_web_search_combo("ddgs")
-        if "cancel" in message.lower():
+        if cancelled or "cancel" in message.lower():
             self._set_searxng_status_text("SearXNG setup was cancelled.")
-            QMessageBox.information(
-                self, "SearXNG", "SearXNG setup was cancelled; DDGS remains selected."
+            show_toast(
+                self,
+                "SearXNG setup was cancelled; DDGS remains selected.",
+                level="info",
+                title="SearXNG",
             )
         else:
             self._set_searxng_status_text(message)
-            QMessageBox.critical(self, "SearXNG setup failed", message)
-
-    def _cleanup_searxng_action(self) -> None:
-        if self._searxng_action_dialog is not None:
-            self._searxng_action_dialog.close()
-            self._searxng_action_dialog.deleteLater()
-            self._searxng_action_dialog = None
-        self._searxng_action_worker = None
-        self._searxng_action_thread = None
-        if hasattr(self, "web_search_combo"):
-            self.web_search_combo.setEnabled(True)
+            show_toast(self, message, level="error", title="SearXNG setup failed")
 
     def _auto_heal_searxng(self) -> None:
         """Start the managed stack in the background when SearXNG is saved."""
@@ -1702,53 +1691,56 @@ class MainWindow(QMainWindow):
 
         self.settings.clear()
 
-        settings_path = Path(get_tasks_file_path("settings.json"))
-        try:
-            staged = json.loads(settings_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            staged = {}
-        staged = {
-            k: v for k, v in (staged if isinstance(staged, dict) else {}).items()
-            if k.startswith("pending_appimage_")
-        }
-        for name in ("llm_config.json", "settings.json"):
+        def _cleanup_files_and_secrets() -> None:
+            settings_path = Path(get_tasks_file_path("settings.json"))
             try:
-                Path(get_tasks_file_path(name)).unlink(missing_ok=True)
-            except OSError:
-                logger.warning("could not remove %s", name, exc_info=True)
-        if staged:
-            try:
-                settings_path.write_text(json.dumps(staged, indent=2), encoding="utf-8")
-            except OSError:
-                logger.warning("could not keep the staged update", exc_info=True)
+                staged = json.loads(settings_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                staged = {}
+            staged = {
+                k: v for k, v in (staged if isinstance(staged, dict) else {}).items()
+                if k.startswith("pending_appimage_")
+            }
+            for name in ("llm_config.json", "settings.json"):
+                try:
+                    Path(get_tasks_file_path(name)).unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("could not remove %s", name, exc_info=True)
+            if staged:
+                try:
+                    settings_path.write_text(json.dumps(staged, indent=2), encoding="utf-8")
+                except OSError:
+                    logger.warning("could not keep the staged update", exc_info=True)
 
-        for secret in (
-            secure_storage.SECRET_LLM_API_KEY,
-            secure_storage.SECRET_GOOGLE_TOKEN,
-        ):
-            try:
-                secure_storage.delete_secret(secret)
-            except Exception:
-                logger.warning("could not clear %s", secret, exc_info=True)
+            for secret in (
+                secure_storage.SECRET_LLM_API_KEY,
+                secure_storage.SECRET_GOOGLE_TOKEN,
+            ):
+                try:
+                    secure_storage.delete_secret(secret)
+                except Exception:
+                    logger.warning("could not clear %s", secret, exc_info=True)
 
-        self.notifications_check.setChecked(load_notifications_enabled())
-        self.activitywatch_check.setChecked(get_provider().is_enabled())
-        self.auto_update_check.setChecked(load_auto_update_preference())
-        self.google_sync_toggle.setChecked(False)
-        self.close_to_tray_enabled = False
-        self.close_to_tray_toggle.setChecked(False)
-        self.restore_tabs_check.setChecked(RESTORE_TABS_DEFAULT)
-        if hasattr(self, "web_search_combo"):
-            self._revert_web_search_combo("ddgs")
-            self._set_searxng_status_text("", visible=False)
-        QMessageBox.information(
-            self,
-            tr("Settings reset"),
-            tr(
-                "Settings are back to their defaults. Restart the app to apply "
-                "the theme and chat provider changes."
-            ),
-        )
+        def _after_reset(_res=None) -> None:
+            self.notifications_check.setChecked(load_notifications_enabled())
+            self.activitywatch_check.setChecked(get_provider().is_enabled())
+            self.auto_update_check.setChecked(load_auto_update_preference())
+            self.google_sync_toggle.setChecked(False)
+            self.close_to_tray_enabled = False
+            self.close_to_tray_toggle.setChecked(False)
+            self.restore_tabs_check.setChecked(RESTORE_TABS_DEFAULT)
+            if hasattr(self, "web_search_combo"):
+                self._revert_web_search_combo("ddgs")
+                self._set_searxng_status_text("", visible=False)
+            show_toast(
+                self,
+                tr("Settings reset to defaults. Restart to apply theme and chat changes."),
+                level="success",
+                title=tr("Settings reset"),
+                duration_ms=5000,
+            )
+
+        run_in_background(_cleanup_files_and_secrets, on_result=_after_reset)
 
     def open_settings(
         self, tab: int = SettingsPane.GENERAL_TAB, *, preset_key: str | None = None
@@ -1842,6 +1834,11 @@ class MainWindow(QMainWindow):
         """Recolour the tray and every open tab page when the palette changes."""
         if self.tray_icon is not None:
             self.tray_icon.setIcon(QIcon(self._tray_pixmap(tokens)))
+        overlay = getattr(self, "_corner_overlay", None)
+        if overlay is not None:
+            overlay.refresh_theme(tokens)
+        if self.notifier_view is not None and hasattr(self.notifier_view, "refresh_theme"):
+            self.notifier_view.refresh_theme(tokens)
         pages = getattr(self, "tab_workspace", None)
         if pages is None:
             return
@@ -1960,6 +1957,7 @@ class MainWindow(QMainWindow):
         self._sync_cancel.set()
         if self._searxng_action_worker is not None:
             self._searxng_action_worker.cancel()
+        get_background_task_manager().cancel_all()
         shutdown_workers()
         from system_sl.chatbot.memory import close_checkpointer
 
@@ -1991,31 +1989,47 @@ class MainWindow(QMainWindow):
             tasks_page._refresh_list()
 
     def check_startup_reminders(self, *, today=None):
-        """Show due STALLED / EMPTY goal reminders on startup and stamp ``last_reminded_at``."""
+        """Check STALLED / EMPTY goal reminders off the GUI thread."""
         if self._shutting_down:
             return None
-        from system_sl.core.goals import get_due_reminders, load_goals
-        from system_sl.frontend.gui.popup_windows import GoalRemindersDialog
 
-        # The goals hint is filled here, after the window exists, so the
-        # controller does not import the goal engine while it is being built.
+        def _fetch():
+            from system_sl.core.goals import get_due_reminders, load_goals
+
+            missing = not load_goals()
+            reminders = get_due_reminders(today=today, mark_reminded=True)
+            return missing, reminders
+
+        run_in_background(
+            _fetch,
+            on_result=self._on_startup_reminders_ready,
+        )
+        return None
+
+    def _on_startup_reminders_ready(self, payload) -> None:
+        if self._shutting_down or not payload:
+            return
+        missing, reminders = payload
         if not self._goals_checked:
-            self._goals_missing = not load_goals()
+            self._goals_missing = bool(missing)
             self._goals_checked = True
             self._update_profile_hint()
-
-        reminders = get_due_reminders(today=today, mark_reminded=True)
         if not reminders:
-            return None
-        if self._reminders_dialog is not None:
-            self._reminders_dialog.close()
-        dialog = GoalRemindersDialog(reminders, today=today, parent=self)
-        dialog.manage_goals_requested.connect(self.open_goals_window)
-        dialog.snoozed.connect(self._on_goals_changed)
-        dialog.finished.connect(lambda _res: setattr(self, "_reminders_dialog", None))
-        self._reminders_dialog = dialog
-        dialog.show()
-        return dialog
+            return
+        count = len(reminders)
+        first_goal, first_status = reminders[0]
+        summary = f"{first_goal.text}: {first_status.message}"
+        if count > 1:
+            summary += f" (+{count - 1} more)"
+        show_center_toast(
+            self,
+            summary,
+            level="warning",
+            title=f"{count} goal{'s' if count != 1 else ''} needing attention",
+            duration_ms=9000,
+            action_text="Manage Goals",
+            on_action=self.open_goals_window,
+        )
 
     def open_intel_window(self):
         """Focus (or open) the Daily Intel tab."""
@@ -2031,10 +2045,19 @@ class MainWindow(QMainWindow):
 
     def _on_activity_tracking_changed(self, enabled: bool) -> None:
         """Keep the Settings checkbox in step after a history deletion."""
-        self.activitywatch_check.blockSignals(True)
-        self.activitywatch_check.setChecked(
-            bool(enabled) and aw_support_status().supported
+        if not enabled:
+            self.activitywatch_check.blockSignals(True)
+            self.activitywatch_check.setChecked(False)
+            self.activitywatch_check.blockSignals(False)
+            return
+        run_in_background(
+            lambda: bool(aw_support_status().supported),
+            on_result=lambda supported: self._set_activity_checkbox_silent(bool(enabled and supported)),
         )
+
+    def _set_activity_checkbox_silent(self, checked: bool) -> None:
+        self.activitywatch_check.blockSignals(True)
+        self.activitywatch_check.setChecked(checked)
         self.activitywatch_check.blockSignals(False)
 
     def _on_intel_briefing_ready(self, briefing):
@@ -2042,20 +2065,33 @@ class MainWindow(QMainWindow):
             self.intel_window.handle_background_briefing(briefing)
 
     def notification_autostart(self):
-        self.autostart.toggle()
-        message_box = QMessageBox()
-        message_box.setWindowTitle("Auto Start")
-        if self.check_box.isChecked():
-            message_box.setText("Enabled AutoStart")
-        else:
-            message_box.setText("Disabled AutoStart")
-        message_box.exec()
+        enabled = self.check_box.isChecked()
+        self.check_box.setEnabled(False)
+
+        def _toggle():
+            self.autostart.toggle()
+            return enabled
+
+        def _done(state):
+            self.check_box.setEnabled(True)
+            show_toast(
+                self,
+                "Enabled login autostart" if state else "Disabled login autostart",
+                level="success",
+                title="Auto Start",
+            )
+
+        def _fail(err: str):
+            self.check_box.setEnabled(True)
+            show_toast(self, err, level="warning", title="Auto Start")
+
+        run_in_background(_toggle, on_result=_done, on_error=_fail)
 
     def _start_notifier(self, notify_now: bool = True):
         """Run the hourly task reminder inside this process."""
         if self.notifier_controller is not None:
             return
-        self.notifier_view = SystemNotification()
+        self.notifier_view = SystemNotification(host=self)
         self.notifier_controller = BackgroundServiceController(self.notifier_view)
         self.notifier_controller.task_completed.connect(
             self._on_notification_task_completed
@@ -2134,10 +2170,11 @@ class MainWindow(QMainWindow):
         if mode == MODE_EXTERNAL:
             url = self.aw_url_field.text().strip().rstrip("/")
             if not url.startswith(("http://", "https://")):
-                QMessageBox.warning(
+                show_toast(
                     self,
-                    "Invalid address",
                     "Enter an http:// or https:// address.",
+                    level="warning",
+                    title="Invalid address",
                 )
                 self._sync_aw_mode_controls()
                 return
@@ -2165,52 +2202,77 @@ class MainWindow(QMainWindow):
         )
 
     def _toggle_activitywatch(self, enabled: bool) -> None:
-        if enabled:
+        self.activitywatch_check.setEnabled(False)
+
+        def _apply() -> dict:
+            if not enabled:
+                get_provider().disable()
+                return {"action": "disabled"}
             support = aw_support_status()
             if not support.supported:
-                self.activitywatch_check.blockSignals(True)
-                self.activitywatch_check.setChecked(False)
-                self.activitywatch_check.blockSignals(False)
-                QMessageBox.information(
-                    self,
-                    "ActivityWatch Unavailable",
-                    support.reason
-                    + "\n\nTracking stays disabled on this machine.",
-                )
-                return
+                return {"action": "unsupported", "reason": support.reason}
             provider = get_provider()
             if provider.mode == MODE_EXTERNAL:
                 provider.enable()
-                if not provider.is_server_alive():
-                    QMessageBox.information(
-                        self,
-                        "ActivityWatch server not responding",
-                        f"No server answered at {provider.base_url} yet.\n\n"
-                        "Tracking will use it automatically once it is running.",
-                    )
-                return
+                alive = provider.is_server_alive()
+                return {"action": "external", "alive": alive, "url": provider.base_url}
             if not aw_binaries.ensure_binaries():
                 detection = detect_aw()
                 if detection.server_running and detection.server_url:
-                    # A server is already running (probably the user's own
-                    # install); use it as external instead of prompting.
                     set_aw_mode(MODE_EXTERNAL, detection.server_url, enabled=True)
-                    return
+                    return {"action": "detected_external", "url": detection.server_url}
+                return {"action": "needs_install"}
+            ext_status = provider.enable()
+            return {"action": "enabled", "ext_status": ext_status}
+
+        def _done(outcome: dict) -> None:
+            self.activitywatch_check.setEnabled(True)
+            action = outcome.get("action")
+            if action == "unsupported":
+                self.activitywatch_check.blockSignals(True)
+                self.activitywatch_check.setChecked(False)
+                self.activitywatch_check.blockSignals(False)
+                show_toast(
+                    self,
+                    f"{outcome.get('reason', '')} Tracking stays disabled on this machine.",
+                    level="warning",
+                    title="ActivityWatch Unavailable",
+                )
+            elif action == "external" and not outcome.get("alive"):
+                show_toast(
+                    self,
+                    f"No server answered at {outcome.get('url')} yet. "
+                    "Tracking will use it automatically once running.",
+                    level="info",
+                    title="ActivityWatch server not responding",
+                )
+            elif action == "detected_external":
+                self._sync_aw_mode_controls()
+                show_toast(
+                    self,
+                    f"Connected to existing ActivityWatch at {outcome.get('url')}.",
+                    level="success",
+                    title="ActivityWatch",
+                )
+            elif action == "needs_install":
                 self.activitywatch_check.blockSignals(True)
                 self.activitywatch_check.setChecked(False)
                 self.activitywatch_check.blockSignals(False)
                 self._maybe_offer_aw_install(force=True)
-                return
-            ext_status = provider.enable()
-            if ext_status == "needs_relogin":
-                QMessageBox.information(
+            elif action == "enabled" and outcome.get("ext_status") == "needs_relogin":
+                show_toast(
                     self,
-                    "ActivityWatch — GNOME Wayland Setup",
-                    "The Focused Window D-Bus extension has been installed and enabled.\n\n"
-                    "Please log out and back in once so GNOME Shell activates window title tracking.",
+                    "GNOME Wayland extension installed. Log out and back in once to activate window tracking.",
+                    level="info",
+                    title="ActivityWatch setup",
+                    duration_ms=8000,
                 )
-        else:
-            get_provider().disable()
+
+        def _fail(err: str) -> None:
+            self.activitywatch_check.setEnabled(True)
+            show_toast(self, err, level="error", title="ActivityWatch")
+
+        run_in_background(_apply, on_result=_done, on_error=_fail)
 
     def _maybe_offer_aw_install(self, force: bool = False) -> None:
         """Offer the managed ActivityWatch install when nothing was found.
@@ -2219,7 +2281,7 @@ class MainWindow(QMainWindow):
         enabling finds no binaries). Any explicit answer dismisses it for
         good; a failed download may be retried from the checkbox.
         """
-        if self._aw_install_thread is not None:
+        if get_background_task_manager().is_running("aw-install"):
             return
         if not force and not should_offer_install(
             supported=aw_support_status().supported
@@ -2269,10 +2331,11 @@ class MainWindow(QMainWindow):
             set_aw_mode(MODE_MANAGED, enabled=False)
             return
         if not url.startswith(("http://", "https://")):
-            QMessageBox.warning(
+            show_toast(
                 self,
-                "Invalid address",
                 "Enter an http:// or https:// address.",
+                level="warning",
+                title="Invalid address",
             )
             mark_install_prompt_dismissed()
             return
@@ -2282,147 +2345,148 @@ class MainWindow(QMainWindow):
         self.activitywatch_check.setChecked(True)
         self.activitywatch_check.blockSignals(False)
         self._sync_aw_mode_controls()
-        if not probe_server(url, timeout=2.0):
-            QMessageBox.information(
-                self,
-                "ActivityWatch server not responding",
-                f"No server answered at {url} yet.\n\n"
-                "Tracking will use it automatically once it is running.",
-            )
+        run_in_background(
+            lambda: probe_server(url, timeout=2.0),
+            on_result=lambda alive: (
+                None
+                if alive
+                else show_toast(
+                    self,
+                    f"No server answered at {url} yet. Tracking will use it once running.",
+                    level="info",
+                    title="ActivityWatch server not responding",
+                )
+            ),
+        )
 
     def _start_aw_install(self) -> None:
-        if self._aw_install_thread is not None:
+        manager = get_background_task_manager()
+        if manager.is_running("aw-install"):
+            show_toast(self, "ActivityWatch is already downloading.", level="info", title="ActivityWatch")
             return
-        dialog = QProgressDialog(
-            "Downloading ActivityWatch...", None, 0, 0, self
+
+        def _job(ctx):
+            result = install_aw(
+                progress_cb=lambda done, total: ctx.report_bytes(
+                    done, total, prefix="Downloading "
+                ),
+                cancel_event=ctx.cancel_event,
+            )
+            ctx.report_status("Enabling ActivityWatch…")
+            mark_install_prompt_dismissed()
+            set_aw_mode(MODE_MANAGED, enabled=True)
+            ext_status = enable_activitywatch()
+            return {"result": result, "ext_status": ext_status}
+
+        manager.start_job(
+            "aw-install",
+            "Installing ActivityWatch",
+            _job,
+            kind="install",
+            status_text="Downloading ActivityWatch…",
+            cancellable=True,
+            on_done=self._on_aw_install_finished,
+            on_error=self._on_aw_install_failed,
         )
-        dialog.setWindowTitle("Installing ActivityWatch")
-        dialog.setCancelButton(None)
-        dialog.setMinimumWidth(360)
-        self._aw_install_dialog = dialog
-        self._aw_install_worker = _AWInstallWorker()
-        self._aw_install_thread = new_worker_thread(self._aw_install_worker)
-        self._aw_install_worker.progress.connect(self._on_aw_install_progress)
-        self._aw_install_worker.finished.connect(self._on_aw_install_finished)
-        self._aw_install_worker.failed.connect(self._on_aw_install_failed)
-        self._aw_install_thread.finished.connect(self._cleanup_aw_install)
-        dialog.show()
-        self._aw_install_thread.start()
 
-    def _on_aw_install_progress(self, done: int, total: int) -> None:
-        dialog = self._aw_install_dialog
-        if dialog is None:
-            return
-        if total > 0:
-            dialog.setMaximum(100)
-            dialog.setValue(min(100, int(done * 100 / total)))
-        dialog.setLabelText(f"Downloading ActivityWatch... {done // (1024 * 1024)} MB")
-
-    def _on_aw_install_finished(self, result: dict) -> None:
-        mark_install_prompt_dismissed()
-        set_aw_mode(MODE_MANAGED, enabled=True)
-        ext_status = enable_activitywatch()
+    def _on_aw_install_finished(self, payload: dict) -> None:
+        result = payload.get("result") if isinstance(payload, dict) and "result" in payload else payload
+        ext_status = payload.get("ext_status") if isinstance(payload, dict) else None
         self.activitywatch_check.blockSignals(True)
         self.activitywatch_check.setChecked(True)
         self.activitywatch_check.blockSignals(False)
         self._sync_aw_mode_controls()
         if ext_status == "needs_relogin":
-            QMessageBox.information(
+            show_toast(
                 self,
-                "ActivityWatch — GNOME Wayland Setup",
-                "The Focused Window D-Bus extension has been installed and enabled.\n\n"
-                "Please log out and back in once so GNOME Shell activates window title tracking.",
+                "GNOME Wayland extension installed. Log out and back in once to activate window tracking.",
+                level="info",
+                title="ActivityWatch installed",
+                duration_ms=8000,
             )
         else:
-            version = result.get("version") or ""
+            version = (result or {}).get("version") or ""
             suffix = f" ({version})" if version else ""
-            QMessageBox.information(
+            show_toast(
                 self,
-                "ActivityWatch installed",
                 f"ActivityWatch{suffix} is installed and tracking is on.",
+                level="success",
+                title="ActivityWatch installed",
             )
 
-    def _on_aw_install_failed(self, message: str) -> None:
-        QMessageBox.critical(
+    def _on_aw_install_failed(self, message: str, cancelled: bool = False) -> None:
+        if cancelled:
+            show_toast(
+                self,
+                "ActivityWatch download cancelled.",
+                level="info",
+                title="ActivityWatch",
+            )
+            return
+        show_toast(
             self,
-            "ActivityWatch install failed",
-            f"{message}\n\nYou can retry anytime with the ActivityWatch "
-            "checkbox in the sidebar. THE SYSTEM runs without it.",
+            f"{message} Retry anytime from Settings → ActivityWatch.",
+            level="error",
+            title="ActivityWatch install failed",
         )
-
-    def _cleanup_aw_install(self) -> None:
-        if self._aw_install_dialog is not None:
-            self._aw_install_dialog.close()
-            self._aw_install_dialog = None
-        self._aw_install_worker = None
-        self._aw_install_thread = None
 
     def _start_model_warmup(self) -> None:
-        if self._model_warmup_thread is not None:
+        manager = get_background_task_manager()
+        if manager.is_running("model-warmup"):
             return
-        self._model_warmup_worker = _ModelWarmupWorker()
-        self._model_warmup_thread = new_worker_thread(self._model_warmup_worker)
-        self._model_warmup_worker.progress.connect(self._on_model_warmup_progress)
-        self._model_warmup_worker.failed.connect(self._on_model_warmup_failed)
-        self._model_warmup_thread.finished.connect(self._cleanup_model_warmup)
-        self._model_warmup_thread.start()
 
-    def _on_model_warmup_progress(self, done: int, total: int) -> None:
-        # The dialog appears only when a download is actually running:
-        # a warm cache (or local model dir) loads silently in the thread.
-        dialog = self._model_warmup_dialog
-        if dialog is None:
-            dialog = QProgressDialog(
-                "Downloading the embedding model (one-time setup, needs internet)...",
-                None,
-                0,
-                0,
-                self,
-            )
-            dialog.setWindowTitle("First-time setup")
-            dialog.setCancelButton(None)
-            dialog.setMinimumWidth(360)
-            self._model_warmup_dialog = dialog
-            dialog.show()
-        if total > 0:
-            dialog.setMaximum(100)
-            dialog.setValue(min(100, int(done * 100 / total)))
-        dialog.setLabelText(
-            "Downloading the embedding model (one-time setup, needs internet)... "
-            f"{done // (1024 * 1024)} MB"
+        def _job(ctx):
+            from system_sl.core.vector_converter import get_shared_model
+
+            def _progress(done: int, total: int | None) -> None:
+                ctx.report_bytes(done, total, prefix="Downloading model… ")
+
+            get_shared_model(progress_cb=_progress)
+            return True
+
+        # Stay hidden when the model is already cached locally; only appear in
+        # the corner progress stack if an actual download starts.
+        manager.start_job(
+            "model-warmup",
+            "First-time setup: embedding model",
+            _job,
+            kind="warmup",
+            status_text="Downloading embedding model…",
+            cancellable=False,
+            hidden=True,
+            on_error=self._on_model_warmup_failed,
         )
 
-    def _on_model_warmup_failed(self, message: str) -> None:
-        QMessageBox.warning(
+    def _on_model_warmup_failed(self, message: str, _cancelled: bool = False) -> None:
+        show_toast(
             self,
-            "Embedding model download failed",
-            f"{message}\n\nGoal matching needs a one-time ~91 MB model "
-            "download, so first-time setup needs an internet connection. "
-            "Reconnect and restart THE SYSTEM to retry; everything else "
-            "works offline in the meantime.",
+            f"{message} Goal matching needs a one-time ~91 MB download; restart when online to retry.",
+            level="warning",
+            title="Embedding model download failed",
+            duration_ms=9000,
         )
-
-    def _cleanup_model_warmup(self) -> None:
-        if self._model_warmup_dialog is not None:
-            self._model_warmup_dialog.close()
-            self._model_warmup_dialog = None
-        self._model_warmup_worker = None
-        self._model_warmup_thread = None
 
     def _on_break_threshold_changed(self, *_args) -> None:
-        """Persist the break threshold and rebuild the derived sessions."""
+        """Persist the break threshold and rebuild derived sessions in the background."""
         minutes = self.break_combo.currentData()
         if not isinstance(minutes, int) or minutes == configured_break_minutes():
             return
-        set_break_minutes(minutes)
-        try:
+
+        def _rebuild() -> None:
+            set_break_minutes(minutes)
             from system_sl.services import activity_store
 
             activity_store.invalidate_index()
-        except Exception:
-            logger.warning("could not rebuild activity sessions", exc_info=True)
-        if self.activity_window is not None:
-            self.activity_window.refresh()
+
+        def _done(_res=None) -> None:
+            if self.activity_window is not None:
+                self.activity_window.refresh()
+
+        run_in_background(
+            _rebuild,
+            on_result=_done,
+            on_error=lambda err: logger.warning("could not rebuild activity sessions: %s", err),
+        )
 
     def sync_google_tasks(self):
         if self._sync_thread is not None:
@@ -2448,13 +2512,13 @@ class MainWindow(QMainWindow):
         else:
             text = f"Imported {imported} task(s) from Google Tasks."
             if skipped:
-                text += f"\n{skipped} already in your quest list were skipped."
-        QMessageBox.information(self, "Google Sync", text)
+                text += f" {skipped} already in your quest list were skipped."
+        show_toast(self, text, level="success", title="Google Sync")
 
     def _on_google_sync_failed(self, error: str):
         if self._sync_cancel.is_set():
             return
-        QMessageBox.warning(self, "Google Sync Failed", error)
+        show_toast(self, error, level="warning", title="Google Sync Failed")
 
     def _cleanup_google_sync(self):
         self.google_button.setEnabled(True)
@@ -2473,26 +2537,44 @@ class MainWindow(QMainWindow):
             try:
                 set_sound_setting(file_path)
                 play_sound(file_path)
-                QMessageBox.information(self, "Success", "Notification sound updated!")
+                show_toast(self, "Notification sound updated!", level="success", title="Sound")
             except Exception as e:
-                QMessageBox.warning(self, "Error", f"Failed to set sound:\n{str(e)}")
+                show_toast(self, f"Failed to set sound: {e}", level="warning", title="Sound Error")
 
     def install_desktop_shortcut(self):
-        """Move the AppImage to ~/Applications and add a menu entry for it."""
-        result = install_desktop_entry()
-        if result == 0:
-            QMessageBox.information(
-                self,
-                "Success",
-                f"THE SYSTEM is installed at:\n{os.environ['APPIMAGE']}\n\n"
-                "It now appears in your applications menu.",
-            )
-        else:
-            QMessageBox.warning(
-                self,
-                "Failed",
-                "Could not install the app.\nMake sure you're running from the AppImage.",
-            )
+        """Move the AppImage to ~/Applications and add a menu entry in the background."""
+        manager = get_background_task_manager()
+        if manager.is_running("desktop-install"):
+            show_toast(self, "Desktop installation is already running.", level="info")
+            return
+        appimage_path = os.environ.get("APPIMAGE", "")
+
+        def _done(result: int) -> None:
+            if result == 0:
+                show_toast(
+                    self,
+                    f"Installed at {appimage_path} and added to your applications menu.",
+                    level="success",
+                    title="Installed",
+                )
+            else:
+                show_toast(
+                    self,
+                    "Could not install the app. Make sure you're running from the AppImage.",
+                    level="warning",
+                    title="Install failed",
+                )
+
+        manager.start_job(
+            "desktop-install",
+            "Installing app shortcut",
+            lambda _ctx: install_desktop_entry(),
+            kind="install",
+            status_text="Copying AppImage and creating menu entry…",
+            cancellable=False,
+            on_done=_done,
+            on_error=lambda err, _c: show_toast(self, err, level="error", title="Install failed"),
+        )
 
     def show_about_dialog(self):
         """Show the About dialog with version information."""
@@ -2528,10 +2610,10 @@ class MainWindow(QMainWindow):
 
     def _on_update_complete(self, success, message):
         if success:
-            QMessageBox.information(self, "Auto Update", message)
+            show_toast(self, message, level="success", title="Auto Update", duration_ms=6000)
         else:
             if "Updated to" not in message:
-                QMessageBox.warning(self, "Auto Update", message)
+                show_toast(self, message, level="warning", title="Auto Update", duration_ms=6000)
 
 
 def _finish_check(flag, ok, details):
@@ -2835,22 +2917,7 @@ def main():
     initialize_icons()
     get_theme_manager(app).start()
     app.setQuitOnLastWindowClosed(False)
-    initialize_application_autostart()
     _mark("icons + theme")
-
-    gnome_ext_status = "not_needed"
-    try:
-        _aw_provider = get_provider()
-        if (
-            _aw_provider.mode == MODE_MANAGED
-            and _aw_provider.is_enabled()
-            and aw_binaries.ensure_binaries()
-        ):
-            gnome_ext_status = _aw_provider.enable()
-    except Exception:
-        logging.getLogger(__name__).warning(
-            "Could not enable ActivityWatch at startup", exc_info=True
-        )
 
     try:
         main_window = MainWindow()
@@ -2859,18 +2926,52 @@ def main():
         _mark("first show()")
         main_window._start_model_warmup()
         main_window._check_for_updates()
-        if should_offer_install(supported=aw_support_status().supported):
-            QTimer.singleShot(800, main_window._maybe_offer_aw_install)
-        if gnome_ext_status == "needs_relogin":
-            QTimer.singleShot(
-                1500,
-                lambda: QMessageBox.information(
+
+        def _startup_background_init() -> dict:
+            initialize_application_autostart()
+            gnome_ext_status = "not_needed"
+            offer_install = False
+            try:
+                _aw_provider = get_provider()
+                if (
+                    _aw_provider.mode == MODE_MANAGED
+                    and _aw_provider.is_enabled()
+                    and aw_binaries.ensure_binaries()
+                ):
+                    gnome_ext_status = _aw_provider.enable()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Could not enable ActivityWatch at startup", exc_info=True
+                )
+            try:
+                offer_install = should_offer_install(
+                    supported=aw_support_status().supported
+                )
+            except Exception:
+                logging.getLogger(__name__).debug(
+                    "could not check ActivityWatch install offer", exc_info=True
+                )
+            return {
+                "gnome_ext_status": gnome_ext_status,
+                "offer_install": offer_install,
+            }
+
+        def _after_startup_init(outcome: dict) -> None:
+            if getattr(main_window, "_shutting_down", False):
+                return
+            if outcome.get("offer_install"):
+                QTimer.singleShot(800, main_window._maybe_offer_aw_install)
+            if outcome.get("gnome_ext_status") == "needs_relogin":
+                show_toast(
                     main_window,
-                    "GNOME Wayland Window Tracking",
-                    "ActivityWatch installed the Focused Window D-Bus GNOME extension.\n\n"
-                    "Log out and back in once to activate window title tracking.",
-                ),
-            )
+                    "ActivityWatch installed the GNOME Wayland extension. "
+                    "Log out and back in once to activate window tracking.",
+                    level="info",
+                    title="GNOME Wayland Window Tracking",
+                    duration_ms=9000,
+                )
+
+        run_in_background(_startup_background_init, on_result=_after_startup_init)
         QTimer.singleShot(1200, main_window.prewarm_chat_agent)
         QTimer.singleShot(1800, main_window._auto_heal_searxng)
 

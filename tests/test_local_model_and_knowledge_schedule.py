@@ -239,7 +239,9 @@ def test_local_model_settings_page_shows_unconfigured(app, tmp_path):
     from system_sl.frontend.gui.local_model_settings import LocalModelSettingsPage
 
     page = LocalModelSettingsPage()
-    assert "No local model configured" in page.status_label.text()
+    assert page.status_label.text() == "Checking local model status…"
+    _pump(app, 0.5)
+    assert "No local model configured yet" in page.status_label.text()
 
 
 def test_settings_window_has_knowledge_and_local_model_tabs(app):

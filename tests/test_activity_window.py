@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import date, timedelta
 from types import SimpleNamespace
 
@@ -16,6 +17,25 @@ def app():
     from PySide6.QtWidgets import QApplication
 
     return QApplication.instance() or QApplication([])
+
+
+def _pump_bg(timeout: float = 5.0) -> None:
+    from PySide6.QtWidgets import QApplication
+    from system_sl.utils import worker_threads
+
+    deadline = time.monotonic() + timeout
+    idle_ticks = 0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if worker_threads.running_count() == 0:
+            idle_ticks += 1
+            # Wait a few ticks so chained workers (summary -> detail) settle.
+            if idle_ticks >= 4:
+                return
+        else:
+            idle_ticks = 0
+        time.sleep(0.01)
+    QApplication.processEvents()
 
 
 @pytest.fixture
@@ -216,6 +236,7 @@ def window(app, monkeypatch):
 
     page = module.ActivityWindow()
     page.refresh()
+    _pump_bg()
     yield page, activity_store
     page.deleteLater()
     from PySide6.QtWidgets import QApplication
@@ -271,6 +292,7 @@ def test_expanding_window_titles_renders_title_rows(window):
 
     page._show_titles = True
     page._render_detail()
+    _pump_bg()
 
     assert set(page._title_rows) == {"Gmail", "Docs"}
 
@@ -285,6 +307,7 @@ def test_selecting_another_app_switches_the_detail(window, monkeypatch):
         lambda day, app: {"day": day.isoformat(), "app": app, "seconds": 900, "titles": []},
     )
     page.table.selectRow(1)
+    _pump_bg()
 
     assert page._selected_app == "Kitty"
     assert page._detail["titles"] == []
@@ -294,6 +317,7 @@ def test_choosing_a_donut_segment_switches_the_app(window):
     page, _ = window
 
     page._on_donut_app("Kitty")
+    _pump_bg()
 
     assert page._selected_app == "Kitty"
     assert page.donut._selected == "Kitty"
@@ -304,6 +328,7 @@ def test_choosing_a_timeline_session_highlights_its_title(window):
     page, _ = window
 
     page._on_timeline_session("Google Chrome", "Docs")
+    _pump_bg()
 
     assert page._selected_app == "Google Chrome"
     assert page._selected_title == "Docs"
@@ -342,6 +367,7 @@ def test_delete_asks_first_and_clears_the_selection(window, monkeypatch):
     )
 
     page._delete_history()
+    _pump_bg()
 
     assert calls == ["deleted"]
     assert page._selected_app == "Google Chrome"

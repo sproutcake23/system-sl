@@ -12,16 +12,27 @@ from system_sl.utils import notifications_ui  # noqa: E402
 
 
 def test_notification_is_the_centred_window_with_a_dismiss_button():
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QWidget
+
     app = QApplication.instance() or QApplication([])
     notifications_ui.play_sound = lambda *a, **k: None
     notifications_ui.get_current_sound = lambda *a, **k: "dummy.wav"
 
+    # Exact centering math holds across resolutions and multi-monitor offsets.
+    pos_1080 = notifications_ui.compute_center_position(360, 220, QRect(0, 0, 1920, 1080))
+    assert (pos_1080.x(), pos_1080.y()) == (780, 430)
+    pos_4k_offset = notifications_ui.compute_center_position(
+        360, 220, QRect(1920, 40, 3840, 2120)
+    )
+    assert (pos_4k_offset.x(), pos_4k_offset.y()) == (3660, 990)
+
     window = notifications_ui.SystemNotification()
     window.display_message(["First task", "Second task"])
 
-    # The old window, not the corner toast.
-    assert window.width() == 800
-    assert window.height() == 500
+    # Small compact centered card (not the old 800x500 giant panel).
+    assert window.width() == 360
+    assert window.height() <= 360
     assert window.header_text.text() == "NOTIFICATION"
     assert window.hint_label.text() == (
         "Select a task, then press C to complete it, or snooze it below"
@@ -42,6 +53,23 @@ def test_notification_is_the_centred_window_with_a_dismiss_button():
     window.display_message(["First task", "Second task"])
     assert window.content_layout.count() == 2  # rebuilt, not appended twice
     window.close()
+
+    # When a visible host window is attached, the reminder renders inside it,
+    # centered mathematically inside the host rect.
+    host = QWidget()
+    host.resize(1000, 700)
+    host.show()
+    app.processEvents()
+    embedded = notifications_ui.SystemNotification(host=host)
+    embedded.display_message(["In-app task"])
+    assert embedded.parent() is host
+    assert embedded._in_app_mode is True
+    expected = notifications_ui.compute_center_position(
+        embedded.width(), embedded.height(), host.rect()
+    )
+    assert embedded.pos() == expected
+    embedded.close()
+    host.close()
     app.processEvents()
 
 

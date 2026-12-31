@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -83,6 +84,7 @@ from system_sl.frontend.gui.data_issue_reporter import (
 )
 from system_sl.frontend.gui.icons import get_icon
 from system_sl.frontend.gui.theme import get_current_theme_tokens
+from system_sl.frontend.gui.toast import show_toast
 from system_sl.utils.data_health import DataIssue, record_issue
 from system_sl.utils.i18n import tr
 from system_sl.utils.paths import get_tasks_file_path
@@ -94,7 +96,10 @@ from system_sl.utils.task_display import (
     quadrant_accent as _shared_quadrant_accent,
     why_here_reason as _why_here_reason,
 )
-from system_sl.utils.worker_threads import new_worker_thread
+from system_sl.utils.worker_threads import new_worker_thread, run_in_background
+
+# Serializes background task/goal mutations so concurrent adds/edits never race.
+_mutation_lock = threading.Lock()
 
 # GUI-added tasks no longer carry a user-chosen category — the model assigns one
 # later. Until then they land in this default bucket.
@@ -2584,39 +2589,63 @@ class TasksWindow(QWidget):
         rematch_btn = QPushButton("Re-match")
         rematch_btn.setToolTip("Re-run goal matcher on the current title and description")
 
-        def _do_rematch() -> None:
-            from goal_engine import MatchOutcome, Task as GoalTask, match_task_to_goal, task_text
-            from system_sl.core.vector_converter import make_embedder
+        dialog_open = {"value": True}
+        dialog.finished.connect(lambda _r: dialog_open.__setitem__("value", False))
 
+        def _do_rematch() -> None:
             probe_title = title_edit.text().strip()
             if not probe_title:
                 goal_meta_label.setText("Enter a title before re-matching.")
                 return
-            try:
+            probe_desc = desc_edit.text().strip()
+            rematch_btn.setEnabled(False)
+            rematch_btn.setText("Matching…")
+            goal_meta_label.setText("Matching against goals…")
+
+            def _compute():
+                from goal_engine import Task as GoalTask, match_task_to_goal, task_text
+                from system_sl.core.vector_converter import make_embedder
+
                 embed_fn = self._embedder or make_embedder()
                 probe = GoalTask(
                     id="probe",
                     title=probe_title,
-                    description=desc_edit.text().strip(),
+                    description=probe_desc,
                     created_at=date.today(),
                 )
                 vec = [float(x) for x in embed_fn(task_text(probe))]
                 m = match_task_to_goal(vec, goals_list, load_goal_settings())
-            except Exception as exc:
+                return m, vec
+
+            def _done(payload) -> None:
+                if not dialog_open["value"]:
+                    return
+                from goal_engine import MatchOutcome
+
+                rematch_btn.setEnabled(True)
+                rematch_btn.setText("Re-match")
+                m, vec = payload
+                rematch_state["match"] = m
+                rematch_state["vector"] = vec
+                s_val = f"{m.score:.3f}" if isinstance(m.score, (int, float)) else "—"
+                if m.outcome in (MatchOutcome.AUTO, MatchOutcome.SUGGEST) and m.goal_id in goals_by_id:
+                    _select_combo_value(goal_combo, m.goal_id)
+                    tag = "auto" if m.outcome is MatchOutcome.AUTO else "suggested"
+                    goal_meta_label.setText(
+                        f"Re-matched ({tag}): {goals_by_id[m.goal_id].text} (score {s_val})"
+                    )
+                else:
+                    _select_combo_value(goal_combo, None)
+                    goal_meta_label.setText(f"No goal matched (best score {s_val}).")
+
+            def _fail(exc: str) -> None:
+                if not dialog_open["value"]:
+                    return
+                rematch_btn.setEnabled(True)
+                rematch_btn.setText("Re-match")
                 goal_meta_label.setText(f"Re-match failed: {exc}")
-                return
-            rematch_state["match"] = m
-            rematch_state["vector"] = vec
-            s_val = f"{m.score:.3f}" if isinstance(m.score, (int, float)) else "—"
-            if m.outcome in (MatchOutcome.AUTO, MatchOutcome.SUGGEST) and m.goal_id in goals_by_id:
-                _select_combo_value(goal_combo, m.goal_id)
-                tag = "auto" if m.outcome is MatchOutcome.AUTO else "suggested"
-                goal_meta_label.setText(
-                    f"Re-matched ({tag}): {goals_by_id[m.goal_id].text} (score {s_val})"
-                )
-            else:
-                _select_combo_value(goal_combo, None)
-                goal_meta_label.setText(f"No goal matched (best score {s_val}).")
+
+            run_in_background(_compute, on_result=_done, on_error=_fail)
 
         rematch_btn.clicked.connect(_do_rematch)
         goal_row_widget = QWidget()
@@ -2721,60 +2750,70 @@ class TasksWindow(QWidget):
         else:
             deadline = picked_date.toString("yyyy-MM-dd")
 
-        try:
-            saved, match = create_task_with_goal_match(
-                title,
-                weight,
-                deadline=deadline,
-                task_type=DEFAULT_CATEGORY,
-                description=description,
-                embedder=self._embedder,
-            )
-        except ValueError as e:
-            self._set_status(str(e))
-            return
-        except OSError as e:
-            self._report_write_failure(get_tasks_file_path("tasks.json"), e)
-            return
-        except RuntimeError as e:
-            self._set_status(f"Embedding model unavailable: {e}")
-            return
+        enrich_now = self.enrich_toggle_button.isChecked() and not description
 
+        # Clear inputs immediately so the UI feels instant while embedding runs.
         self.title_input.clear()
         self.description_input.clear()
         self.notes_toggle_button.setChecked(False)
         self.deadline_check.setChecked(False)
         self.deadline_edit.setDate(QDate.currentDate())
         _select_combo_value(self.weight_combo, "medium")
+        self._set_status(f"Adding '{title}'…")
+        self._pending_adds = getattr(self, "_pending_adds", 0) + 1
 
-        goals_by_id = {g.id: g for g in load_goals()}
-        from goal_engine import MatchOutcome
+        def _create():
+            with _mutation_lock:
+                saved, match = create_task_with_goal_match(
+                    title,
+                    weight,
+                    deadline=deadline,
+                    task_type=DEFAULT_CATEGORY,
+                    description=description,
+                    embedder=self._embedder,
+                )
+                goals_by_id = {g.id: g for g in load_goals()}
+            return saved, match, goals_by_id
 
-        if match.outcome is MatchOutcome.AUTO and match.goal_id in goals_by_id:
-            goal = goals_by_id[match.goal_id]
-            self._pending_suggestion = None
-            self.suggestion_bar.setVisible(False)
-            self._set_status(
-                f"Added '{saved['title']}' (auto-linked to goal: {goal.text})"
-            )
-        elif match.outcome is MatchOutcome.SUGGEST and match.goal_id in goals_by_id:
-            goal = goals_by_id[match.goal_id]
-            self._show_suggestion_bar(saved["id"], saved["title"], goal.text, match)
-            self._set_status(f"Added '{saved['title']}' (suggested goal: {goal.text})")
-        else:
-            self._pending_suggestion = None
-            self.suggestion_bar.setVisible(False)
-            self._set_status(f"Added '{saved['title']}'")
+        def _done(payload) -> None:
+            self._pending_adds = max(0, getattr(self, "_pending_adds", 1) - 1)
+            if self._shut_down:
+                return
+            saved, match, goals_by_id = payload
+            from goal_engine import MatchOutcome
 
-        self._refresh_list()
+            if match.outcome is MatchOutcome.AUTO and match.goal_id in goals_by_id:
+                goal = goals_by_id[match.goal_id]
+                self._pending_suggestion = None
+                self.suggestion_bar.setVisible(False)
+                self._set_status(
+                    f"Added '{saved['title']}' (auto-linked to goal: {goal.text})"
+                )
+            elif match.outcome is MatchOutcome.SUGGEST and match.goal_id in goals_by_id:
+                goal = goals_by_id[match.goal_id]
+                self._show_suggestion_bar(saved["id"], saved["title"], goal.text, match)
+                self._set_status(f"Added '{saved['title']}' (suggested goal: {goal.text})")
+            else:
+                self._pending_suggestion = None
+                self.suggestion_bar.setVisible(False)
+                self._set_status(f"Added '{saved['title']}'")
 
-        # Optional AI description (LangGraph route -> web/direct -> save).
-        # Only when the Player left the description empty; never overwrite.
-        if self.enrich_toggle_button.isChecked() and not description:
-            goal_text = ""
-            if match.goal_id and match.goal_id in goals_by_id:
-                goal_text = goals_by_id[match.goal_id].text
-            self._start_task_enrichment(saved["id"], saved["title"], goal_text)
+            self._refresh_list()
+
+            if enrich_now:
+                goal_text = ""
+                if match.goal_id and match.goal_id in goals_by_id:
+                    goal_text = goals_by_id[match.goal_id].text
+                self._start_task_enrichment(saved["id"], saved["title"], goal_text)
+
+        def _fail(error: str) -> None:
+            self._pending_adds = max(0, getattr(self, "_pending_adds", 1) - 1)
+            if self._shut_down:
+                return
+            self._set_status(error)
+            show_toast(self, error, level="warning", title="Could not add task")
+
+        run_in_background(_create, on_result=_done, on_error=_fail)
 
     def _on_enrich_toggled(self, checked: bool) -> None:
         from system_sl.chatbot.config import load_config, save_config
@@ -2978,87 +3017,113 @@ class GoalsManagerWindow(QWidget):
         self.subtitle_label.setStyleSheet(f"font-size: 12px; color: {text_secondary};")
 
     def refresh_goals(self, *, today: date | None = None) -> None:
-        from goal_engine import evaluate_goal, is_snoozed
-
+        gen = getattr(self, "_refresh_generation", 0) + 1
+        self._refresh_generation = gen
+        self._goals_refreshing = True
         current_day = today or date.today()
-        goals = load_goals()
-        settings = load_goal_settings()
-        all_tasks = load_all_goal_tasks(default_date=current_day)
 
-        self.goals_table.setRowCount(len(goals))
-        for row, goal in enumerate(goals):
-            status = evaluate_goal(goal, all_tasks, current_day, settings)
-            state_label, state_color = _goal_state_display().get(
-                status.state, (status.state.value.upper(), "#d6e7ff")
-            )
+        def _compute():
+            from goal_engine import evaluate_goal, is_snoozed
 
-            goal_item = QTableWidgetItem(goal.text)
-            goal_item.setData(Qt.UserRole, goal.id)
-            if str(goal.notes or "").strip():
-                first_line = goal.notes.strip().splitlines()[0]
-                goal_item.setToolTip(
-                    f"📝 {first_line if len(first_line) <= 80 else first_line[:77] + '…'}"
+            goals = load_goals()
+            settings = load_goal_settings()
+            all_tasks = load_all_goal_tasks(default_date=current_day)
+            rows = [
+                (
+                    goal,
+                    evaluate_goal(goal, all_tasks, current_day, settings),
+                    is_snoozed(goal, current_day),
                 )
-
-            impact_item = QTableWidgetItem(f"{goal.impact}/5")
-            impact_item.setTextAlignment(Qt.AlignCenter)
-
-            status_item = QTableWidgetItem(state_label)
-            status_item.setTextAlignment(Qt.AlignCenter)
-            status_item.setForeground(QColor(state_color))
-            if status.message:
-                status_item.setToolTip(status.message)
-                notes_tip = goal_item.toolTip()
-                goal_item.setToolTip(
-                    f"{status.message}\n{notes_tip}" if notes_tip else status.message
-                )
-
-            pending_item = QTableWidgetItem(str(status.pending_count))
-            pending_item.setTextAlignment(Qt.AlignCenter)
-
-            last_done_item = QTableWidgetItem(f"{status.days_since_completion}d ago")
-            last_done_item.setTextAlignment(Qt.AlignCenter)
-
-            last_added_item = QTableWidgetItem(f"{status.days_since_added}d ago")
-            last_added_item.setTextAlignment(Qt.AlignCenter)
-
-            p_win = (
-                f"{goal.plan_window_days}d"
-                if goal.plan_window_days is not None
-                else f"({settings.plan_window_days}d)"
-            )
-            w_win = (
-                f"{goal.progress_window_days}d"
-                if goal.progress_window_days is not None
-                else f"({settings.progress_window_days}d)"
-            )
-            windows_item = QTableWidgetItem(f"{p_win} / {w_win}")
-            windows_item.setTextAlignment(Qt.AlignCenter)
-            windows_item.setToolTip(
-                "Plan window / Progress window (parentheses = global default)"
-            )
-
-            snoozed_text = (
-                goal.snooze_until.isoformat()
-                if is_snoozed(goal, current_day) and goal.snooze_until
-                else "—"
-            )
-            snoozed_item = QTableWidgetItem(snoozed_text)
-            snoozed_item.setTextAlignment(Qt.AlignCenter)
-            rem_info = [
-                f"Remind due: {'yes' if status.should_remind else 'no'}",
-                f"Last reminded: {goal.last_reminded_at.isoformat() if goal.last_reminded_at else 'never'}",
+                for goal in goals
             ]
-            snoozed_item.setToolTip("\n".join(rem_info))
+            return settings, rows
 
-            self.goals_table.setItem(row, 0, goal_item)
-            self.goals_table.setItem(row, 1, impact_item)
-            self.goals_table.setItem(row, 2, status_item)
-            self.goals_table.setItem(row, 3, pending_item)
-            self.goals_table.setItem(row, 4, last_done_item)
-            self.goals_table.setItem(row, 5, last_added_item)
-            self.goals_table.setItem(row, 6, windows_item)
-            self.goals_table.setItem(row, 7, snoozed_item)
+        def _apply(payload) -> None:
+            if gen != getattr(self, "_refresh_generation", 0):
+                return
+            self._goals_refreshing = False
+            settings, rows = payload
+            self.goals_table.setRowCount(len(rows))
+            for row, (goal, status, snoozed) in enumerate(rows):
+                state_label, state_color = _goal_state_display().get(
+                    status.state, (status.state.value.upper(), "#d6e7ff")
+                )
+
+                goal_item = QTableWidgetItem(goal.text)
+                goal_item.setData(Qt.UserRole, goal.id)
+                if str(goal.notes or "").strip():
+                    first_line = goal.notes.strip().splitlines()[0]
+                    goal_item.setToolTip(
+                        f"📝 {first_line if len(first_line) <= 80 else first_line[:77] + '…'}"
+                    )
+
+                impact_item = QTableWidgetItem(f"{goal.impact}/5")
+                impact_item.setTextAlignment(Qt.AlignCenter)
+
+                status_item = QTableWidgetItem(state_label)
+                status_item.setTextAlignment(Qt.AlignCenter)
+                status_item.setForeground(QColor(state_color))
+                if status.message:
+                    status_item.setToolTip(status.message)
+                    notes_tip = goal_item.toolTip()
+                    goal_item.setToolTip(
+                        f"{status.message}\n{notes_tip}" if notes_tip else status.message
+                    )
+
+                pending_item = QTableWidgetItem(str(status.pending_count))
+                pending_item.setTextAlignment(Qt.AlignCenter)
+
+                last_done_item = QTableWidgetItem(f"{status.days_since_completion}d ago")
+                last_done_item.setTextAlignment(Qt.AlignCenter)
+
+                last_added_item = QTableWidgetItem(f"{status.days_since_added}d ago")
+                last_added_item.setTextAlignment(Qt.AlignCenter)
+
+                p_win = (
+                    f"{goal.plan_window_days}d"
+                    if goal.plan_window_days is not None
+                    else f"({settings.plan_window_days}d)"
+                )
+                w_win = (
+                    f"{goal.progress_window_days}d"
+                    if goal.progress_window_days is not None
+                    else f"({settings.progress_window_days}d)"
+                )
+                windows_item = QTableWidgetItem(f"{p_win} / {w_win}")
+                windows_item.setTextAlignment(Qt.AlignCenter)
+                windows_item.setToolTip(
+                    "Plan window / Progress window (parentheses = global default)"
+                )
+
+                snoozed_text = (
+                    goal.snooze_until.isoformat()
+                    if snoozed and goal.snooze_until
+                    else "—"
+                )
+                snoozed_item = QTableWidgetItem(snoozed_text)
+                snoozed_item.setTextAlignment(Qt.AlignCenter)
+                rem_info = [
+                    f"Remind due: {'yes' if status.should_remind else 'no'}",
+                    f"Last reminded: {goal.last_reminded_at.isoformat() if goal.last_reminded_at else 'never'}",
+                ]
+                snoozed_item.setToolTip("\n".join(rem_info))
+
+                self.goals_table.setItem(row, 0, goal_item)
+                self.goals_table.setItem(row, 1, impact_item)
+                self.goals_table.setItem(row, 2, status_item)
+                self.goals_table.setItem(row, 3, pending_item)
+                self.goals_table.setItem(row, 4, last_done_item)
+                self.goals_table.setItem(row, 5, last_added_item)
+                self.goals_table.setItem(row, 6, windows_item)
+                self.goals_table.setItem(row, 7, snoozed_item)
+
+        def _fail(error: str) -> None:
+            if gen != getattr(self, "_refresh_generation", 0):
+                return
+            self._goals_refreshing = False
+            self.status_label.setText(f"Could not load goals: {error}")
+
+        run_in_background(_compute, on_result=_apply, on_error=_fail)
 
     def _selected_goal_id(self) -> str | None:
         row = self.goals_table.currentRow()
@@ -3074,18 +3139,32 @@ class GoalsManagerWindow(QWidget):
             self.status_label.setText("Goal text is required.")
             return
         impact = int(self.impact_combo.currentData() or 3)
-        try:
-            created = add_goal(text, impact, embedder=self._embedder)
-        except (ValueError, OSError, RuntimeError) as exc:
-            self.status_label.setText(f"Could not add goal: {exc}")
-            return
         self.goal_input.clear()
         _select_combo_value(self.impact_combo, 3)
-        self.status_label.setText(
-            f"Added goal '{created.text}' (impact {created.impact}/5)."
-        )
-        self.refresh_goals()
-        self.goals_changed.emit()
+        self.add_goal_button.setEnabled(False)
+        self.status_label.setText(f"Adding goal '{text}'…")
+        self._pending_goal_ops = getattr(self, "_pending_goal_ops", 0) + 1
+
+        def _create():
+            with _mutation_lock:
+                return add_goal(text, impact, embedder=self._embedder)
+
+        def _done(created) -> None:
+            self._pending_goal_ops = max(0, getattr(self, "_pending_goal_ops", 1) - 1)
+            self.add_goal_button.setEnabled(True)
+            self.status_label.setText(
+                f"Added goal '{created.text}' (impact {created.impact}/5)."
+            )
+            self.refresh_goals()
+            self.goals_changed.emit()
+
+        def _fail(exc: str) -> None:
+            self._pending_goal_ops = max(0, getattr(self, "_pending_goal_ops", 1) - 1)
+            self.add_goal_button.setEnabled(True)
+            self.status_label.setText(f"Could not add goal: {exc}")
+            show_toast(self, f"Could not add goal: {exc}", level="warning", title="Goals")
+
+        run_in_background(_create, on_result=_done, on_error=_fail)
 
     def _on_edit_goal(self) -> None:
         goal_id = self._selected_goal_id()
@@ -3161,23 +3240,36 @@ class GoalsManagerWindow(QWidget):
         new_impact = int(impact_combo.currentData() or goal.impact)
         new_plan = plan_spin.value() if plan_override_check.isChecked() else None
         new_prog = prog_spin.value() if prog_override_check.isChecked() else None
-        try:
-            updated = update_goal(
-                goal_id,
-                text=new_text,
-                impact=new_impact,
-                plan_window_days=new_plan,
-                progress_window_days=new_prog,
-                notes=goal_notes_edit.toPlainText(),
-                embedder=self._embedder,
-            )
+        new_notes = goal_notes_edit.toPlainText()
+        self.status_label.setText(f"Updating '{new_text}'…")
+        self._pending_goal_ops = getattr(self, "_pending_goal_ops", 0) + 1
+
+        def _update():
+            with _mutation_lock:
+                return update_goal(
+                    goal_id,
+                    text=new_text,
+                    impact=new_impact,
+                    plan_window_days=new_plan,
+                    progress_window_days=new_prog,
+                    notes=new_notes,
+                    embedder=self._embedder,
+                )
+
+        def _done(updated) -> None:
+            self._pending_goal_ops = max(0, getattr(self, "_pending_goal_ops", 1) - 1)
             self.status_label.setText(
                 f"Updated '{updated.text}' (impact {updated.impact}/5)."
             )
             self.refresh_goals()
             self.goals_changed.emit()
-        except (ValueError, OSError) as exc:
+
+        def _fail(exc: str) -> None:
+            self._pending_goal_ops = max(0, getattr(self, "_pending_goal_ops", 1) - 1)
             self.status_label.setText(f"Could not update goal: {exc}")
+            show_toast(self, f"Could not update goal: {exc}", level="warning", title="Goals")
+
+        run_in_background(_update, on_result=_done, on_error=_fail)
 
     def _on_goal_notes(self) -> None:
         """Open the selected goal's persistent notepad."""
@@ -3636,7 +3728,7 @@ class BatchProposalDialog(QDialog):
                     invalid_deadlines.append(f"Row {row + 1}: invalid date format '{deadline}' (expected YYYY-MM-DD or YYYY-MM-DDTHH:MM)")
 
         if invalid_deadlines:
-            QMessageBox.warning(self, "Invalid Deadlines", "\n".join(invalid_deadlines))
+            show_toast(self, "\n".join(invalid_deadlines), level="warning", title="Invalid Deadlines")
             return
 
         self._decided = True
@@ -3874,7 +3966,7 @@ class GoalBatchProposalDialog(QDialog):
     def _on_accept(self) -> None:
         selected = self.get_selected_goals()
         if not selected:
-            QMessageBox.warning(self, "No Goals Selected", "Select at least one goal.")
+            show_toast(self, "Select at least one goal.", level="warning", title="No Goals Selected")
             return
 
         errors = []
@@ -3884,7 +3976,7 @@ class GoalBatchProposalDialog(QDialog):
                     f"Row {row + 1}: impact must be a whole number from 1 to 5."
                 )
         if errors:
-            QMessageBox.warning(self, "Invalid Goals", "\n".join(errors))
+            show_toast(self, "\n".join(errors), level="warning", title="Invalid Goals")
             return
 
         self._decided = True

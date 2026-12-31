@@ -1,28 +1,31 @@
-"""Task-reminder window: a centred panel that stays until dismissed.
+"""Compact task-reminder card centered dynamically to the display or host window.
 
-This is the original notification window rather than the corner toast. It is
-a fixed-size panel in the middle of the screen with a DISMISS button, and it
-does not disappear on a timer. It appears without stealing focus; clicking a
-task lets the Player select it and press C to mark it completed, like the
-Tasks window.
+When the main app window is visible and attached via :meth:`attach_host`, the
+reminder renders *inside* that window as an overlay card centered in its rect.
+When hidden to tray or running standalone (``--bg`` mode), it floats as a small
+frameless card centered mathematically inside the active screen's
+``availableGeometry()`` (accounting for resolution, taskbars, and monitor
+offsets). It never steals focus and stays until dismissed, completed, or
+snoozed.
 """
 
 import logging
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QWidget,
-    QVBoxLayout,
+    QButtonGroup,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QButtonGroup,
-    QFrame,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
 )
 
-from system_sl.utils.audio_manager import play_sound, get_current_sound
 from system_sl.frontend.gui.theme import get_current_theme_tokens
+from system_sl.utils.audio_manager import get_current_sound, play_sound
 from system_sl.utils.i18n import tr
 from system_sl.utils.task_display import (
     CONTEXT_COLORS,
@@ -41,8 +44,39 @@ log = logging.getLogger(__name__)
 mark_task_completed = None
 
 
-_WINDOW_WIDTH = 800
-_WINDOW_HEIGHT = 500
+_CARD_WIDTH = 360
+_MAX_CARD_HEIGHT = 360
+
+_FLOATING_FLAGS = (
+    Qt.WindowType.FramelessWindowHint
+    | Qt.WindowType.Tool
+    | Qt.WindowType.WindowStaysOnTopHint
+)
+
+
+def compute_center_position(card_width: int, card_height: int, bounds: QRect) -> QPoint:
+    """Return the exact top-left point that centers a card inside ``bounds``."""
+    x = bounds.x() + max(0, (bounds.width() - card_width) // 2)
+    y = bounds.y() + max(0, (bounds.height() - card_height) // 2)
+    return QPoint(x, y)
+
+
+class _HostWatcher(QObject):
+    """Keeps an in-app reminder card centered when its host window resizes."""
+
+    def __init__(self, card: "SystemNotification") -> None:
+        super().__init__(card)
+        self._card = card
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if (
+            obj is self._card._host
+            and self._card.isVisible()
+            and self._card._in_app_mode
+            and event.type() in (QEvent.Type.Resize, QEvent.Type.Show)
+        ):
+            self._card._center_window()
+        return super().eventFilter(obj, event)
 
 
 class SystemNotification(QWidget):
@@ -52,35 +86,103 @@ class SystemNotification(QWidget):
     # (task key, task title, snooze-until datetime or None for indefinite).
     task_snoozed = Signal(str, str, object)
 
-    def __init__(self):
+    def __init__(self, host: QWidget | None = None):
         super().__init__()
         self.task_rows: list[QPushButton] = []
         self._completion_callback = None
         self._snooze_callback = None
+        self._host: QWidget | None = None
+        self._in_app_mode = False
+        self._host_watcher = _HostWatcher(self)
 
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.Tool
-            | Qt.WindowType.WindowStaysOnTopHint
-        )
+        self.setWindowFlags(_FLOATING_FLAGS)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setFixedSize(_WINDOW_WIDTH, _WINDOW_HEIGHT)
-        self._center_window()
+        self.setFixedWidth(_CARD_WIDTH)
+        self.setMaximumHeight(_MAX_CARD_HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Maximum)
         self._setup_ui()
+        if host is not None:
+            self.attach_host(host)
         self.refresh_theme()
+        self._center_window()
 
-    def _center_window(self):
-        screen = self.screen()
-        if screen is None:
+    def attach_host(self, host: QWidget | None) -> None:
+        """Attach a main window so reminders show inside it while visible."""
+        if self._host is not None:
+            try:
+                self._host.removeEventFilter(self._host_watcher)
+            except RuntimeError:
+                pass
+        self._host = host
+        if host is not None:
+            host.installEventFilter(self._host_watcher)
+            host.destroyed.connect(self._on_host_destroyed)
+
+    def _on_host_destroyed(self) -> None:
+        self._host = None
+        self._in_app_mode = False
+
+    def _should_embed_in_host(self) -> bool:
+        host = self._host
+        if host is None:
+            return False
+        try:
+            return bool(host.isVisible() and not host.isMinimized())
+        except RuntimeError:
+            self._host = None
+            return False
+
+    def _apply_presentation_mode(self) -> None:
+        """Switch between in-app overlay and floating screen-center card."""
+        want_in_app = self._should_embed_in_host()
+        if want_in_app == self._in_app_mode and (
+            (want_in_app and self.parent() is self._host)
+            or (not want_in_app and self.parent() is None)
+        ):
             return
-        geometry = screen.geometry()
-        self.move(
-            (geometry.width() - self.width()) // 2,
-            (geometry.height() - self.height()) // 2,
-        )
+        was_visible = self.isVisible()
+        if want_in_app and self._host is not None:
+            self._in_app_mode = True
+            self.setParent(self._host, Qt.WindowType.Widget)
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        else:
+            self._in_app_mode = False
+            self.setParent(None, _FLOATING_FLAGS)
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        if was_visible:
+            self.show()
 
-    def _setup_ui(self):
+    def _active_screen_bounds(self) -> QRect | None:
+        """Return usable screen rect (excludes taskbar/panels, keeps monitor offset)."""
+        screen = None
+        try:
+            screen = QGuiApplication.screenAt(QCursor.pos())
+        except Exception:
+            screen = None
+        if screen is None:
+            screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return None
+        return screen.availableGeometry()
+
+    def _center_window(self) -> None:
+        """Center mathematically inside the host window or the active screen."""
+        self.setFixedWidth(_CARD_WIDTH)
+        hint_h = min(_MAX_CARD_HEIGHT, max(120, self.sizeHint().height()))
+        self.resize(_CARD_WIDTH, hint_h)
+
+        if self._in_app_mode and self._host is not None:
+            bounds = self._host.rect()
+        else:
+            bounds = self._active_screen_bounds()
+        if bounds is None:
+            return
+        pos = compute_center_position(self.width(), self.height(), bounds)
+        self.move(pos)
+
+    def _setup_ui(self) -> None:
         self.main_layout = QVBoxLayout(self)
         self.main_layout.setContentsMargins(0, 0, 0, 0)
         self.main_layout.setSpacing(0)
@@ -88,25 +190,38 @@ class SystemNotification(QWidget):
         self.container = QFrame()
         self.container.setObjectName("systemWindow")
         self.container_layout = QVBoxLayout(self.container)
+        self.container_layout.setContentsMargins(12, 10, 12, 10)
+        self.container_layout.setSpacing(6)
 
         self.header_frame = QFrame()
         self.header_frame.setObjectName("header")
         header_layout = QHBoxLayout(self.header_frame)
+        header_layout.setContentsMargins(8, 3, 4, 3)
+        header_layout.setSpacing(6)
         self.header_text = QLabel(tr("NOTIFICATION"))
         self.header_text.setObjectName("headerText")
-        header_layout.addStretch()
         header_layout.addWidget(self.header_text)
-        header_layout.addStretch()
+        header_layout.addStretch(1)
+
+        self.dismiss_btn = QPushButton(tr("DISMISS"))
+        self.dismiss_btn.setObjectName("dismissButton")
+        self.dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dismiss_btn.clicked.connect(self.hide)
+        header_layout.addWidget(self.dismiss_btn)
 
         self.context_strip = QLabel("")
         self.context_strip.setObjectName("notifContext")
         self.context_strip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.context_strip.setWordWrap(True)
+        self.context_strip.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
         self.context_strip.setVisible(False)
 
         self.content_area = QFrame()
         self.content_layout = QVBoxLayout(self.content_area)
-        self.content_layout.setContentsMargins(24, 0, 24, 0)
-        self.content_layout.setSpacing(8)
+        self.content_layout.setContentsMargins(0, 0, 0, 0)
+        self.content_layout.setSpacing(5)
 
         self._task_group = QButtonGroup(self)
         self._task_group.setExclusive(True)
@@ -114,52 +229,54 @@ class SystemNotification(QWidget):
 
         self.reason_label = QLabel("")
         self.reason_label.setObjectName("notifReason")
-        self.reason_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.reason_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
         self.reason_label.setWordWrap(True)
+        self.reason_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
         self.reason_label.setVisible(False)
 
-        self.container_layout.addWidget(self.header_frame)
-        self.container_layout.addSpacing(6)
-        self.container_layout.addWidget(self.context_strip)
-        self.container_layout.addStretch()
-        self.container_layout.addWidget(self.content_area)
-        self.container_layout.addSpacing(6)
-        self.container_layout.addWidget(self.reason_label)
-        self.hint_label = QLabel(tr("Select a task, then press C to complete it, or snooze it below"))
+        self.hint_label = QLabel(
+            tr("Select a task, then press C to complete it, or snooze it below")
+        )
         self.hint_label.setObjectName("notifHint")
         self.hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.container_layout.addSpacing(4)
+        self.hint_label.setWordWrap(True)
+        self.hint_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
+
+        self.container_layout.addWidget(self.header_frame)
+        self.container_layout.addWidget(self.context_strip)
+        self.container_layout.addWidget(self.content_area)
+        self.container_layout.addWidget(self.reason_label)
         self.container_layout.addWidget(self.hint_label)
-        self.container_layout.addStretch()
 
         button_layout = QHBoxLayout()
-        button_layout.addStretch()
+        button_layout.setContentsMargins(0, 2, 0, 0)
+        button_layout.setSpacing(4)
         self.snooze_1h_btn = QPushButton(tr("SNOOZE 1H"))
         self.snooze_1h_btn.setObjectName("snoozeButton")
         self.snooze_1h_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.snooze_1h_btn.setToolTip(tr("Stop reminding about the selected task for 1 hour"))
         self.snooze_1h_btn.clicked.connect(lambda: self._snooze_selected(hours=1))
         button_layout.addWidget(self.snooze_1h_btn)
+
         self.snooze_tomorrow_btn = QPushButton(tr("SNOOZE TOMORROW"))
         self.snooze_tomorrow_btn.setObjectName("snoozeButton")
         self.snooze_tomorrow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.snooze_tomorrow_btn.setToolTip(tr("Stop reminding about the selected task until tomorrow"))
         self.snooze_tomorrow_btn.clicked.connect(lambda: self._snooze_selected(tomorrow=True))
         button_layout.addWidget(self.snooze_tomorrow_btn)
+
         self.mute_btn = QPushButton(tr("MUTE TASK"))
         self.mute_btn.setObjectName("snoozeButton")
         self.mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mute_btn.setToolTip(tr("Never remind about the selected task again (until you unmute it)"))
         self.mute_btn.clicked.connect(lambda: self._snooze_selected(indefinite=True))
         button_layout.addWidget(self.mute_btn)
-        self.dismiss_btn = QPushButton(tr("DISMISS"))
-        self.dismiss_btn.setObjectName("dismissButton")
-        self.dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.dismiss_btn.clicked.connect(self.hide)
-        button_layout.addWidget(self.dismiss_btn)
-        button_layout.addStretch()
-        self.container_layout.addLayout(button_layout)
 
+        self.container_layout.addLayout(button_layout)
         self.main_layout.addWidget(self.container)
 
         # Match the Tasks window: C marks the selected task completed.
@@ -169,16 +286,18 @@ class SystemNotification(QWidget):
         )
         self.complete_shortcut.activated.connect(self._complete_selected)
 
-    def show_system_style(self):
+    def show_system_style(self) -> None:
+        self._apply_presentation_mode()
         self.refresh_theme()
+        self.adjustSize()
         self._center_window()
         self.show()
         self.raise_()
         # Deliberately no activateWindow(): appearing must not steal focus.
-        # Clicking a task lets the user focus the window and press C.
+        # Clicking a task lets the user focus the card and press C.
 
-    def refresh_theme(self, tokens=None):
-        """Re-apply the stylesheet using the current theme tokens."""
+    def refresh_theme(self, tokens=None) -> None:
+        """Re-apply the compact stylesheet using the current theme tokens."""
         if tokens is None:
             tokens = get_current_theme_tokens()
 
@@ -188,6 +307,7 @@ class SystemNotification(QWidget):
         text_main = tokens.get("sys_color_text_main", "#d6e7ff")
         text_secondary = tokens.get("sys_color_text_secondary", "#8fa3bf")
         surface = tokens.get("sys_color_surface", "#0b0f1a")
+        border = tokens.get("sys_color_border", "#243247")
 
         self.setStyleSheet(f"""
             QWidget {{
@@ -197,37 +317,69 @@ class SystemNotification(QWidget):
             #systemWindow {{
                 background-color: {bg};
                 border: 1px solid {primary};
-                border-radius: 8px;
+                border-radius: 9px;
             }}
             #header {{
-                border: 1px solid {primary};
-                margin: 40px 100px 0px 100px;
-                max-height: 50px;
+                border: none;
+                border-bottom: 1px solid {border};
+                background: transparent;
             }}
-            #headerText {{ color: {text_main}; font-size: 20px; letter-spacing: 4px; }}
-            #notifMessage {{ font-size: 22px; color: {text_main}; }}
-            #notifContext {{ font-size: 11px; font-weight: 700; letter-spacing: 0.4px; color: {text_secondary}; }}
-            #notifReason {{ font-size: 11px; color: {text_secondary}; }}
-            #notifHint {{ font-size: 12px; color: {text_secondary}; }}
-            QPushButton {{
+            #headerText {{
+                color: {primary};
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 2px;
+            }}
+            #notifContext {{
+                font-size: 10px;
+                font-weight: 700;
+                color: {text_secondary};
+            }}
+            #notifReason {{
+                font-size: 10px;
+                color: {text_secondary};
+            }}
+            #notifHint {{
+                font-size: 10px;
+                color: {text_secondary};
+            }}
+            #snoozeButton {{
+                border: 1px solid {border};
+                color: {text_secondary};
+                background: {surface};
+                padding: 4px 6px;
+                font-size: 9px;
+                font-weight: 700;
+                border-radius: 4px;
+            }}
+            #snoozeButton:hover {{
+                border-color: {primary};
+                color: {primary};
+            }}
+            #dismissButton {{
                 border: 1px solid {primary};
                 color: {primary};
                 background: {surface};
-                padding: 8px 35px;
+                padding: 2px 8px;
+                font-size: 9px;
                 font-weight: 700;
+                border-radius: 4px;
             }}
-            QPushButton:hover {{ background: {primary}; color: {on_primary}; }}
+            #dismissButton:hover {{
+                background: {primary};
+                color: {on_primary};
+            }}
             #taskRow {{
                 background: {surface};
                 color: {text_main};
-                border: 1px solid {surface};
-                padding: 10px 16px;
+                border: 1px solid {border};
+                border-radius: 4px;
+                padding: 6px 10px;
                 text-align: left;
+                font-size: 11px;
                 font-weight: 600;
             }}
             #taskRow:hover {{
-                background: {surface};
-                color: {text_main};
                 border-color: {primary};
             }}
             #taskRow:checked {{
@@ -256,14 +408,16 @@ class SystemNotification(QWidget):
         if row is None:
             self.reason_label.setText("")
             self.reason_label.setVisible(False)
-            return
-        meta = getattr(row, "task_meta", None) or {}
-        if meta.get("quadrant"):
-            self.reason_label.setText(why_here_reason(meta))
-            self.reason_label.setVisible(True)
         else:
-            self.reason_label.setText("")
-            self.reason_label.setVisible(False)
+            meta = getattr(row, "task_meta", None) or {}
+            if meta.get("quadrant"):
+                self.reason_label.setText(why_here_reason(meta))
+                self.reason_label.setVisible(True)
+            else:
+                self.reason_label.setText("")
+                self.reason_label.setVisible(False)
+        if self.isVisible():
+            self._center_window()
 
     def _build_task_card(
         self, key: str, title: str, meta: dict, tokens: dict
@@ -288,7 +442,7 @@ class SystemNotification(QWidget):
         row.setAutoDefault(False)
         row.setDefault(False)
         row.setCursor(Qt.CursorShape.PointingHandCursor)
-        row.setToolTip(str(meta.get("reason") or tr("Select this task")))
+        row.setToolTip(str(meta.get("reason") or title or tr("Select this task")))
         row.task_key = key
         row.task_title = title
         row.task_meta = meta
@@ -305,27 +459,27 @@ class SystemNotification(QWidget):
         if quad or meta.get("goal_name") or meta.get("suggested_goal_name"):
             meta_row = QFrame()
             meta_layout = QHBoxLayout(meta_row)
-            meta_layout.setContentsMargins(12, 2, 10, 4)
-            meta_layout.setSpacing(6)
+            meta_layout.setContentsMargins(8, 2, 6, 3)
+            meta_layout.setSpacing(4)
             meta_row.setStyleSheet(f"background: {surface}; border: none;")
 
             rank = meta.get("rank")
             if isinstance(rank, int):
                 rk_lbl = QLabel(f"#{rank}")
                 rk_lbl.setStyleSheet(
-                    f"font-size: 10px; font-weight: 700; color: {accent}; background: transparent;"
+                    f"font-size: 9px; font-weight: 700; color: {accent}; background: transparent;"
                 )
                 meta_layout.addWidget(rk_lbl)
 
             if quad in QUADRANT_DISPLAY:
                 q_lbl = QLabel(QUADRANT_DISPLAY[quad]["short"])
                 q_lbl.setStyleSheet(
-                    f"font-size: 9px; font-weight: 700; letter-spacing: 0.5px;"
+                    f"font-size: 8px; font-weight: 700; letter-spacing: 0.4px;"
                     f" color: {accent}; background: transparent;"
                 )
                 meta_layout.addWidget(q_lbl)
 
-            for label, kind in compact_task_badges(meta)[:4]:
+            for label, kind in compact_task_badges(meta)[:3]:
                 if kind == "core":
                     col = "#4ade80" if is_dark else "#16a34a"
                 elif kind in ("suggest", "warn"):
@@ -338,8 +492,8 @@ class SystemNotification(QWidget):
                     col = text_secondary
                 chip = QLabel(label)
                 chip.setStyleSheet(
-                    f"font-size: 9px; font-weight: 600; color: {col};"
-                    f" border: 1px solid {col}; border-radius: 3px; padding: 0px 4px;"
+                    f"font-size: 8px; font-weight: 600; color: {col};"
+                    f" border: 1px solid {col}; border-radius: 3px; padding: 0px 3px;"
                     " background: transparent;"
                 )
                 meta_layout.addWidget(chip)
@@ -352,7 +506,7 @@ class SystemNotification(QWidget):
     def display_message(
         self, message: list, *, context: dict | None = None, silent: bool = False
     ) -> None:
-        """Show the reminder panel. ``silent`` skips the sound (login popups)."""
+        """Show the compact centered reminder card. ``silent`` skips the sound."""
         entries = [
             self._normalize_entry(item)
             for item in (message or [])
@@ -372,14 +526,16 @@ class SystemNotification(QWidget):
             low_e = bool(context.get("low_energy", False))
             banner = format_context_banner(ctx_name, w_i, w_u, low_energy=low_e)
             sug_count = sum(
-                1 for _, _, m in entries if not m.get("goal_name") and m.get("suggested_goal_name")
+                1
+                for _, _, m in entries
+                if not m.get("goal_name") and m.get("suggested_goal_name")
             )
             if sug_count:
                 banner += f"  ·  {sug_count} pending goal"
             ctx_color = CONTEXT_COLORS.get(ctx_name, "#22c55e")
             self.context_strip.setText(banner)
             self.context_strip.setStyleSheet(
-                f"font-size: 11px; font-weight: 700; color: {ctx_color};"
+                f"font-size: 10px; font-weight: 700; color: {ctx_color};"
             )
             self.context_strip.setVisible(True)
         else:
@@ -416,6 +572,10 @@ class SystemNotification(QWidget):
         return None
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            event.accept()
+            return
         if event.key() == Qt.Key.Key_C and not (
             event.modifiers()
             & (
@@ -438,7 +598,13 @@ class SystemNotification(QWidget):
         """Let the controller persist per-task snoozes."""
         self._snooze_callback = callback
 
-    def _snooze_selected(self, *, hours: float | None = None, tomorrow: bool = False, indefinite: bool = False) -> None:
+    def _snooze_selected(
+        self,
+        *,
+        hours: float | None = None,
+        tomorrow: bool = False,
+        indefinite: bool = False,
+    ) -> None:
         """Snooze the selected task so the notifier stops showing it."""
         from datetime import datetime, timedelta
 
@@ -486,6 +652,7 @@ class SystemNotification(QWidget):
         if self.task_rows:
             # Keep the next task ready for another C press.
             self.task_rows[0].setChecked(True)
+            self._center_window()
         else:
             self.reason_label.setText("")
             self.reason_label.setVisible(False)

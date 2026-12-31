@@ -460,20 +460,23 @@ def test_saved_toast_is_non_modal_and_auto_dismisses(monkeypatch):
     host.show()
 
     timers = []
-    monkeypatch.setattr(
-        toast_mod.QTimer,
-        "singleShot",
-        staticmethod(lambda ms, callback: timers.append((ms, callback))),
-    )
+    real_start = toast_mod.QTimer.start
+
+    def capture_start(timer, ms=0):
+        timers.append((timer, ms))
+        return real_start(timer, ms)
+
+    monkeypatch.setattr(toast_mod.QTimer, "start", capture_start)
     toast = show_saved_toast(host)
     assert toast.isVisible()
     assert "Settings saved" in "\n".join(
         child.text() for child in toast.findChildren(QLabel)
     )
-    assert len(timers) == 1 and timers[0][0] > 0
-    timers[0][1]()  # timer fires
+    assert len(timers) == 1 and timers[0][1] > 0
+    timers[0][0].timeout.emit()  # timer fires
     app.processEvents()
-    assert not isValid(toast)
+    assert not toast.isVisible()
+    assert not isValid(toast) or toast._closing
 
 
 def test_web_search_setting_lives_in_general_settings(main_win, monkeypatch):

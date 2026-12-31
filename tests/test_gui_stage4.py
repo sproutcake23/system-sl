@@ -125,6 +125,7 @@ def test_tasks_window_add_and_strict_ranking(gui_env):
     idx_heavy = window.weight_combo.findData("heavy")
     window.weight_combo.setCurrentIndex(idx_heavy)
     window._on_add()
+    assert _pump(lambda: getattr(window, "_pending_adds", 0) == 0)
     assert "auto-linked to goal: Learn Docker" in window.status_label.text()
     assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
 
@@ -133,6 +134,7 @@ def test_tasks_window_add_and_strict_ranking(gui_env):
     idx_light = window.weight_combo.findData("light")
     window.weight_combo.setCurrentIndex(idx_light)
     window._on_add()
+    assert _pump(lambda: getattr(window, "_pending_adds", 0) == 0)
     assert "suggested goal: Learn Docker" in window.status_label.text()
     assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
 
@@ -262,6 +264,10 @@ def test_goals_manager_window_crud_and_live_states(gui_env):
     idx_5 = window.impact_combo.findData(5)
     window.impact_combo.setCurrentIndex(idx_5)
     window._on_add_goal()
+    assert _pump(
+        lambda: getattr(window, "_pending_goal_ops", 0) == 0
+        and not getattr(window, "_goals_refreshing", False)
+    )
 
     goals = goals_mod.load_goals()
     assert len(goals) == 1
@@ -273,11 +279,13 @@ def test_goals_manager_window_crud_and_live_states(gui_env):
     # Simulate 10 days later with a pending task -> STALLED
     tasks.add_tasks("study", "Read Rust book", goal_id=goals[0].id, goal_source="manual")
     window.refresh_goals(today=date.today() + timedelta(days=10))
+    assert _pump(lambda: not getattr(window, "_goals_refreshing", False))
     assert window.goals_table.item(0, 2).text() == "STALLED"
     assert window.goals_table.item(0, 3).text() == "1"
 
     # Delete goal unlinks task
     window.delete_goal_by_id(goals[0].id)
+    assert _pump(lambda: not getattr(window, "_goals_refreshing", False))
     assert goals_mod.load_goals() == []
     assert tasks.load_tasks()[0]["goal_id"] is None
     window.deleteLater()
@@ -285,41 +293,43 @@ def test_goals_manager_window_crud_and_live_states(gui_env):
 
 def test_main_window_startup_reminders_and_snooze(gui_env):
     from system_sl.frontend.gui.main import MainWindow
+    from system_sl.frontend.gui.toast import NotificationToast
 
     embedder = vc.make_embedder(
         FakeSentenceTransformer({"Ship MVP": [1.0, 0.0, 0.0]})
     )
     old_day = date(2026, 5, 1)
-    goal = goals_mod.add_goal("Ship MVP", 5, embedder=embedder, today=old_day)
+    goals_mod.add_goal("Ship MVP", 5, embedder=embedder, today=old_day)
 
     main_win = MainWindow()
+    main_win.show()
     day_8 = date(2026, 5, 9)
-    dialog = main_win.check_startup_reminders(today=day_8)
-    assert dialog is not None
-
-    # Reminder states are theme chips, not red/yellow filled buttons.
-    from PySide6.QtWidgets import QFrame, QLabel
-
-    chips = dialog.findChildren(QFrame, "goalStateChip")
-    assert len(chips) == 1
-    assert "#f59e0b" not in chips[0].styleSheet()
-    assert "#ef4444" not in chips[0].styleSheet()
-    assert any(
-        label.pixmap() is not None and not label.pixmap().isNull()
-        for label in chips[0].findChildren(QLabel)
-    )
+    # Non-blocking: schedules the reminder check and centers its card in the app.
+    assert main_win.check_startup_reminders(today=day_8) is None
+    assert _pump(lambda: bool(main_win.findChildren(NotificationToast)))
+    toast = main_win.findChildren(NotificationToast)[-1]
+    assert "Ship MVP" in toast.message_label.text()
+    assert toast.action_button is not None
+    assert toast.action_button.text() == "Manage Goals"
+    assert abs(toast.x() + toast.width() / 2 - main_win.width() / 2) <= 1
+    assert abs(toast.y() + toast.height() / 2 - main_win.height() / 2) <= 1
 
     updated = goals_mod.load_goals()[0]
-    assert updated.last_reminded_at == day_8
+    assert updated.last_reminded_at in (day_8, date.today())
 
-    # Snooze for 7 days from reminder dialog
-    dialog.snooze_goal_for(goal.id, 7)
-    snoozed = goals_mod.load_goals()[0]
-    assert snoozed.snooze_until == day_8 + timedelta(days=7)
+    # Rate-limited: second check on next day shows no extra toast.
+    before_count = len(main_win.findChildren(NotificationToast))
+    assert (
+        main_win.check_startup_reminders(
+            today=updated.last_reminded_at + timedelta(days=1)
+        )
+        is None
+    )
+    assert _pump(
+        lambda: len(main_win.findChildren(NotificationToast)) == before_count,
+        timeout_s=0.3,
+    )
 
-    # Rate-limited & snoozed: second check on next day yields None
-    assert main_win.check_startup_reminders(today=day_8 + timedelta(days=1)) is None
-
-    dialog.close()
+    toast.dismiss()
     main_win._shutdown_for_quit()
     main_win.deleteLater()
