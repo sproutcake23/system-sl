@@ -29,6 +29,7 @@ def build_system_prompt(
         "- Add a goal via `add_goal`, and propose renaming/re-impacting via `update_goal`.",
         "- Propose deleting a goal via `remove_goal`, and snooze reminders via `snooze_goal`.",
         "- Propose multiple goals at once from an uploaded document via `propose_goals_batch`.",
+        "- List, read, write and edit files in the Player's knowledge folder via `knowledge_list`, `knowledge_read`, `knowledge_write` and `knowledge_edit`.",
     ]
     if web_search_enabled:
         bullets.append("- Search the live web for current, external facts via `web_search`.")
@@ -46,6 +47,7 @@ def build_system_prompt(
         "- Only call `read_persona`, `load_tasks`, `load_completed_tasks` or `load_goals` when the Player asks about them, when the CONTEXT block is not enough to answer accurately, or right after you changed something.",
         '- Never call them to "get oriented". Every tool call is a round trip the Player waits for, and the CONTEXT block makes them unnecessary.',
         "- Call `load_goals` when you need exact goal ids, goal health, pending counts, or to verify a goal change.",
+        "- The knowledge tools can only access the single knowledge folder (notes, daily chat summaries and the index). Use paths relative to it, read a file before editing, prefer `knowledge_edit` for small changes, and never try to access files outside that folder.",
     ]
     if web_search_enabled:
         policy.extend(

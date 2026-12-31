@@ -767,6 +767,57 @@ def read_persona() -> Any:
     return summarize_persona(load_data(get_tasks_file_path("persona.json")))
 
 
+def _knowledge_call(method: str, *args):
+    from system_sl.knowledge.workspace import KnowledgeWorkspace, WorkspaceError
+
+    try:
+        return getattr(KnowledgeWorkspace(), method)(*args)
+    except WorkspaceError as exc:
+        return f"Error: {exc}"
+    except OSError as exc:
+        return f"Error: {exc}"
+
+
+@tool
+def knowledge_list(path: str = "") -> str:
+    """List files in the knowledge folder (or one of its subfolders).
+
+    The knowledge folder holds the Player's visited-link notes, daily chat
+    summaries and index. Paths are relative to that folder.
+    """
+    return _knowledge_call("list_files", path)
+
+
+@tool
+def knowledge_read(path: str) -> str:
+    """Read one UTF-8 text file from the knowledge folder.
+
+    Pass a path relative to the knowledge folder (for example
+    ``notes/example.md`` or ``index.md``).
+    """
+    return _knowledge_call("read", path)
+
+
+@tool
+def knowledge_write(path: str, content: str) -> str:
+    """Create or overwrite one text file inside the knowledge folder.
+
+    Use for new files or a full rewrite. For a small change to an existing
+    file, prefer `knowledge_edit`. Paths are relative to the knowledge folder.
+    """
+    return _knowledge_call("write", path, content)
+
+
+@tool
+def knowledge_edit(path: str, old: str, new: str) -> str:
+    """Replace one exact piece of text in a knowledge-folder file.
+
+    `old` must match exactly once in the file; include surrounding context if
+    it could appear more than once. Paths are relative to the knowledge folder.
+    """
+    return _knowledge_call("edit", path, old, new)
+
+
 @tool
 def web_search(query: str) -> str:
     """Search the live web for current, external facts.
@@ -856,6 +907,10 @@ SYSTEM_TOOLS = [
     snooze_goal,
     propose_goals_batch,
     read_persona,
+    knowledge_list,
+    knowledge_read,
+    knowledge_write,
+    knowledge_edit,
 ]
 
 
