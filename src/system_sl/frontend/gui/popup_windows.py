@@ -2630,6 +2630,7 @@ class GoalsManagerWindow(QWidget):
         self.impact_combo = _make_impact_combo(3)
 
         self.add_goal_button = QPushButton()
+        self.add_goal_button.setObjectName("confirmPrimary")
         self.add_goal_button.setIcon(get_icon("add"))
         self.add_goal_button.setText("Add Goal")
         self.add_goal_button.clicked.connect(self._on_add_goal)
@@ -3288,6 +3289,7 @@ class BatchProposalDialog(QDialog):
 
         # Custom buttons instead of QDialogButtonBox for non-modal behavior
         self.ok_btn = QPushButton()
+        self.ok_btn.setObjectName("confirmPrimary")
         self.ok_btn.setIcon(get_icon("confirm_add"))
         self.ok_btn.setText("Add Selected Tasks")
         self.ok_btn.clicked.connect(self._on_accept)
@@ -3531,6 +3533,7 @@ class GoalBatchProposalDialog(QDialog):
         btn_row.addStretch(1)
 
         self.ok_btn = QPushButton()
+        self.ok_btn.setObjectName("confirmPrimary")
         self.ok_btn.setIcon(get_icon("confirm_add"))
         self.ok_btn.setText("Add Selected Goals")
         self.ok_btn.clicked.connect(self._on_accept)
