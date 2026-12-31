@@ -1478,6 +1478,7 @@ class ChatPanel(QWidget):
     settings_requested = Signal()
     busy_changed = Signal(bool)
     goals_changed = Signal()
+    tasks_changed = Signal()
     # Emitted when the tab's conversation changes, so the tab bar can follow
     # the title and remember the thread id in the saved session.
     conversation_titled = Signal(str)
@@ -1961,7 +1962,30 @@ class ChatPanel(QWidget):
 
         # The local-server scan is a background worker; the dropdown is filled
         # on first show (or as soon as a result arrives).
+        self._docked = False
         self._start_discovery()
+
+    def set_docked(self, docked: bool) -> None:
+        """Compact layout for the persistent right-hand Agent dock."""
+        self._docked = bool(docked)
+        if self._docked:
+            self.input_box.setPlaceholderText("Ask, search, or add a task...")
+            self.default_model_btn.setVisible(False)
+            self.model_combo.setMinimumWidth(100)
+            self.history_combo.setMinimumWidth(90)
+            self.history_combo.setMaximumWidth(130)
+            self.attach_btn.setFixedWidth(30)
+            self.web_btn.setFixedWidth(30)
+            self.research_btn.setFixedWidth(30)
+            self.web_btn.setToolTip("Toggle live web search (pinned beside input)")
+        else:
+            self.input_box.setPlaceholderText("Ask anything...")
+            self.model_combo.setMinimumWidth(140)
+            self.history_combo.setMinimumWidth(120)
+            self.history_combo.setMaximumWidth(220)
+            self.attach_btn.setFixedWidth(36)
+            self.web_btn.setFixedWidth(36)
+            self.research_btn.setFixedWidth(36)
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().showEvent(event)
@@ -4628,6 +4652,7 @@ class ChatPanel(QWidget):
                         self._append_confirmation, f'Added "{title}" to {category}.'
                     )
                     self._record_task_confirmation(added=[(title, category)], session=session)
+                    self.tasks_changed.emit()
 
         self._show_next_proposal()
 
@@ -4935,6 +4960,7 @@ class ChatPanel(QWidget):
             self._show_after_turn(
                 self._append_confirmation, f"Added {added} task(s) from document."
             )
+            self.tasks_changed.emit()
         # One summarizing note for the whole batch: which were added, which
         # were skipped in the dialog, and which failed (duplicates, save errors).
         self._record_task_confirmation(
