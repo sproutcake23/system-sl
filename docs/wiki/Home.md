@@ -26,5 +26,4 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 - [Command-Line Flags](Command-Line-Flags)
 - [Background Service](Background-Service)
 - [ActivityWatch Tracking](ActivityWatch)
-- [Knowledge Notes](Knowledge-Notes)
 - [Building and Releasing](Building-and-Releasing)
