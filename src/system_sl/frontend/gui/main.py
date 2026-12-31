@@ -266,12 +266,15 @@ class _ActivitySupportWorker(QObject):
         self.finished.emit(support, status)
 
 
-SIDEBAR_BUTTON_SIZE = 34
+SIDEBAR_BUTTON_SIZE = 36
 SIDEBAR_RAIL_RIGHT_MARGIN = 4
-SIDEBAR_VERTICAL_MARGIN = 9
+SIDEBAR_VERTICAL_MARGIN = 10
 SIDEBAR_SPACING = 10
 SETTINGS_SECTION_GAP = 12
 UNCONSTRAINED_WIDTH = 16777215  # QWIDGETSIZE_MAX
+RAIL_COLLAPSED_WIDTH = 52
+RAIL_EXPANDED_WIDTH = 196
+PANEL_RADIUS = 14
 
 
 def _clean_aw_url(raw: str) -> str | None:
@@ -471,6 +474,8 @@ class MainWindow(QMainWindow):
 
         self.agent_dock = QFrame()
         self.agent_dock.setObjectName("agentDock")
+        self.agent_dock.setMinimumWidth(280)
+        self.agent_dock.setMaximumWidth(440)
         dock_layout = QVBoxLayout(self.agent_dock)
         dock_layout.setContentsMargins(0, 0, 0, 0)
         dock_layout.setSpacing(0)
@@ -495,6 +500,7 @@ class MainWindow(QMainWindow):
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, main_container)
         self.splitter.setObjectName("mainSplitter")
+        self.splitter.setHandleWidth(5)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self.tab_workspace)
         self.splitter.addWidget(self.agent_dock)
@@ -1043,7 +1049,7 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if not hasattr(self, "agent_dock"):
             return
-        if self.width() < 1000:
+        if self.width() < 960:
             if not self.agent_dock.isHidden():
                 self._dock_was_visible_before_narrow = not self._agent_dock_user_collapsed
                 self.agent_dock.setHidden(True)
@@ -1931,9 +1937,7 @@ class MainWindow(QMainWindow):
                 SIDEBAR_RAIL_RIGHT_MARGIN
                 + self.tab_workspace.layout().contentsMargins().left()
             )
-            collapsed_width = (
-                left_margin + SIDEBAR_BUTTON_SIZE + SIDEBAR_RAIL_RIGHT_MARGIN
-            )
+            collapsed_width = RAIL_COLLAPSED_WIDTH
             self._sidebar_layout.setContentsMargins(
                 left_margin,
                 SIDEBAR_VERTICAL_MARGIN,
@@ -1962,10 +1966,10 @@ class MainWindow(QMainWindow):
 
             def _finish() -> None:
                 self._sidebar.setMinimumWidth(0)
-                self._sidebar.setMaximumWidth(UNCONSTRAINED_WIDTH)
+                self._sidebar.setMaximumWidth(RAIL_EXPANDED_WIDTH)
 
             if self.isVisible() and motion_enabled(self.settings):
-                expanded_width = max(220, self._sidebar.width())
+                expanded_width = max(RAIL_EXPANDED_WIDTH, self._sidebar.width())
                 self._sidebar.setMinimumWidth(self._sidebar.width())
                 self._sidebar.setMaximumWidth(expanded_width)
                 animate_width(self._sidebar, expanded_width, _finish)
