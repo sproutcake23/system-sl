@@ -392,6 +392,39 @@ def test_deadline_clock_pill_states():
     )
 
 
+@pytest.mark.parametrize("mode", ["dark", "system", "light", "dynamic"])
+def test_full_four_mode_contrast_and_luminance_matrix(wallust, mode):
+    """Single matrix covering all 4 modes, including Dynamic wallust tokens."""
+    from system_sl.frontend.gui.theme import _qcolor, derive_tokens, get_tokens_for_mode
+    from system_sl.utils import wallust_theme as wt
+
+    if mode == "dynamic":
+        palette = {key: "#101418" for key in wt.PALETTE_KEYS}
+        palette.update(
+            {f"color{i}": "#f5d90a" for i in range(1, 7)}, foreground="#f5d90a"
+        )
+        tokens = wt.palette_to_tokens(palette)
+    else:
+        tokens = get_tokens_for_mode(mode)
+    t = derive_tokens(tokens)
+    dark = _qcolor(t, "sys_color_background").lightness() < 128
+    ink = _qcolor(t, "sys_color_text_main").name()
+    caption = _qcolor(t, "sys_color_text_muted").name()
+    cta_ink = _qcolor(t, "sys_color_on_accent_cta").name()
+    cta = _qcolor(t, "sys_color_accent_cta").name()
+    for bg_key in ("sys_color_surface", "sys_color_glass", "sys_color_interactive"):
+        assert wt._contrast(ink, _qcolor(t, bg_key).name()) >= 4.5, (mode, bg_key)
+    assert wt._contrast(caption, _qcolor(t, "sys_color_surface").name()) >= 3.0, mode
+    assert wt._contrast(cta_ink, cta) >= 4.5, mode
+    assert wt._contrast(
+        _qcolor(t, "sys_color_on_primary").name(),
+        _qcolor(t, "sys_color_primary").name(),
+    ) >= 4.5, mode
+    for glass_key in ("sys_color_glass", "sys_color_glass_raised"):
+        lum = _composite_glass_luminance(t[glass_key], t["sys_color_ambient_b"])
+        assert (lum <= 0.18) if dark else (lum >= 0.72), (mode, glass_key, lum)
+
+
 @pytest.mark.parametrize("accent", ["#ff2d95", "#f5d90a", "#9b9b9b"])
 def test_contrast_matrix_dynamic_extreme_accents(wallust, accent):
     from system_sl.frontend.gui.theme import _qcolor, derive_tokens
