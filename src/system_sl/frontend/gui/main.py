@@ -460,6 +460,8 @@ class MainWindow(QMainWindow):
         self.tab_workspace = TabWorkspace(self._create_tab_page, self)
         self.tab_workspace.tabs.currentChanged.connect(self._sync_sidebar_active)
         self._sync_sidebar_active()
+        # Connect Agent toggle on tab bar
+        self.tab_workspace._tab_bar.agentToggled.connect(self._toggle_agent_dock)
         self.agent_dock_panel = self._create_tab_page(AGENT)
         self.agent_dock_panel.setObjectName("agentDockPanel")
         self.agent_dock_panel.set_docked(True)
@@ -987,9 +989,41 @@ class MainWindow(QMainWindow):
             self.tab_workspace.open_or_focus(TASKS)
 
     def _new_agent_tab(self) -> None:
-        """Focus the persistent Agent dock (v1 split-pane layout)."""
+        """Reopen a closed feature tab, or focus the persistent Agent dock.
+
+        Non-blocking: never opens a modal menu (would freeze offscreen tests and
+        Ctrl+T shortcuts).
+        """
+        if self.tab_workspace._recently_closed:
+            self._reopen_closed_tab()
+        else:
+            self._focus_agent_dock()
+
+    def _reopen_closed_tab(self) -> None:
+        """Reopen the most recently closed tab."""
+        recently_closed = self.tab_workspace._recently_closed
+        if recently_closed:
+            entry = recently_closed.pop()
+            self.tab_workspace._restore_entry(entry, detached=bool(entry.get("detached")))
+
+    def _new_chat_in_dock(self) -> None:
+        """Create a fresh chat conversation in the Agent dock."""
         if self._agent_dock_user_collapsed:
             self._agent_dock_user_collapsed = False
+            self.settings.setValue("agent_dock_collapsed", False)
+            self.settings.sync()
+        self.agent_dock.setHidden(False)
+        self._apply_splitter_sizes()
+        self.settings.setValue("agent_dock_collapsed", False)
+        self.settings.sync()
+        self.agent_dock_panel._open_thread("")
+
+    def _focus_agent_dock(self) -> None:
+        """Focus the Agent dock and its input box."""
+        if self._agent_dock_user_collapsed:
+            self._agent_dock_user_collapsed = False
+            self.settings.setValue("agent_dock_collapsed", False)
+            self.settings.sync()
         self.agent_dock.setHidden(False)
         self._apply_splitter_sizes()
         self.settings.setValue("agent_dock_collapsed", False)
