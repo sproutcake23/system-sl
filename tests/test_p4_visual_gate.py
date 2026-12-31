@@ -119,10 +119,7 @@ def _mode_tokens(mode: str) -> dict:
 def test_four_mode_visual_regression_gate(visual_main_win, mode):
     from PySide6.QtGui import QColor
 
-    from system_sl.frontend.gui.main import (
-        SIDEBAR_BUTTON_SIZE,
-        SIDEBAR_RAIL_RIGHT_MARGIN,
-    )
+    from system_sl.frontend.gui.main import RAIL_COLLAPSED_WIDTH
     from system_sl.frontend.gui.tab_workspace import ACTIVITY, GOALS, INTEL, TASKS
     from system_sl.frontend.gui.theme import apply_theme, get_stylesheet
 
@@ -183,13 +180,8 @@ def test_four_mode_visual_regression_gate(visual_main_win, mode):
     # (c) Collapsed sidebar matches expected rail width (~42px).
     if not win.sidebar_collapsed:
         win._toggle_sidebar()
-    expected = (
-        SIDEBAR_RAIL_RIGHT_MARGIN
-        + win.tab_workspace.layout().contentsMargins().left()
-        + SIDEBAR_BUTTON_SIZE
-        + SIDEBAR_RAIL_RIGHT_MARGIN
-    )
-    assert 34 <= expected <= 48
+    expected = RAIL_COLLAPSED_WIDTH
+    assert 44 <= expected <= 60
     assert _pump(lambda: win._sidebar.width() == expected, 2.0), (
         mode,
         win._sidebar.width(),
