@@ -42,6 +42,10 @@ class _NotificationWorker(QObject):
     finished = Signal(list)
     failed = Signal(str)
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.ranking_meta: dict | None = None
+
     def run(self) -> None:
         global run_prioritization
         if run_prioritization is None:
@@ -51,8 +55,21 @@ class _NotificationWorker(QObject):
 
             run_prioritization = _run_prioritization
         try:
-            run_prioritization(display=False)
-            tasks = _fetch_topn_tasks()
+            result = run_prioritization(display=False)
+            if isinstance(result, dict) and result.get("all_tasks_ranked"):
+                self.ranking_meta = {
+                    "context": result.get("context", "growth"),
+                    "importance_weight": float(result.get("importance_weight", 0.6)),
+                    "urgency_weight": float(result.get("urgency_weight", 0.4)),
+                    "low_energy": bool(result.get("low_energy", False)),
+                }
+            if get_topn_tasks is None and get_topn_task is None:
+                if isinstance(result, dict) and result.get("all_tasks_ranked"):
+                    tasks = list(result["all_tasks_ranked"][:3])
+                else:
+                    tasks = _fetch_topn_tasks()
+            else:
+                tasks = _fetch_topn_tasks()
         except Exception as e:
             self.failed.emit(f"{type(e).__name__}: {e}")
             return
@@ -140,7 +157,11 @@ class BackgroundServiceController(QObject):
             summary = combine_messages(issues)
             log.warning("Data file problems: %s", summary)
         if len(tasks) > 0:
-            self.view.display_message(tasks)
+            meta = getattr(self._worker, "ranking_meta", None) if self._worker else None
+            try:
+                self.view.display_message(tasks, context=meta)
+            except TypeError:
+                self.view.display_message(tasks)
         else:
             hide = getattr(self.view, "hide", None)
             if hide is not None:

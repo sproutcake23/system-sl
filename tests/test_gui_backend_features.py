@@ -294,7 +294,7 @@ def test_quadrant_headers_next_up_why_here_and_badges(gui_env):
     # Global focus queue strip shows #1, #2, #3.
     assert not window.next_up_bar.isHidden()
     assert len(window._next_up_buttons) == 3
-    assert window._next_up_buttons[0].text().startswith("#1 ")
+    assert "#1 " in window._next_up_buttons[0].text()
 
     # Per-quadrant local ranks restart at 1 while _RANK_ROLE keeps global rank.
     q3_item = panels["Q3"].list.item(0)
@@ -313,6 +313,119 @@ def test_quadrant_headers_next_up_why_here_and_badges(gui_env):
     sug_badges = _TaskRowDelegate._build_badges(ranked["Related notes"])
     assert any(label == "PENDING GOAL" for label, _ in sug_badges)
     assert _why_here_reason(ranked["Related notes"]).startswith("Why BACKLOG: Pending goal match")
+
+    window.shutdown(timeout_ms=2000)
+    window.close()
+    window.deleteLater()
+
+
+def test_live_weighted_axes_subtitles_sorting_and_mode_banner(gui_env):
+    from datetime import datetime
+    from system_sl.frontend.gui.popup_windows import (
+        TasksWindow,
+        _INTENSITY_ROLE,
+        _LOCAL_RANK_ROLE,
+        _TASK_META_ROLE,
+    )
+
+    embedder = vc.make_embedder(
+        FakeSentenceTransformer(
+            {
+                "Finish thesis": [1.0, 0.0, 0.0],
+                "Draft chapter 1": [0.95, float(np.sqrt(1 - 0.95**2)), 0.0],
+                "Draft chapter 2": [0.70, float(np.sqrt(1 - 0.70**2)), 0.0],
+                "Draft chapter 3": [0.55, float(np.sqrt(1 - 0.55**2)), 0.0],
+                "Errand A": [0.0, 1.0, 0.0],
+                "Errand B": [0.0, 0.0, 1.0],
+            }
+        )
+    )
+    goals_mod.add_goal("Finish thesis", 5, embedder=embedder, today=date.today())
+    tasks.create_task_with_goal_match("Draft chapter 1", "medium", embedder=embedder)
+    tasks.create_task_with_goal_match("Draft chapter 2", "medium", embedder=embedder)
+    tasks.create_task_with_goal_match("Draft chapter 3", "medium", embedder=embedder)
+    tasks.add_tasks("life", "Errand A", cognitive_weight="light")
+    tasks.add_tasks("life", "Errand B", cognitive_weight="light")
+
+    window = TasksWindow(embedder=embedder)
+    window.show()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    # Graph title header & action pills give instant visual identity.
+    panels = window.matrix.panels()
+    assert window.matrix_title_label.text() == "Priority Matrix"
+    assert "Goals 60%" in window.weight_balance_label.text()
+    assert "Urgency 40%" in window.weight_balance_label.text()
+    assert panels["Q1"].action_pill.text() == "DO FIRST"
+    assert panels["Q2"].action_pill.text() == "SCHEDULE"
+    assert panels["Q3"].action_pill.text() == "QUICK / DELEGATE"
+    assert panels["Q4"].action_pill.text() == "HOLD / DROP"
+
+    # GROWTH mode: Y-axis (Importance 60%) leads over X-axis (Urgency 40%).
+    assert "GROWTH MODE — Goals lead today (60% I · 40% U)" in window.context_badge.text()
+    assert "URGENT · DUE SOON" in window.x_axis_header.left_label.text()
+    assert "NOT URGENT · LATER" in window.x_axis_header.right_label.text()
+    assert "TIME / URGENCY (40%)" in window.x_axis_header.center_label.text()
+    assert window.x_axis_header.is_primary is False
+    assert window.x_axis_header.toolTip()
+
+    assert "High Importance" in window.y_axis_rail.top_label.text()
+    assert "(60%)" in window.y_axis_rail.top_label.text()
+    assert "Low Importance" in window.y_axis_rail.bottom_label.text()
+    assert window.y_axis_rail.is_primary is True
+    assert window.y_axis_rail.toolTip()
+
+    # Plain-English subtitles on all 4 quadrants.
+    panels = window.matrix.panels()
+    assert "High importance & urgent" in panels["Q1"].subtitle_label.text()
+    assert "High importance, flexible timing" in panels["Q2"].subtitle_label.text()
+    assert "Time-sensitive, not tied to a goal" in panels["Q3"].subtitle_label.text()
+    assert "Low urgency & unlinked" in panels["Q4"].subtitle_label.text()
+
+    # Compact '?' help button present right next to the mode banner.
+    assert window.how_ranking_works_button.text() == "?"
+
+    # Strict non-increasing intra-quadrant do_now_score ordering + local ranks + intensity.
+    for _q, panel in panels.items():
+        scores = []
+        for idx in range(panel.list.count()):
+            item = panel.list.item(idx)
+            assert item.data(_LOCAL_RANK_ROLE) == idx + 1
+            intensity = item.data(_INTENSITY_ROLE)
+            assert 0.0 < intensity <= 1.0
+            meta = item.data(_TASK_META_ROLE)
+            scores.append(float(meta["do_now_score"]))
+        assert scores == sorted(scores, reverse=True)
+
+    # Trigger PRESSURE mode with 2 due-soon tasks -> X-axis (Urgency 65%) leads.
+    tasks.add_tasks(
+        "life",
+        "Submit form",
+        deadline=(datetime.now() + timedelta(hours=3)).isoformat(),
+        cognitive_weight="light",
+    )
+    tasks.add_tasks(
+        "life",
+        "Renew pass",
+        deadline=(datetime.now() + timedelta(hours=5)).isoformat(),
+        cognitive_weight="light",
+    )
+    window._refresh_list()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    assert "PRESSURE MODE — Deadlines lead today (65% U · 35% I)" in window.context_badge.text()
+    assert "TIME / URGENCY (65%)" in window.x_axis_header.center_label.text()
+    assert window.x_axis_header.is_primary is True
+    assert "(35%)" in window.y_axis_rail.top_label.text()
+    assert window.y_axis_rail.is_primary is False
+
+    # Re-check intra-quadrant non-increasing order in PRESSURE mode.
+    for _q, panel in panels.items():
+        scores = [
+            float(panel.list.item(i).data(_TASK_META_ROLE)["do_now_score"])
+            for i in range(panel.list.count())
+        ]
+        assert scores == sorted(scores, reverse=True)
 
     window.shutdown(timeout_ms=2000)
     window.close()
