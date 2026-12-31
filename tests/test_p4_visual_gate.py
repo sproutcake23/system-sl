@@ -128,8 +128,12 @@ def test_four_mode_visual_regression_gate(visual_main_win, mode):
 
     win = visual_main_win
     app = QApplication.instance()
-    # Wide enough that the Agent dock is not auto-collapsed by resizeEvent.
+    # Wide enough for the split pane; explicitly ensure the dock is expanded
+    # so its rendered pixels can be inspected regardless of prior test state.
     win.resize(1200, 800)
+    app.processEvents()
+    if win.agent_dock.isHidden():
+        win._new_agent_tab()
     app.processEvents()
     assert not win.agent_dock.isHidden()
     tokens = _mode_tokens(mode)
