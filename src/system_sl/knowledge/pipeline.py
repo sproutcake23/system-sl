@@ -27,7 +27,7 @@ import os
 import re
 import tempfile
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 from urllib.parse import urlsplit
@@ -119,10 +119,11 @@ def _load_state(state_path: Path) -> dict:
         if isinstance(data, dict):
             data.setdefault("links", {})
             data.setdefault("notes", {})
+            data.setdefault("chats", {})
             return data
     except Exception:
         pass
-    return {"version": 1, "links": {}, "notes": {}}
+    return {"version": 1, "links": {}, "notes": {}, "chats": {}}
 
 
 def _save_state(state_path: Path, state: dict) -> None:
@@ -632,3 +633,269 @@ def process_links(
     results["index_path"] = str(_write_index(directory, state, now=now))
     results["cancelled"] = cancelled
     return results
+
+
+# =============================================================================
+# DAILY CHAT SUMMARIES
+# =============================================================================
+
+MAX_CHAT_TRANSCRIPT_CHARS = 24000
+
+CHAT_SUMMARY_PROMPT = """You are writing a daily summary of one day's chats with a personal AI assistant (the SYSTEM (Player's task/goal coach)).
+
+Write ONLY the Markdown body (no title, no front matter), in clear plain language, with exactly these sections:
+
+## Summary
+A short paragraph on what the Player worked on / talked about that day.
+
+## Decisions and progress
+Bullet points: decisions made, tasks or goals added/changed/completed, plans agreed.
+
+## Tasks and goals mentioned
+Bullet points naming every task or goal mentioned, with what was said about it in one short line each. Write "- None mentioned." if there were none.
+
+## Open threads
+Bullet points: questions left open, things to follow up tomorrow. Write "- Nothing left open." if everything was resolved.
+
+Do not invent anything that is not in the transcript. The transcript is the Player's own conversation, not untrusted web content.
+
+DATE: {day}
+
+CONVERSATIONS: {titles}
+
+TRANSCRIPT:
+{transcript}
+"""
+
+
+def _local_day_of(value: object) -> date | None:
+    """Local calendar day of an ISO timestamp from the conversation index."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone().date()
+
+
+def _chat_transcript(messages, *, cap: int = MAX_CHAT_TRANSCRIPT_CHARS) -> tuple[str, int]:
+    """Render Player/SYSTEM turns only; tool traffic and app notes are skipped."""
+    try:
+        from system_sl.chatbot.transcript import ASSISTANT, USER, Transcript
+
+        transcript = Transcript.from_history(list(messages or []))
+        lines: list[str] = []
+        count = 0
+        for message in transcript.messages:
+            if message.role not in (USER, ASSISTANT):
+                continue
+            text = " ".join(str(message.text or "").split())
+            if not text:
+                continue
+            speaker = "Player" if message.role == USER else "SYSTEM"
+            lines.append(f"{speaker}: {text[:2000]}")
+            count += 1
+    except Exception:
+        logger.debug("chat transcript rendering failed", exc_info=True)
+        return "", 0
+    rendered = "\n".join(lines)
+    if len(rendered) > cap:
+        rendered = rendered[:cap] + "\n…(transcript truncated)"
+    return rendered, count
+
+
+def _chat_fallback_body(day_iso: str, sections: list[tuple[str, str]]) -> str:
+    lines = [f"# Chat summary — {day_iso}", "", "## Summary", ""]
+    lines.append(
+        "No model was available to summarize this day; the first message of "
+        "each conversation is kept below so the day is still reviewable."
+    )
+    lines.extend(["", "## Conversations", ""])
+    for title, first in sections:
+        lines.append(f"- **{title}** — {first}" if first else f"- **{title}**")
+    lines.extend(["", "## Decisions and progress", "", "- (see conversations above)", ""])
+    lines.extend(["## Tasks and goals mentioned", "", "- (see conversations above)", ""])
+    lines.extend(["## Open threads", "", "- (see conversations above)", ""])
+    return "\n".join(lines)
+
+
+def process_chats(
+    *,
+    day: date | str | None = None,
+    knowledge_dir: str | Path | None = None,
+    allow_remote: bool = False,
+    llm_invoke: Callable[[str], str] | None = None,
+    cancel_event: threading.Event | None = None,
+    progress_cb: Callable[[str], None] | None = None,
+    conversations: list[dict] | None = None,
+    messages_fn: Callable[[str], object] | None = None,
+    force: bool = False,
+    now: Optional[datetime] = None,
+) -> dict:
+    """Summarize one local day's conversations into ``chats/<day>.md``.
+
+    Conversations are grouped by the local day of their last-activity
+    timestamp in the conversation index (individual messages carry no
+    timestamps), so a long-running thread is summarized on the day it was
+    last used. Returns counts plus ``path``/``written``/``skipped``.
+    """
+    now = now or datetime.now().astimezone()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if day is None:
+        target = now.date() - timedelta(days=1)
+    elif isinstance(day, str):
+        target = date.fromisoformat(day)
+    else:
+        target = day
+    day_iso = target.isoformat()
+
+    directory = Path(knowledge_dir).expanduser() if knowledge_dir else default_knowledge_dir()
+    chats_dir = directory / "chats"
+    chats_dir.mkdir(parents=True, exist_ok=True)
+    state_path = directory / ".state.json"
+    state = _load_state(state_path)
+    chats_state = state.get("chats") if isinstance(state.get("chats"), dict) else {}
+    state["chats"] = chats_state
+
+    if conversations is None:
+        try:
+            from system_sl.chatbot.memory import list_conversations
+
+            conversations = list_conversations()
+        except Exception:
+            logger.debug("could not list conversations for chat summary", exc_info=True)
+            conversations = []
+    if messages_fn is None:
+        from system_sl.chatbot.memory import load_thread_messages
+
+        messages_fn = load_thread_messages
+
+    selected = [
+        entry
+        for entry in conversations
+        if isinstance(entry, dict)
+        and entry.get("id")
+        and (
+            _local_day_of(entry.get("updated") or entry.get("created")) == target
+        )
+    ]
+
+    result = {
+        "day": day_iso,
+        "path": None,
+        "written": False,
+        "skipped": 0,
+        "conversations": len(selected),
+        "messages": 0,
+        "index_path": str(directory / "index.md"),
+        "cancelled": False,
+    }
+    if not selected:
+        result["index_path"] = str(_write_index(directory, state, now=now))
+        return result
+
+    transcript_parts: list[str] = []
+    fallback_sections: list[tuple[str, str]] = []
+    total_messages = 0
+    for entry in selected:
+        if cancel_event is not None and cancel_event.is_set():
+            result["cancelled"] = True
+            return result
+        title = str(entry.get("title") or "Untitled conversation").strip()
+        if progress_cb is not None:
+            try:
+                progress_cb(f"Summarizing chat: {title}")
+            except Exception:
+                pass
+        try:
+            messages = messages_fn(str(entry["id"]))
+        except Exception:
+            logger.debug("could not load messages for %s", entry.get("id"), exc_info=True)
+            messages = []
+        rendered, count = _chat_transcript(messages)
+        total_messages += count
+        if rendered:
+            transcript_parts.append(f"### Conversation: {title}\n{rendered}")
+        first_player = ""
+        for part in transcript_parts[-1:]:
+            for line in part.splitlines():
+                if line.startswith("Player:"):
+                    first_player = line[len("Player:") :].strip()
+                    break
+        fallback_sections.append((title, first_player[:160]))
+    result["messages"] = total_messages
+    transcript_text = "\n\n".join(transcript_parts)
+    if not transcript_text.strip():
+        result["skipped"] = len(selected)
+        result["index_path"] = str(_write_index(directory, state, now=now))
+        return result
+
+    content_hash = hashlib.sha1(transcript_text.encode("utf-8", errors="ignore")).hexdigest()
+    existing_meta = chats_state.get(day_iso) if isinstance(chats_state.get(day_iso), dict) else {}
+    note_path = chats_dir / f"{day_iso}.md"
+    if (
+        not force
+        and existing_meta.get("content_hash") == content_hash
+        and note_path.is_file()
+    ):
+        result["skipped"] = len(selected)
+        result["index_path"] = str(_write_index(directory, state, now=now))
+        return result
+
+    if llm_invoke is None:
+        llm_invoke = _resolve_note_llm(
+            allow_remote, cancel_event=cancel_event, progress_cb=progress_cb
+        )
+    body = ""
+    if llm_invoke is not None:
+        titles = ", ".join(
+            str(entry.get("title") or "Untitled") for entry in selected
+        )
+        prompt = CHAT_SUMMARY_PROMPT.format(
+            day=day_iso, titles=titles, transcript=transcript_text
+        )
+        try:
+            raw = llm_invoke(prompt)
+            if hasattr(raw, "content"):
+                raw = _message_text(raw)
+            body = str(raw or "").strip()
+            body = re.sub(r"^```(?:markdown|md)?\s*", "", body, flags=re.IGNORECASE)
+            body = re.sub(r"\s*```$", "", body)
+        except Exception:
+            logger.debug("chat summary LLM call failed; using fallback", exc_info=True)
+            body = ""
+    if len(body) < 80:
+        body = _chat_fallback_body(day_iso, fallback_sections)
+
+    created_at = str(existing_meta.get("created_at") or now.isoformat())
+    front = [
+        "---",
+        f"title: {json.dumps(f'Chat summary — {day_iso}', ensure_ascii=False)}",
+        f"day: {json.dumps(day_iso)}",
+        'type: "daily-chat"',
+        f"conversations: {len(selected)}",
+        f"messages: {total_messages}",
+        f"created_at: {json.dumps(created_at, ensure_ascii=False)}",
+        f"updated_at: {json.dumps(now.isoformat(), ensure_ascii=False)}",
+        f"content_hash: {json.dumps(content_hash)}",
+        "---",
+        "",
+    ]
+    _atomic_write(note_path, "\n".join(front) + body.strip() + "\n")
+    chats_state[day_iso] = {
+        "conversation_count": len(selected),
+        "message_count": total_messages,
+        "content_hash": content_hash,
+        "created_at": created_at,
+        "updated_at": now.isoformat(),
+    }
+    state["updated_at"] = now.isoformat()
+    _save_state(state_path, state)
+    result["path"] = str(note_path)
+    result["written"] = True
+    result["index_path"] = str(_write_index(directory, state, now=now))
+    return result

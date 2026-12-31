@@ -89,6 +89,20 @@ def save_goals(goals: Iterable[Goal], path=None) -> None:
         _engine_save_goals(target, list(goals), MODEL_NAME)
 
 
+MAX_GOAL_NOTES_CHARS = 20000
+
+
+def _clean_goal_notes(notes) -> str:
+    if notes is None:
+        return ""
+    if not isinstance(notes, str):
+        raise ValueError("notes must be a string")
+    cleaned = notes.strip()
+    if len(cleaned) > MAX_GOAL_NOTES_CHARS:
+        raise ValueError(f"notes must be at most {MAX_GOAL_NOTES_CHARS} characters")
+    return cleaned
+
+
 def add_goal(
     text: str,
     impact: int,
@@ -97,6 +111,7 @@ def add_goal(
     today: date | None = None,
     plan_window_days: int | None = None,
     progress_window_days: int | None = None,
+    notes: str = "",
     path=None,
 ) -> Goal:
     """Create, embed, and persist a new atomic ``Goal``."""
@@ -114,6 +129,7 @@ def add_goal(
     )
     goal.plan_window_days = plan_window_days
     goal.progress_window_days = progress_window_days
+    goal.notes = _clean_goal_notes(notes)
 
     target = _resolve_path(path, GOALS_FILE_PATH)
     with file_lock(GOALS_LOCK_PATH):
@@ -133,6 +149,7 @@ def update_goal(
     snooze_until: date | None | object = _UNSET,
     clear_snooze: bool = False,
     last_reminded_at: date | None | object = _UNSET,
+    notes: str | None | object = _UNSET,
     embedder: Embedder | None = None,
     path=None,
 ) -> Goal:
@@ -181,6 +198,11 @@ def update_goal(
             if last_reminded_at is _UNSET
             else last_reminded_at
         )
+        new_notes = (
+            existing.notes
+            if notes is _UNSET
+            else _clean_goal_notes("" if notes is None else notes)
+        )
 
         updated = Goal(
             id=existing.id,
@@ -192,6 +214,7 @@ def update_goal(
             progress_window_days=new_progress,
             snooze_until=new_snooze,
             last_reminded_at=new_reminded,
+            notes=new_notes,
         )
         idx = goals.index(existing)
         goals[idx] = updated

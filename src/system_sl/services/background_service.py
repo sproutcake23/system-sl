@@ -16,7 +16,10 @@ run_prioritization = None
 
 from system_sl.utils.data_health import combine_messages, pop_issues
 from system_sl.utils.paths import get_tasks_file_path
-from system_sl.utils.notification_settings import load_notifications_enabled
+from system_sl.utils.notification_settings import (
+    load_notification_interval_minutes,
+    load_notifications_enabled,
+)
 from system_sl.utils.worker_threads import new_worker_thread
 
 
@@ -109,16 +112,31 @@ class BackgroundServiceController(QObject):
             completed_signal = getattr(view, "task_completed", None)
             if completed_signal is not None:
                 completed_signal.connect(self._on_task_completed)
+        if hasattr(view, "set_snooze_callback"):
+            view.set_snooze_callback(self._on_task_snoozed)
+        else:
+            snoozed_signal = getattr(view, "task_snoozed", None)
+            if snoozed_signal is not None:
+                snoozed_signal.connect(self._on_task_snoozed)
 
+        self._pending_silent = False
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll_and_render_task)
-        self.timer.start(3600000)
+        self.timer.start(load_notification_interval_minutes() * 60000)
 
+    def poll_and_render_task(self, *, silent: bool = False) -> None:
+        """Queries core task modules and passes data changes directly to the UI panel.
 
-    def poll_and_render_task(self) -> None:
-        """Queries core task modules and passes data changes directly to the UI panel."""
+        ``silent`` suppresses the notification sound for this popup (used
+        for the immediate login popup from the ``--bg`` notifier).
+        """
         if self._stopped:
             return
+        # The user may have changed the interval in Settings since the
+        # timer started; follow the saved value on every tick.
+        desired_ms = load_notification_interval_minutes() * 60000
+        if self.timer.interval() != desired_ms:
+            self.timer.setInterval(desired_ms)
         # The preference can change while this process is alive (the GUI
         # writes it), so re-read it on every tick rather than only at startup.
         # Otherwise a notifier started at login would keep interrupting a user
@@ -130,6 +148,7 @@ class BackgroundServiceController(QObject):
         if self._worker_thread is not None:
             # The previous tick is still ranking; do not stack workers.
             return
+        self._pending_silent = silent
         self._start_worker()
 
     def _start_worker(self) -> None:
@@ -156,16 +175,76 @@ class BackgroundServiceController(QObject):
         if issues:
             summary = combine_messages(issues)
             log.warning("Data file problems: %s", summary)
+        tasks = self._filter_due(tasks)
         if len(tasks) > 0:
             meta = getattr(self._worker, "ranking_meta", None) if self._worker else None
+            silent = getattr(self, "_pending_silent", False)
             try:
-                self.view.display_message(tasks, context=meta)
+                self.view.display_message(tasks, context=meta, silent=silent)
             except TypeError:
-                self.view.display_message(tasks)
+                try:
+                    self.view.display_message(tasks, context=meta)
+                except TypeError:
+                    self.view.display_message(tasks)
+            self._stamp_notified(tasks)
         else:
             hide = getattr(self.view, "hide", None)
             if hide is not None:
                 hide()
+
+    def _filter_due(self, tasks: list) -> list:
+        """Drop snoozed / not-yet-due tasks using their stored reminder fields.
+
+        Ranked payloads carry the fields; test doubles and legacy title-only
+        entries have none and count as due (never notified yet).
+        """
+        try:
+            from system_sl.core.tasks import is_task_notification_due
+
+            interval = load_notification_interval_minutes()
+            return [
+                task
+                for task in tasks
+                if not isinstance(task, dict)
+                or is_task_notification_due(task, interval_minutes=interval)
+            ]
+        except Exception:
+            log.debug("notification due-filter unavailable; showing all", exc_info=True)
+            return list(tasks)
+
+    def _stamp_notified(self, tasks: list) -> None:
+        """Record shown tasks so the next popup waits a full interval."""
+        try:
+            from system_sl.core.tasks import mark_task_notified
+
+            for task in tasks:
+                if isinstance(task, dict):
+                    key = str(task.get("id") or task.get("title") or "")
+                else:
+                    key = str(task or "")
+                if key:
+                    try:
+                        mark_task_notified(key)
+                    except Exception:
+                        log.debug("could not stamp notified for %r", key, exc_info=True)
+        except Exception:
+            log.debug("notification stamp unavailable", exc_info=True)
+
+    def _on_task_snoozed(self, task_key: str, title: str = "", until=None) -> None:
+        """Persist a per-task snooze from the popup and refresh what is shown."""
+        if self._stopped:
+            return
+        try:
+            from system_sl.core.tasks import snooze_task
+
+            snooze_task(task_key or title, until)
+        except Exception:
+            log.warning(
+                "Could not snooze task %r from notification: %s",
+                task_key or title,
+                exc_info=True,
+            )
+        self.poll_and_render_task(silent=True)
 
     def _on_task_completed(self, task_key: str, title: str = "") -> None:
         """Mark a task completed from the reminder and refresh what is shown."""

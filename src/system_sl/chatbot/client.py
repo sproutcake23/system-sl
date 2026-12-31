@@ -590,6 +590,36 @@ class ChatSession:
             )
         return self._write_app_note(parts)
 
+    def record_knowledge_confirmation(
+        self,
+        applied: Iterable[str] = (),
+        declined: Iterable[str] = (),
+        failed: Iterable[str] = (),
+    ) -> bool:
+        """Append one note telling the model what happened to proposed file writes."""
+        applied = [t for t in applied if t]
+        declined = [t for t in declined if t]
+        failed = [t for t in failed if t]
+        if not (applied or declined or failed):
+            return False
+        parts: list[str] = []
+        if applied:
+            parts.append(
+                "Player confirmed; knowledge folder updated: "
+                + ", ".join(f'"{t}"' for t in applied)
+            )
+        if declined:
+            parts.append(
+                "Player declined; knowledge files NOT changed: "
+                + ", ".join(f'"{t}"' for t in declined)
+            )
+        if failed:
+            parts.append(
+                "Could not update knowledge files: "
+                + ", ".join(f'"{t}"' for t in failed)
+            )
+        return self._write_app_note(parts)
+
     def _write_app_note(self, parts: list[str]) -> bool:
         """Write one ``[APP]`` note into the conversation checkpoint."""
         parts = [p for p in parts if p]

@@ -64,7 +64,9 @@ def main():
     # Let a ranking pass in flight finish before teardown destroys its thread.
     app.aboutToQuit.connect(controller.stop)
     app.aboutToQuit.connect(shutdown_workers)
-    controller.poll_and_render_task()
+    # The login popup appears as soon as the laptop opens, but quietly:
+    # no sound for this first, immediate reminder.
+    controller.poll_and_render_task(silent=True)
 
     return app.exec()
 

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSystemTrayIcon,
     QMenu,
+    QSpinBox,
 )
 from system_sl.frontend.gui.data_issue_reporter import DataIssueMonitor
 from system_sl.frontend.gui.settings_window import SettingsPane
@@ -79,7 +80,9 @@ from system_sl.utils.audio_manager import (
 from system_sl.utils.autostart_migration import initialize_application_autostart
 from system_sl.utils.worker_threads import new_worker_thread, shutdown_workers
 from system_sl.utils.notification_settings import (
+    load_notification_interval_minutes,
     load_notifications_enabled,
+    save_notification_interval_minutes,
     save_notifications_enabled,
 )
 from system_sl.utils.i18n import tr
@@ -466,6 +469,164 @@ class MainWindow(QMainWindow):
         QApplication.instance().aboutToQuit.connect(self._shutdown_for_quit)
         QTimer.singleShot(0, self.check_startup_reminders)
 
+        self._tour = None
+        self._tour_checked = False
+
+    def showEvent(self, event):  # noqa: N802 - Qt override
+        super().showEvent(event)
+        if not self._tour_checked:
+            self._tour_checked = True
+            QTimer.singleShot(900, self._maybe_start_tour)
+
+    def _maybe_start_tour(self) -> None:
+        """Start the first-run guided tour once, unless disabled/done."""
+        if os.environ.get("SYSTEM_SL_NO_TOUR"):
+            return
+        if getattr(self, "_shutting_down", False):
+            return
+        try:
+            from system_sl.frontend.gui.tour import tour_completed
+
+            if tour_completed():
+                return
+        except Exception:
+            logger.debug("could not read tour state", exc_info=True)
+            return
+        self.start_guided_tour()
+
+    def start_guided_tour(self) -> None:
+        """(Re)run the spotlight tour over the main features."""
+        from system_sl.frontend.gui.tour import GuidedTour
+
+        if self._tour is not None:
+            self._tour.finish()
+            self._tour.deleteLater()
+        self._tour = GuidedTour(self, self._build_tour_steps())
+        self._tour.start()
+
+    def _build_tour_steps(self):
+        from system_sl.frontend.gui.tour import TourStep
+
+        ws = self.tab_workspace
+
+        def _tab_bar():
+            tabs = getattr(ws, "tabs", None)
+            bar = tabs.tabBar() if tabs is not None and hasattr(tabs, "tabBar") else None
+            return bar or tabs or ws
+
+        def _active_panel():
+            try:
+                return ws.active_chat_panel()
+            except Exception:
+                return None
+
+        def _ensure_agent_tab():
+            # Focus an existing Agent tab rather than spawning a duplicate
+            # when another page (e.g. Tasks) happens to be current.
+            panels = ws.chat_panels()
+            if panels:
+                panel = panels[0]
+                thread_id = getattr(panel, "_thread_id", "") or ""
+                if thread_id:
+                    ws.new_agent_tab(thread_id)
+                    return
+                index = ws.tabs.indexOf(panel)
+                if index >= 0:
+                    ws.tabs.setCurrentIndex(index)
+                    return
+            ws.new_agent_tab()
+
+        def _chat_input():
+            panel = _active_panel()
+            if panel is None:
+                return ws
+            return getattr(panel, "input_box", None) or panel
+
+        def _page(kind):
+            try:
+                return ws.get_page(kind) or ws
+            except Exception:
+                return ws
+
+        return [
+            TourStep(
+                "Welcome to THE SYSTEM",
+                "This is your quest log: tasks ranked by goal impact and "
+                "urgency, atomic goals, and an AI mentor in chat. This tour "
+                "walks you through every button in about a minute — Skip "
+                "any time, and replay it from Settings later.",
+                lambda: None,
+            ),
+            TourStep(
+                "Agent tabs",
+                "Each tab is its own conversation with the mentor. The + at "
+                "the end of the tab bar (or Ctrl+T) opens a fresh Agent; "
+                "drag a tab out of the bar to work in a separate window. "
+                "Every tab remembers its own history and model choice.",
+                _tab_bar,
+            ),
+            TourStep(
+                "Chat with the SYSTEM",
+                "Type here and press Enter. The model dropdown switches "
+                "providers/models for this conversation; the paperclip "
+                "attaches a document (PDF, text…) the SYSTEM can pull "
+                "tasks from. It can also add tasks/goals for you — anything "
+                "it proposes waits for your Yes first.",
+                _chat_input,
+                navigate=_ensure_agent_tab,
+            ),
+            TourStep(
+                "Tasks & the Eisenhower matrix",
+                "Your quests, ranked into DO NOW / PLAN / URGENT / BACKLOG. "
+                "Drag a task to another quadrant to pin it there (right-"
+                "click resets it to automatic). The 📝 button opens each "
+                "task's persistent notepad, and Edit sets its deadline and "
+                "a custom remind time. Empty quadrants hide themselves.",
+                lambda: getattr(_page(TASKS), "matrix", None) or _page(TASKS),
+                navigate=lambda: ws.open_or_focus(TASKS),
+            ),
+            TourStep(
+                "Goals",
+                "Atomic goals with impact 1–5. Tasks auto-link to goals by "
+                "meaning; stalled goals remind you at startup. Each goal "
+                "has its own 📝 notepad too, and Snooze silences a goal's "
+                "reminders for a few days.",
+                lambda: getattr(_page(GOALS), "goals_table", None) or _page(GOALS),
+                navigate=lambda: ws.open_or_focus(GOALS),
+            ),
+            TourStep(
+                "Daily Intel",
+                "A personalized daily briefing from trusted feeds, ranked "
+                "by your goals and topics — what happened, why it matters, "
+                "what to learn, and a possible action, all cached offline.",
+                lambda: _page(INTEL),
+                navigate=lambda: ws.open_or_focus(INTEL),
+            ),
+            TourStep(
+                "Activity",
+                "Where your time actually went: local window/Focus tracking "
+                "summarized by day. Nothing here ever leaves this machine.",
+                lambda: _page(ACTIVITY),
+                navigate=lambda: ws.open_or_focus(ACTIVITY),
+            ),
+            TourStep(
+                "Settings",
+                "Everything configurable lives here: LLM provider and keys, "
+                "web search, the knowledge folder (visited-link notes and "
+                "daily chat summaries), notifications, themes, and more.",
+                lambda: _page(SETTINGS),
+                navigate=lambda: self.open_settings(),
+            ),
+            TourStep(
+                "Reminders, quietly",
+                "At login a reminder popup appears silently (no sound); "
+                "after that it re-checks on your chosen interval (default "
+                "1 hour). Snooze any task right from the popup — 1 hour, "
+                "until tomorrow, or mute it for good.",
+                lambda: self.settings_button,
+            ),
+        ]
+
     # ----- tab pages -----
 
     @property
@@ -714,6 +875,26 @@ class MainWindow(QMainWindow):
         self.sound_button.setIcon(get_icon("sound"))
         self.sound_button.clicked.connect(self.change_notification_sound)
 
+        self.notification_interval_spin = QSpinBox()
+        self.notification_interval_spin.setRange(5, 1440)
+        self.notification_interval_spin.setSuffix(" min")
+        self.notification_interval_spin.setValue(load_notification_interval_minutes())
+        self.notification_interval_spin.setToolTip(
+            "How often to show the task reminder popup.\n"
+            "Tasks with their own remind time (Edit Task) use that instead; "
+            "snoozed tasks stay silent until their snooze ends."
+        )
+        self.notification_interval_spin.valueChanged.connect(
+            self._on_notification_interval_changed
+        )
+        interval_row = QWidget()
+        interval_layout = QHBoxLayout(interval_row)
+        interval_layout.setContentsMargins(0, 0, 0, 0)
+        interval_layout.setSpacing(8)
+        interval_layout.addWidget(QLabel("Remind every"))
+        interval_layout.addWidget(self.notification_interval_spin)
+        self.notification_interval_row = interval_row
+
         self.activitywatch_check = QCheckBox("ActivityWatch Tracking")
         # The support probe scans processes (a few hundred ms), so the checkbox
         # starts from the cheap provider preference. The support-probe worker
@@ -817,6 +998,21 @@ class MainWindow(QMainWindow):
             "and page-fetch tools are removed from the model."
         )
         self.web_search_toggle.toggled.connect(self._toggle_web_search)
+
+        self.knowledge_folder_toggle = QCheckBox("Allow knowledge folder access")
+        try:
+            self.knowledge_folder_toggle.setChecked(
+                bool(getattr(ws_config, "knowledge_folder_enabled", False))
+            )
+        except Exception:
+            pass
+        self.knowledge_folder_toggle.setToolTip(
+            "Let the AI list and read notes in your single knowledge folder "
+            "(~/Documents/System-SL/knowledge).\n"
+            "Writes and edits still need your Yes in the confirmation bar "
+            "before anything changes. The AI cannot access any other folder."
+        )
+        self.knowledge_folder_toggle.toggled.connect(self._toggle_knowledge_folder)
 
         self.web_search_combo = QComboBox()
         self.web_search_combo.setMinimumWidth(170)
@@ -932,6 +1128,10 @@ class MainWindow(QMainWindow):
         self.about_button.setIcon(get_icon("info"))
         self.about_button.clicked.connect(self.show_about_dialog)
 
+        self.tour_button = QPushButton("Replay Guided Tour")
+        self.tour_button.setToolTip("Walk through every feature again, step by step")
+        self.tour_button.clicked.connect(self.start_guided_tour)
+
         self.reset_settings_btn = QPushButton(tr("Reset Settings"))
         self.reset_settings_btn.setIcon(get_icon("refresh"))
         self.reset_settings_btn.clicked.connect(self._reset_all_settings)
@@ -944,11 +1144,24 @@ class MainWindow(QMainWindow):
         page_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
         sections = (
-            ("Notifications", (self.notifications_check, self.check_box, self.sound_button)),
+            (
+                "Notifications",
+                (
+                    self.notifications_check,
+                    self.check_box,
+                    self.sound_button,
+                    self.notification_interval_row,
+                ),
+            ),
             ("ActivityWatch", (self.activitywatch_check, aw_mode_row, self.aw_url_row, break_row)),
             (
                 "Web Search",
-                (self.web_search_toggle, web_search_row, self.web_search_status),
+                (
+                    self.web_search_toggle,
+                    web_search_row,
+                    self.web_search_status,
+                    self.knowledge_folder_toggle,
+                ),
             ),
             ("Appearance", (self.theme_combo, self.theme_preview, self.theme_status)),
             ("Player", (self.profile_button,)),
@@ -961,6 +1174,7 @@ class MainWindow(QMainWindow):
                     self.google_sync_toggle,
                     self.install_desktop_btn,
                     self.about_button,
+                    self.tour_button,
                     self.reset_settings_btn,
                 ),
             ),
@@ -1124,6 +1338,41 @@ class MainWindow(QMainWindow):
         self.web_search_toggle.blockSignals(True)
         self.web_search_toggle.setChecked(checked)
         self.web_search_toggle.blockSignals(False)
+
+    def _toggle_knowledge_folder(self, checked: bool) -> None:
+        """Persist knowledge-folder access and refresh every Agent tab."""
+        from system_sl.chatbot import load_config, reload_agent, save_config
+
+        try:
+            config = load_config()
+        except Exception as exc:
+            QMessageBox.warning(
+                self, "Knowledge folder", f"Could not read settings: {exc}"
+            )
+            self._revert_knowledge_folder_toggle(not checked)
+            return
+        if bool(getattr(config, "knowledge_folder_enabled", False)) == checked:
+            return
+        config.knowledge_folder_enabled = checked
+        try:
+            save_config(config)
+        except Exception as exc:
+            QMessageBox.warning(
+                self, "Knowledge folder", f"Could not save settings: {exc}"
+            )
+            self._revert_knowledge_folder_toggle(not checked)
+            return
+
+        panels = self.tab_workspace.chat_panels()
+        for index, panel in enumerate(panels):
+            panel.reload_tool_settings(reload_global=index == 0)
+        if not panels:
+            reload_agent()
+
+    def _revert_knowledge_folder_toggle(self, checked: bool) -> None:
+        self.knowledge_folder_toggle.blockSignals(True)
+        self.knowledge_folder_toggle.setChecked(checked)
+        self.knowledge_folder_toggle.blockSignals(False)
 
     def _on_web_search_backend_changed(self, _index: int) -> None:
         if self._searxng_combo_guard:
@@ -1839,6 +2088,16 @@ class MainWindow(QMainWindow):
             self._start_notifier(notify_now=True)
         else:
             self._stop_notifier()
+
+    def _on_notification_interval_changed(self, minutes: int) -> None:
+        """Persist the reminder cadence and retime a running notifier."""
+        stored = save_notification_interval_minutes(int(minutes))
+        controller = getattr(self, "notifier_controller", None)
+        if controller is not None:
+            try:
+                controller.timer.setInterval(stored * 60000)
+            except Exception:
+                logger.debug("could not retime notifier", exc_info=True)
 
     def _sync_aw_mode_controls(self) -> None:
         """Reflect the provider's current mode/URL in the AW settings controls."""

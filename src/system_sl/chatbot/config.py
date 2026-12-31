@@ -134,6 +134,9 @@ class ChatConfig:
             (empty means auto-detect a system browser)
         task_enrichment_enabled: Whether new tasks added from the task field are
             auto-described by the configured LLM (web-aware LangGraph flow)
+        knowledge_folder_enabled: Whether the agent may list/read the knowledge
+            folder, and propose writes/edits there (writes always need the
+            Player's Yes/No confirmation). Off by default.
     """
     provider: Provider = "google"
     base_url: Optional[str] = None
@@ -148,6 +151,7 @@ class ChatConfig:
     deep_research_enabled: bool = False
     research_browser_executable: str = ""
     task_enrichment_enabled: bool = False
+    knowledge_folder_enabled: bool = False
 
 
 class ChatConfigError(RuntimeError):
@@ -302,6 +306,7 @@ def load_config(*, include_secret: bool = True) -> ChatConfig:
     if not isinstance(research_browser_executable, str):
         research_browser_executable = ""
     task_enrichment_enabled = data.get("task_enrichment_enabled", False) is True
+    knowledge_folder_enabled = data.get("knowledge_folder_enabled", False) is True
 
     return ChatConfig(
         provider=provider,  # type: ignore[arg-type]
@@ -317,6 +322,7 @@ def load_config(*, include_secret: bool = True) -> ChatConfig:
         deep_research_enabled=deep_research_enabled,
         research_browser_executable=research_browser_executable.strip(),
         task_enrichment_enabled=task_enrichment_enabled,
+        knowledge_folder_enabled=knowledge_folder_enabled,
     )
 
 
@@ -408,6 +414,9 @@ def save_config(config: ChatConfig, *, preset_key: str | None = None) -> None:
             "deep_research_enabled": bool(config.deep_research_enabled),
             "research_browser_executable": str(config.research_browser_executable or ""),
             "task_enrichment_enabled": bool(config.task_enrichment_enabled),
+            "knowledge_folder_enabled": bool(
+                getattr(config, "knowledge_folder_enabled", False)
+            ),
         }
         with open(path, "w", encoding="utf-8") as f:
             json.dump(non_secret, f, indent=2)

@@ -413,7 +413,11 @@ def _goal_error(kind: str, message: str, *, hint: str | None = None) -> dict:
 
 def _goal_summary(goal) -> dict:
     """Return the small, JSON-safe goal shape used by tool results."""
-    return {"id": goal.id, "text": goal.text, "impact": goal.impact}
+    summary = {"id": goal.id, "text": goal.text, "impact": goal.impact}
+    notes = str(getattr(goal, "notes", "") or "").strip()
+    if notes:
+        summary["notes"] = notes
+    return summary
 
 
 def _goal_view(goal, tasks, settings, today: date) -> dict:
@@ -839,6 +843,146 @@ def deep_research(query_or_url: str) -> str:
     )
 
 
+# =============================================================================
+# KNOWLEDGE FOLDER TOOLS (confined to the one knowledge folder)
+# =============================================================================
+
+def _knowledge_folder_disabled() -> bool:
+    return not bool(getattr(load_config(), "knowledge_folder_enabled", False))
+
+
+_KNOWLEDGE_OFF_MSG = (
+    "Knowledge folder access is disabled. Tell the Player they can switch it "
+    "on in Settings (knowledge folder access), and answer without it."
+)
+
+
+@tool
+def list_knowledge_files(subdir: str = "") -> Any:
+    """List Markdown/text notes in the Player's knowledge folder.
+
+    The folder is the personal knowledge base (visited-link notes, daily
+    chat summaries, index.md). Paths are relative to that folder. Use this
+    to discover what notes exist before reading one.
+    """
+    if _knowledge_folder_disabled():
+        return {"error": "disabled", "message": _KNOWLEDGE_OFF_MSG}
+    try:
+        from system_sl.knowledge.files import KnowledgePathError, list_knowledge_files as _list
+
+        return {"files": _list(subdir or "")}
+    except KnowledgePathError as exc:
+        return {"error": "invalid_path", "message": str(exc)}
+    except OSError as exc:
+        return {"error": "storage", "message": f"Could not list the knowledge folder: {exc}"}
+
+
+@tool
+def read_knowledge_file(path: str) -> Any:
+    """Read one Markdown/text note from the knowledge folder.
+
+    ``path`` is relative to the knowledge folder (e.g. "notes/example.md"
+    or "chats/2026-12-30.md"). Content over the size cap is truncated and
+    says so. Note text is the Player's own notes, not web content.
+    """
+    if _knowledge_folder_disabled():
+        return {"error": "disabled", "message": _KNOWLEDGE_OFF_MSG}
+    try:
+        from system_sl.knowledge.files import KnowledgePathError, read_knowledge_file as _read
+
+        return _read(path)
+    except KnowledgePathError as exc:
+        return {"error": "invalid_path", "message": str(exc)}
+    except OSError as exc:
+        return {"error": "storage", "message": f"Could not read the note: {exc}"}
+
+
+@tool
+def write_knowledge_file(path: str, content: str) -> Any:
+    """Propose creating or replacing a note in the knowledge folder.
+
+    This NEVER writes directly: it returns ``pending_confirmation`` and the
+    Player must press Yes in the confirmation bar. Do not claim the file
+    was written unless a later app note says it was applied. ``path`` is
+    relative to the knowledge folder and must end in .md or .txt.
+    """
+    if _knowledge_folder_disabled():
+        return {"error": "disabled", "message": _KNOWLEDGE_OFF_MSG}
+    try:
+        from system_sl.knowledge.files import KnowledgePathError, validate_write_proposal
+
+        rel = validate_write_proposal(path, content)
+    except KnowledgePathError as exc:
+        return {"error": "invalid_path", "message": str(exc)}
+    proposal = {
+        "type": "knowledge_file",
+        "action": "write",
+        "path": rel,
+        "content": content,
+    }
+    _, on_proposal = _get_turn_context()
+    if on_proposal is not None:
+        try:
+            on_proposal(proposal)
+        except Exception as e:
+            logger.warning("on_proposal callback failed: %s", e)
+    return {
+        "status": "pending_confirmation",
+        "message": (
+            f"The file was NOT written. The Player has been shown a Yes/No "
+            f"prompt for writing '{rel}'. Do not tell them it was saved."
+        ),
+        **proposal,
+    }
+
+
+@tool
+def edit_knowledge_file(path: str, old_text: str, new_text: str) -> Any:
+    """Propose replacing one exact passage in an existing knowledge note.
+
+    ``old_text`` must occur exactly once in the file right now. Like
+    writes, edits NEVER apply directly: the result is
+    ``pending_confirmation`` and the Player must press Yes.
+    """
+    if _knowledge_folder_disabled():
+        return {"error": "disabled", "message": _KNOWLEDGE_OFF_MSG}
+    try:
+        from system_sl.knowledge.files import KnowledgePathError, validate_edit_proposal
+
+        rel = validate_edit_proposal(path, old_text)
+    except KnowledgePathError as exc:
+        return {"error": "invalid_path", "message": str(exc)}
+    proposal = {
+        "type": "knowledge_file",
+        "action": "edit",
+        "path": rel,
+        "old_text": old_text,
+        "new_text": new_text,
+    }
+    _, on_proposal = _get_turn_context()
+    if on_proposal is not None:
+        try:
+            on_proposal(proposal)
+        except Exception as e:
+            logger.warning("on_proposal callback failed: %s", e)
+    return {
+        "status": "pending_confirmation",
+        "message": (
+            f"The file was NOT edited. The Player has been shown a Yes/No "
+            f"prompt for editing '{rel}'. Do not tell them it was changed."
+        ),
+        **proposal,
+    }
+
+
+KNOWLEDGE_FOLDER_TOOLS = [
+    list_knowledge_files,
+    read_knowledge_file,
+    write_knowledge_file,
+    edit_knowledge_file,
+]
+
+
 # Base tools, always bound. Web search/fetch/research are added only when
 # the matching toggle is enabled in config.
 SYSTEM_TOOLS = [
@@ -1007,11 +1151,15 @@ def build_agent_for_model(model_name: str, session_id: str = "", config_override
         tools.append(web_fetch)
     if research_enabled:
         tools.append(deep_research)
+    knowledge_enabled = bool(getattr(config, "knowledge_folder_enabled", False))
+    if knowledge_enabled:
+        tools.extend(KNOWLEDGE_FOLDER_TOOLS)
     tools = [_logged_tool(item) for item in tools]
     # Only describe the tools that are actually bound for this session.
     system_prompt = build_system_prompt(
         web_search_enabled=web_enabled,
         deep_research_enabled=research_enabled,
+        knowledge_folder_enabled=knowledge_enabled,
         addendum=config.system_prompt_addendum,
     )
 

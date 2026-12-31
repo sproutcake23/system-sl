@@ -7,7 +7,7 @@ import os
 import tempfile
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from system_sl.utils.paths import get_tasks_file_path
@@ -23,6 +23,8 @@ class KnowledgeConfig:
     include_exploring: bool = False
     allow_remote: bool = False
     first_run_lookback_hours: float = 24.0
+    summarize_chats: bool = True
+    last_chat_summary_day: str | None = None
     last_run_at: float | None = None
     last_status: dict = field(default_factory=dict)
 
@@ -41,6 +43,20 @@ class KnowledgeConfig:
             return True
         now_ts = time.time() if now_ts is None else now_ts
         return (now_ts - self.last_run_at) >= float(self.interval_hours) * 3600
+
+    def chat_summary_due(self, now_ts: float | None = None) -> str | None:
+        """Return the ISO day to summarize when a daily chat summary is due.
+
+        Yesterday (local) is due until ``last_chat_summary_day`` stamps it,
+        so an app that was closed all day catches up on the next launch.
+        """
+        if not self.enabled or not self.summarize_chats:
+            return None
+        moment = datetime.fromtimestamp(
+            time.time() if now_ts is None else now_ts, tz=timezone.utc
+        ).astimezone()
+        target = (moment.date() - timedelta(days=1)).isoformat()
+        return None if self.last_chat_summary_day == target else target
 
     def run_window(self, now_ts: float | None = None) -> tuple[float, float]:
         """(start, end) timestamps for the next automatic run."""
@@ -95,6 +111,12 @@ def load_knowledge_config() -> KnowledgeConfig:
         max_links=_int("max_links", 50),
         include_exploring=data.get("include_exploring") is True,
         allow_remote=data.get("allow_remote") is True,
+        summarize_chats=data.get("summarize_chats") is not False,
+        last_chat_summary_day=(
+            data.get("last_chat_summary_day")
+            if isinstance(data.get("last_chat_summary_day"), str)
+            else None
+        ),
         first_run_lookback_hours=_float("first_run_lookback_hours", 24.0),
         last_run_at=last_run_f,
         last_status=status,
@@ -113,6 +135,8 @@ def save_knowledge_config(config: KnowledgeConfig) -> None:
         "max_links": int(config.max_links),
         "include_exploring": bool(config.include_exploring),
         "allow_remote": bool(config.allow_remote),
+        "summarize_chats": bool(config.summarize_chats),
+        "last_chat_summary_day": config.last_chat_summary_day,
         "first_run_lookback_hours": float(config.first_run_lookback_hours),
         "last_run_at": config.last_run_at,
         "last_status": dict(config.last_status or {}),

@@ -51,6 +51,9 @@ class Goal:
     progress_window_days: int | None = None   # None -> use Settings default
     snooze_until: date | None = None
     last_reminded_at: date | None = None
+    # Free-form multi-line notepad. Deliberately not part of ``vector``:
+    # the embedding stays the goal text so notes never skew matching.
+    notes: str = ""
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -74,6 +77,7 @@ class Goal:
             "progress_window_days": self.progress_window_days,
             "snooze_until": date_to_str(self.snooze_until),
             "last_reminded_at": date_to_str(self.last_reminded_at),
+            "notes": self.notes,
         }
 
     @classmethod
@@ -88,6 +92,7 @@ class Goal:
             progress_window_days=d.get("progress_window_days"),
             snooze_until=d.get("snooze_until"),
             last_reminded_at=d.get("last_reminded_at"),
+            notes=str(d.get("notes") or ""),
         )
 
 

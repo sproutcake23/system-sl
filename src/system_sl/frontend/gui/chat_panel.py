@@ -1614,6 +1614,7 @@ class ChatPanel(QWidget):
         # so they are flushed from _cleanup_thread().
         self._pending_confirmations: list[tuple] = []
         self._pending_goal_confirmations: list[tuple] = []
+        self._pending_knowledge_confirmations: list[tuple] = []
         # Goal writes run on their own thread so MiniLM loading cannot freeze
         # the confirmation bar. One write batch at a time on the thread;
         # further confirmed batches wait in this FIFO queue instead of being
@@ -4497,6 +4498,15 @@ class ChatPanel(QWidget):
             self.confirm_bar.setVisible(True)
             return
 
+        if proposal.get("type") == "knowledge_file":
+            self.confirm_deadline_check.setVisible(False)
+            self.confirm_deadline_edit.setVisible(False)
+            self.confirm_label.setText(self._knowledge_proposal_label(proposal) + suffix)
+            self.confirm_yes.setEnabled(True)
+            self.confirm_no.setEnabled(True)
+            self.confirm_bar.setVisible(True)
+            return
+
         title = str(proposal.get("title") or "(untitled)")
         category = str(proposal.get("category") or "none")
         raw_deadline = proposal.get("deadline")
@@ -4519,6 +4529,20 @@ class ChatPanel(QWidget):
         self.confirm_deadline_check.setVisible(True)
         self.confirm_deadline_edit.setVisible(True)
         self.confirm_bar.setVisible(True)
+
+    @staticmethod
+    def _knowledge_proposal_label(proposal: dict) -> str:
+        """One-line description of a proposed knowledge-folder write/edit."""
+        action = proposal.get("action")
+        path = str(proposal.get("path") or "(note)")
+        if action == "write":
+            return f'Write knowledge note "{path}"?'
+        if action == "edit":
+            old = str(proposal.get("old_text") or "").strip().splitlines()
+            preview = old[0][:60] if old else ""
+            suffix = f' ("{preview}…")' if preview else ""
+            return f'Edit knowledge note "{path}"{suffix}?'
+        return f"Update knowledge note \"{path}\"?"
 
     @staticmethod
     def _goal_proposal_label(proposal: dict) -> str:
@@ -4564,6 +4588,10 @@ class ChatPanel(QWidget):
         proposal = self._current_proposal
         if proposal is not None and proposal.get("type") == "goal":
             self._confirm_goal_proposal(proposal)
+            return
+
+        if proposal is not None and proposal.get("type") == "knowledge_file":
+            self._confirm_knowledge_proposal(proposal)
             return
 
         if proposal is not None:
@@ -4744,8 +4772,71 @@ class ChatPanel(QWidget):
 
         self._show_next_proposal()
 
+    def _confirm_knowledge_proposal(self, proposal: dict) -> None:
+        """Apply a confirmed knowledge-folder write/edit and record the outcome."""
+        session = proposal.get("_session")
+        path = str(proposal.get("path") or "(note)")
+        self._current_proposal = None
+        try:
+            from system_sl.knowledge.files import apply_knowledge_proposal
+
+            summary = apply_knowledge_proposal(proposal)
+        except Exception as exc:  # KnowledgePathError, OSError, ...
+            self._show_after_turn(
+                self._append_alert, f"could not update knowledge note: {exc}"
+            )
+            self._record_knowledge_confirmation(failed=[path], session=session)
+        else:
+            self._show_after_turn(
+                self._append_confirmation,
+                f'Knowledge note updated: "{path}" ({summary}).',
+            )
+            self._record_knowledge_confirmation(applied=[path], session=session)
+        self._show_next_proposal()
+
+    def _record_knowledge_confirmation(
+        self, *, applied=(), declined=(), failed=(), session=None
+    ) -> None:
+        """Tell the conversation what happened to a proposed knowledge change."""
+        applied = list(applied or [])
+        declined = list(declined or [])
+        failed = list(failed or [])
+        if not (applied or declined or failed):
+            return
+        session = session if session is not None else self._session
+        if session is None:
+            logger.warning("knowledge outcome dropped: no conversation to record it in")
+            return
+        payload = (session, applied, declined, failed)
+        if self.is_busy():
+            self._pending_knowledge_confirmations.append(payload)
+            return
+        session.record_knowledge_confirmation(
+            applied=applied, declined=declined, failed=failed
+        )
+
+    def _flush_pending_knowledge_confirmations(self) -> None:
+        """Write the knowledge outcomes queued while the reply was streaming."""
+        pending, self._pending_knowledge_confirmations = (
+            self._pending_knowledge_confirmations,
+            [],
+        )
+        for session, applied, declined, failed in pending:
+            session.record_knowledge_confirmation(
+                applied=applied, declined=declined, failed=failed
+            )
+
     def _on_confirm_no(self) -> None:
         proposal = self._current_proposal
+        if proposal is not None and proposal.get("type") == "knowledge_file":
+            path = str(proposal.get("path") or "").strip()
+            self._record_knowledge_confirmation(
+                declined=[path] if path else [],
+                session=proposal.get("_session"),
+            )
+            self._current_proposal = None
+            self._show_next_proposal()
+            return
         if proposal is not None and proposal.get("type") == "goal":
             text = str(proposal.get("text") or "").strip()
             self._record_goal_confirmation(
@@ -4887,8 +4978,14 @@ class ChatPanel(QWidget):
         # One note per conversation that proposed something, split by kind.
         by_session: dict[int, tuple[object, list[tuple[str, str]]]] = {}
         goals_by_session: dict[int, tuple[object, list[str]]] = {}
+        knowledge_by_session: dict[int, tuple[object, list[str]]] = {}
         for proposal in queue:
             session = proposal.get("_session") or self._session
+            if proposal.get("type") == "knowledge_file":
+                path = str(proposal.get("path") or "").strip()
+                if path:
+                    knowledge_by_session.setdefault(id(session), (session, []))[1].append(path)
+                continue
             if proposal.get("type") == "goal":
                 text = str(proposal.get("text") or "").strip()
                 if text:
@@ -4902,6 +4999,8 @@ class ChatPanel(QWidget):
             self._record_task_confirmation(declined=declined, session=session)
         for session, declined in goals_by_session.values():
             self._record_goal_confirmation(declined=declined, session=session)
+        for session, declined in knowledge_by_session.values():
+            self._record_knowledge_confirmation(declined=declined, session=session)
 
         self._pending_proposals.clear()
         self._current_proposal = None
@@ -5857,6 +5956,7 @@ class ChatPanel(QWidget):
             append(text)
         self._flush_pending_confirmations()
         self._flush_pending_goal_confirmations()
+        self._flush_pending_knowledge_confirmations()
         if self._theme_redraw_pending:
             self._redraw_for_theme()
         self.stop_button.setToolTip("Interrupt the reply")
@@ -5954,6 +6054,7 @@ class ChatPanel(QWidget):
         else:
             self._flush_pending_confirmations()
             self._flush_pending_goal_confirmations()
+            self._flush_pending_knowledge_confirmations()
 
     def worker_stopped(self) -> bool:
         """False when a reply worker is still running after ``shutdown``.

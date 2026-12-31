@@ -144,6 +144,14 @@ def _ranked_task_payload(
         sug_id = suggested_match.goal_id
         sug_name = goals_by_id[sug_id].text
         sug_score = suggested_match.score
+    # A user drag in the matrix pins the task to a quadrant; the computed
+    # quadrant stays visible as ``auto_quadrant`` so the UI can offer reset.
+    override = task_dict.get("quadrant_override")
+    if not (isinstance(override, str) and override.upper() in QUADRANTS):
+        override = None
+    else:
+        override = override.upper()
+    effective_quadrant = override or scored.quadrant.value
     return {
         "id": task_dict.get("id"),
         "title": scored.title or task_dict.get("title", "untitled"),
@@ -151,6 +159,13 @@ def _ranked_task_payload(
         "deadline": task_dict.get("deadline"),
         "created_at": task_dict.get("created_at"),
         "description": task_dict.get("description", ""),
+        "notes": task_dict.get("notes", ""),
+        "quadrant_override": override,
+        "auto_quadrant": scored.quadrant.value,
+        "remind_at": task_dict.get("remind_at"),
+        "snoozed_until": task_dict.get("snoozed_until"),
+        "notification_snoozed": bool(task_dict.get("notification_snoozed")),
+        "last_notified_at": task_dict.get("last_notified_at"),
         "cognitive_weight": task_dict.get("cognitive_weight", "medium"),
         "goal_id": goal_id,
         "goal_source": task_dict.get("goal_source", "none"),
@@ -165,7 +180,7 @@ def _ranked_task_payload(
         "priority": scored.priority,
         "do_now_score": scored.do_now_score,
         "score": scored.do_now_score,
-        "quadrant": scored.quadrant.value,
+        "quadrant": effective_quadrant,
         "imminent": scored.imminent,
         "fits_now": scored.fits_now,
         "load": scored.load,

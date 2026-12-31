@@ -49,11 +49,14 @@ class SystemNotification(QWidget):
     # (task key, task title). The key is the stable task id when available,
     # falling back to the title for legacy tasks.
     task_completed = Signal(str, str)
+    # (task key, task title, snooze-until datetime or None for indefinite).
+    task_snoozed = Signal(str, str, object)
 
     def __init__(self):
         super().__init__()
         self.task_rows: list[QPushButton] = []
         self._completion_callback = None
+        self._snooze_callback = None
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -122,7 +125,7 @@ class SystemNotification(QWidget):
         self.container_layout.addWidget(self.content_area)
         self.container_layout.addSpacing(6)
         self.container_layout.addWidget(self.reason_label)
-        self.hint_label = QLabel(tr("Select a task, then press C to mark it completed"))
+        self.hint_label = QLabel(tr("Select a task, then press C to complete it, or snooze it below"))
         self.hint_label.setObjectName("notifHint")
         self.hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.container_layout.addSpacing(4)
@@ -131,6 +134,24 @@ class SystemNotification(QWidget):
 
         button_layout = QHBoxLayout()
         button_layout.addStretch()
+        self.snooze_1h_btn = QPushButton(tr("SNOOZE 1H"))
+        self.snooze_1h_btn.setObjectName("snoozeButton")
+        self.snooze_1h_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.snooze_1h_btn.setToolTip(tr("Stop reminding about the selected task for 1 hour"))
+        self.snooze_1h_btn.clicked.connect(lambda: self._snooze_selected(hours=1))
+        button_layout.addWidget(self.snooze_1h_btn)
+        self.snooze_tomorrow_btn = QPushButton(tr("SNOOZE TOMORROW"))
+        self.snooze_tomorrow_btn.setObjectName("snoozeButton")
+        self.snooze_tomorrow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.snooze_tomorrow_btn.setToolTip(tr("Stop reminding about the selected task until tomorrow"))
+        self.snooze_tomorrow_btn.clicked.connect(lambda: self._snooze_selected(tomorrow=True))
+        button_layout.addWidget(self.snooze_tomorrow_btn)
+        self.mute_btn = QPushButton(tr("MUTE TASK"))
+        self.mute_btn.setObjectName("snoozeButton")
+        self.mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mute_btn.setToolTip(tr("Never remind about the selected task again (until you unmute it)"))
+        self.mute_btn.clicked.connect(lambda: self._snooze_selected(indefinite=True))
+        button_layout.addWidget(self.mute_btn)
         self.dismiss_btn = QPushButton(tr("DISMISS"))
         self.dismiss_btn.setObjectName("dismissButton")
         self.dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -328,7 +349,10 @@ class SystemNotification(QWidget):
 
         return card, row
 
-    def display_message(self, message: list, *, context: dict | None = None) -> None:
+    def display_message(
+        self, message: list, *, context: dict | None = None, silent: bool = False
+    ) -> None:
+        """Show the reminder panel. ``silent`` skips the sound (login popups)."""
         entries = [
             self._normalize_entry(item)
             for item in (message or [])
@@ -380,7 +404,8 @@ class SystemNotification(QWidget):
             self.task_rows.append(row)
             self.content_layout.addWidget(card)
 
-        play_sound(get_current_sound())
+        if not silent:
+            play_sound(get_current_sound())
         self.show_system_style()
 
     def selected_task(self) -> QPushButton | None:
@@ -408,6 +433,32 @@ class SystemNotification(QWidget):
     def set_completion_callback(self, callback) -> None:
         """Let the controller perform and record task completion."""
         self._completion_callback = callback
+
+    def set_snooze_callback(self, callback) -> None:
+        """Let the controller persist per-task snoozes."""
+        self._snooze_callback = callback
+
+    def _snooze_selected(self, *, hours: float | None = None, tomorrow: bool = False, indefinite: bool = False) -> None:
+        """Snooze the selected task so the notifier stops showing it."""
+        from datetime import datetime, timedelta
+
+        row = self.selected_task()
+        if row is None:
+            return
+        key = getattr(row, "task_key", "")
+        title = getattr(row, "task_title", "")
+        if indefinite:
+            until = None
+        elif tomorrow:
+            until = datetime.combine(
+                datetime.now().date() + timedelta(days=1), datetime.min.time()
+            )
+        else:
+            until = datetime.now() + timedelta(hours=hours or 1)
+        self._remove_task_row(row)
+        if self._snooze_callback is not None:
+            self._snooze_callback(key, title, until)
+        self.task_snoozed.emit(key, title, until)
 
     def _complete_selected(self) -> None:
         """Complete the selected task, mirroring the GUI's C shortcut."""

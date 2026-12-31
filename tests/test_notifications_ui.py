@@ -23,7 +23,9 @@ def test_notification_is_the_centred_window_with_a_dismiss_button():
     assert window.width() == 800
     assert window.height() == 500
     assert window.header_text.text() == "NOTIFICATION"
-    assert window.hint_label.text() == "Select a task, then press C to mark it completed"
+    assert window.hint_label.text() == (
+        "Select a task, then press C to complete it, or snooze it below"
+    )
     assert window.dismiss_btn.text() == "DISMISS"
     assert window.dismiss_btn.isVisible()
     # It stays open until dismissed: no auto-dismiss timer.

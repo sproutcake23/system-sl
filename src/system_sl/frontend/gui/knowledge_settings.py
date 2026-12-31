@@ -76,6 +76,14 @@ class KnowledgeSettingsPage(QWidget):
             "to receive page text."
         )
         form.addRow(self.remote_check)
+
+        self.summarize_chats_check = QCheckBox("Summarize yesterday's chats daily")
+        self.summarize_chats_check.setToolTip(
+            "Once a day, write chats/YYYY-MM-DD.md into the knowledge folder "
+            "summarizing that day's conversations. Uses the same local-first "
+            "model rules as link notes. Turn off to disable."
+        )
+        form.addRow(self.summarize_chats_check)
         root.addWidget(box)
 
         actions = QHBoxLayout()
@@ -115,6 +123,7 @@ class KnowledgeSettingsPage(QWidget):
         self.max_links_spin.setValue(int(config.max_links))
         self.exploring_check.setChecked(config.include_exploring)
         self.remote_check.setChecked(config.allow_remote)
+        self.summarize_chats_check.setChecked(config.summarize_chats)
         self._show_last_status(config.last_status, config.last_run_at)
 
     def _show_last_status(self, status: dict, last_run_at) -> None:
@@ -133,6 +142,11 @@ class KnowledgeSettingsPage(QWidget):
                     f=status.get("failed", 0),
                 )
             )
+        if status.get("chat_day"):
+            parts.append(
+                f"chat summary {status['chat_day']}: "
+                f"{'written' if status.get('chats_written') else 'none'}"
+            )
         self.status_label.setText(" · ".join(parts))
 
     def set_run_status(self, status: dict) -> None:
@@ -150,6 +164,7 @@ class KnowledgeSettingsPage(QWidget):
         config.max_links = int(self.max_links_spin.value())
         config.include_exploring = self.exploring_check.isChecked()
         config.allow_remote = self.remote_check.isChecked()
+        config.summarize_chats = self.summarize_chats_check.isChecked()
         return config
 
     def _on_save(self) -> None:

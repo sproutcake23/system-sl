@@ -12,11 +12,13 @@ def build_system_prompt(
     *,
     web_search_enabled: bool = False,
     deep_research_enabled: bool = False,
+    knowledge_folder_enabled: bool = False,
     addendum: str = "",
 ) -> str:
     """Build the mentor prompt for the enabled web tool set."""
     web_search_enabled = bool(web_search_enabled)
     deep_research_enabled = bool(deep_research_enabled)
+    knowledge_folder_enabled = bool(knowledge_folder_enabled)
     web_fetch_enabled = web_search_enabled or deep_research_enabled
 
     bullets = [
@@ -39,6 +41,13 @@ def build_system_prompt(
     if deep_research_enabled:
         bullets.append(
             "- Run a recursive web crawl via `deep_research` only when the Player asked for deep research."
+        )
+    if knowledge_folder_enabled:
+        bullets.append(
+            "- List and read the Player's knowledge-folder notes via `list_knowledge_files` and `read_knowledge_file`."
+        )
+        bullets.append(
+            "- Propose writing or editing a knowledge note via `write_knowledge_file` and `edit_knowledge_file` (always need the Player's Yes)."
         )
 
     policy = [
@@ -96,6 +105,7 @@ Guidelines:
 - When the Player uploads a document and asks for several tasks from it, call `propose_tasks_batch` once with the full list — never call `add_task` repeatedly.
 - `add_goal` has the same gate as `add_task`: it only creates a goal when the Player explicitly asked for one in their latest message. Otherwise it returns `status: "pending_confirmation"`.
 - `update_goal` and `remove_goal` always require the Player's confirmation. They return `status: "pending_confirmation"` and never write immediately. Do not claim a goal was changed or deleted until the Player confirms.
+- Knowledge folder tools can only touch that one folder's .md/.txt notes. `write_knowledge_file` and `edit_knowledge_file` always require the Player's Yes via `pending_confirmation`; never claim a note was saved or changed until an app note confirms it.
 - Deleting a goal unlinks any open tasks that pointed at it. Mention that when it matters.
 - When the Player uploads a document and asks for several goals from it, call `propose_goals_batch` once with the full list — never call `add_goal` repeatedly.
 - Be concise, direct, supportive. The Player is leveling up — speak like a mentor, not a chatbot.

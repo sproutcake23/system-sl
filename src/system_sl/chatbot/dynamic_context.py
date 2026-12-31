@@ -104,7 +104,13 @@ def load_goals_summary() -> str:
         return "none set"
     if not goals:
         return "none set"
-    parts = [f"{g.text} (impact {g.impact}/5)" for g in goals]
+    parts = []
+    for g in goals:
+        part = f"{g.text} (impact {g.impact}/5)"
+        notes = " ".join(str(getattr(g, "notes", "") or "").split())
+        if notes:
+            part += f" — notes: {notes[:120]}{'…' if len(notes) > 120 else ''}"
+        parts.append(part)
     summary = "; ".join(parts)
     if len(summary) > MAX_PERSONA_CHARS:
         summary = summary[: MAX_PERSONA_CHARS - 1].rstrip() + "…"
@@ -274,7 +280,11 @@ def build_context_block(
             deadline = task.get("deadline")
             when = f"deadline {deadline}" if deadline else "no deadline"
             priority = _task_priority(task, priorities)
-            lines.append(f"{index}. {title} — {when} — priority {priority}")
+            line = f"{index}. {title} — {when} — priority {priority}"
+            notes = " ".join(str(task.get("notes") or "").split())
+            if notes:
+                line += f" — 📝 {notes[:160]}{'…' if len(notes) > 160 else ''}"
+            lines.append(line)
     else:
         lines.append("Open tasks: none.")
 

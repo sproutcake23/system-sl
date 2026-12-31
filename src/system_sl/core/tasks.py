@@ -70,7 +70,27 @@ _SCHEMA_DEFAULTS = {
     "goal_id": None,
     "goal_match_score": None,
     "goal_source": "none",
+    # Free-form multi-line notepad (Striver-style). Kept separate from
+    # ``description`` so long diary entries never pollute the embedding text
+    # used for goal matching.
+    "notes": "",
+    # Manual Eisenhower override from dragging a task in the matrix:
+    # "Q1".."Q4", or None to follow the computed quadrant.
+    "quadrant_override": None,
+    # Notification scheduling. ``remind_at`` is the user-picked next
+    # reminder; ``notification_snoozed`` silences the task until it is
+    # completed or manually unsnoozed.
+    "remind_at": None,
+    "snoozed_until": None,
+    "notification_snoozed": False,
+    "last_notified_at": None,
 }
+
+_UNSET = object()
+
+QUADRANT_KEYS = ("Q1", "Q2", "Q3", "Q4")
+
+MAX_NOTES_CHARS = 20000
 
 
 def clean_deadline_value(deadline) -> str | None:
@@ -119,6 +139,60 @@ def _clean_description(description) -> str:
     if not isinstance(description, str):
         raise ValueError("description must be a string")
     return description.strip()
+
+
+def _clean_notes(notes) -> str:
+    """Validate the free-form notepad text (multi-line preserved)."""
+    if notes is None:
+        return ""
+    if not isinstance(notes, str):
+        raise ValueError("notes must be a string")
+    cleaned = notes.strip()
+    if len(cleaned) > MAX_NOTES_CHARS:
+        raise ValueError(f"notes must be at most {MAX_NOTES_CHARS} characters")
+    return cleaned
+
+
+def _clean_quadrant_override(value) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or value.strip().upper() not in QUADRANT_KEYS:
+        raise ValueError(f"quadrant_override must be one of {QUADRANT_KEYS} or None")
+    return value.strip().upper()
+
+
+def _parse_dt(value) -> datetime | None:
+    """Parse a stored naive ISO date/datetime; garbage yields None."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, date):
+        parsed = datetime.combine(value, datetime.min.time())
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        try:
+            if len(text) == 10:
+                return datetime.combine(date.fromisoformat(text), datetime.min.time())
+            parsed = datetime.fromisoformat(text.replace(" ", "T"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def _clean_remind_at(value) -> str | None:
+    """Normalize a reminder/snooze timestamp like a deadline."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        value = value.isoformat(timespec="minutes")
+    elif isinstance(value, date):
+        value = value.isoformat()
+    return clean_deadline_value(value)
 
 
 def _clean_goal_source(source) -> str:
@@ -325,6 +399,9 @@ def add_tasks(
     goal_match_score: float | None = None,
     goal_source: str = "none",
     vector: list[float] | None = None,
+    notes: str = "",
+    quadrant_override: str | None = None,
+    remind_at=None,
     **_legacy_kwargs,
 ):
     """Register a task, or update the deadline of an existing one."""
@@ -335,6 +412,9 @@ def add_tasks(
     weight_value = _clean_cognitive_weight(cognitive_weight)
     deadline = clean_deadline_value(deadline)
     desc_value = _clean_description(description)
+    notes_value = _clean_notes(notes)
+    quadrant_value = _clean_quadrant_override(quadrant_override)
+    remind_value = _clean_remind_at(remind_at)
     goal_id_value = _clean_goal_id(goal_id)
     goal_score_value = _clean_goal_match_score(goal_match_score)
     goal_source_value = _clean_goal_source(goal_source)
@@ -385,6 +465,12 @@ def add_tasks(
             "goal_id": goal_id_value,
             "goal_match_score": goal_score_value,
             "goal_source": goal_source_value,
+            "notes": notes_value,
+            "quadrant_override": quadrant_value,
+            "remind_at": remind_value,
+            "snoozed_until": None,
+            "notification_snoozed": False,
+            "last_notified_at": None,
         }
         if source_id:
             new_task["source_id"] = str(source_id)
@@ -405,6 +491,7 @@ def create_task_with_goal_match(
     goals: list[Goal] | None = None,
     goal_settings: GoalSettings | None = None,
     today: date | None = None,
+    notes: str = "",
 ) -> tuple[dict, GoalMatch]:
     """Create a task, embed and match it via ``process_new_task()``, and save it.
 
@@ -443,6 +530,7 @@ def create_task_with_goal_match(
         goal_match_score=probe.goal_match_score,
         goal_source=probe.goal_source,
         vector=probe.vector,
+        notes=notes,
     )
     saved = _find_task(load_tasks(), clean_title)
     if saved is None:  # pragma: no cover - defensive
@@ -673,6 +761,9 @@ def edit_task(
     task_id: str | None = None,
     cognitive_weight: str | int | CognitiveWeight | None = None,
     description: str | None = None,
+    notes: str | None = None,
+    quadrant_override=_UNSET,
+    remind_at=_UNSET,
     goal_id: str | None = None,
     goal_match_score: float | None = None,
     goal_source: str | None = None,
@@ -694,6 +785,13 @@ def edit_task(
         None if cognitive_weight is None else _clean_cognitive_weight(cognitive_weight)
     )
     new_desc = None if description is None else _clean_description(description)
+    new_notes = None if notes is None else _clean_notes(notes)
+    new_quadrant = (
+        _UNSET
+        if quadrant_override is _UNSET
+        else _clean_quadrant_override(quadrant_override)
+    )
+    new_remind = _UNSET if remind_at is _UNSET else _clean_remind_at(remind_at)
     new_goal_id = None if clear_goal else (None if goal_id is None else _clean_goal_id(goal_id))
     new_goal_score = (
         None
@@ -733,6 +831,14 @@ def edit_task(
             task["cognitive_weight"] = new_weight
         if new_desc is not None:
             task["description"] = new_desc
+        if new_notes is not None:
+            task["notes"] = new_notes
+        if new_quadrant is not _UNSET:
+            task["quadrant_override"] = new_quadrant
+        if new_remind is not _UNSET:
+            task["remind_at"] = new_remind
+            task["snoozed_until"] = None
+            task["notification_snoozed"] = False
         if clear_goal:
             task["goal_id"] = None
             task["goal_match_score"] = None
@@ -753,6 +859,108 @@ def edit_task(
         )
 
     return new_title
+
+
+def _update_task_fields(task_id: str, **fields) -> dict:
+    """Load, patch ``fields`` onto one task, and save. Returns the task dict."""
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise ValueError("task_id is required")
+    with file_lock(TASKS_LOCK_PATH):
+        _require_readable(TASKS_FILE_PATH)
+        tasks = load_tasks()
+        task = _find_task(tasks, task_id)
+        if task is None:
+            raise ValueError(f"Task '{task_id}' not found")
+        task.update(fields)
+        save_tasks(tasks)
+        return dict(task)
+
+
+def set_task_notes(task_id: str, notes: str) -> dict:
+    """Replace a task's free-form notepad text."""
+    return _update_task_fields(task_id, notes=_clean_notes(notes))
+
+
+def set_task_quadrant_override(task_id: str, quadrant: str | None) -> dict:
+    """Pin a task to a matrix quadrant (``None`` clears back to automatic)."""
+    return _update_task_fields(
+        task_id, quadrant_override=_clean_quadrant_override(quadrant)
+    )
+
+
+def snooze_task(task_id: str, until=None) -> dict:
+    """Silence notifications for one task.
+
+    ``until`` is a datetime/date/ISO string (timed snooze) or ``None`` for
+    an indefinite snooze that lasts until the task is completed or the
+    snooze is cleared with :func:`clear_task_snooze`.
+    """
+    if until is None:
+        return _update_task_fields(
+            task_id, snoozed_until=None, notification_snoozed=True
+        )
+    return _update_task_fields(
+        task_id,
+        snoozed_until=_clean_remind_at(until),
+        notification_snoozed=False,
+    )
+
+
+def clear_task_snooze(task_id: str) -> dict:
+    """Undo a timed or indefinite notification snooze."""
+    return _update_task_fields(
+        task_id, snoozed_until=None, notification_snoozed=False
+    )
+
+
+def mark_task_notified(task_id: str, when: datetime | None = None) -> dict:
+    """Stamp ``last_notified_at`` after a reminder popup showed the task."""
+    stamp = (when or datetime.now()).isoformat(timespec="minutes")
+    return _update_task_fields(task_id, last_notified_at=stamp)
+
+
+def is_task_notification_due(task, now: datetime | None = None, interval_minutes: float = 60) -> bool:
+    """Whether the hourly notifier should show ``task`` right now.
+
+    A user-picked ``remind_at`` wins: the task becomes due at that time and,
+    once notified, falls back to the global cadence. Without one, the task
+    is due when it has never been notified or the cadence has elapsed.
+    Snoozed tasks (timed or indefinite) are never due.
+    """
+    if not isinstance(task, dict) or not task.get("title"):
+        return False
+    moment = now or datetime.now()
+    if task.get("notification_snoozed"):
+        return False
+    snoozed_until = _parse_dt(task.get("snoozed_until"))
+    if snoozed_until is not None and snoozed_until > moment:
+        return False
+    last = _parse_dt(task.get("last_notified_at"))
+    remind_at = _parse_dt(task.get("remind_at"))
+    if remind_at is not None and (last is None or last < remind_at):
+        return remind_at <= moment
+    if last is None:
+        return True
+    try:
+        interval = float(interval_minutes)
+    except (TypeError, ValueError):
+        interval = 60.0
+    if interval <= 0:
+        return True
+    return (moment - last).total_seconds() >= interval * 60
+
+
+def due_tasks_for_notification(
+    now: datetime | None = None, interval_minutes: float = 60
+) -> list[dict]:
+    """All active tasks due for a notification, in stored order."""
+    moment = now or datetime.now()
+    return [
+        dict(task)
+        for task in load_tasks()
+        if isinstance(task, dict)
+        and is_task_notification_due(task, moment, interval_minutes)
+    ]
 
 
 def mark_task_completed(

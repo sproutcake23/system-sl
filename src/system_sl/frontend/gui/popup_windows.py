@@ -5,6 +5,8 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QDate,
+    QDateTime,
+    QMimeData,
     QObject,
     QRect,
     QRegularExpression,
@@ -21,6 +23,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDateEdit,
+    QDateTimeEdit,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -32,7 +35,9 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QStackedWidget,
@@ -69,6 +74,8 @@ from system_sl.core.tasks import (
     mark_task_completed,
     remove_tasks,
     set_task_goal,
+    set_task_notes,
+    set_task_quadrant_override,
 )
 from system_sl.frontend.gui.data_issue_reporter import (
     drain_data_issues,
@@ -436,6 +443,24 @@ class _TaskRowDelegate(QStyledItemDelegate):
             painter.setPen(fg)
             painter.drawText(brect, Qt.AlignCenter, label)
 
+        # Notepad indicator: a small 📝 at the right edge when the task has
+        # free-form notes (the full text lives in the Notes dialog).
+        if str(meta.get("notes") or "").strip():
+            glyph = "📝"
+            glyph_font = QFont(opt.font)
+            glyph_font.setPointSizeF(max(7.0, opt.font.pointSizeF() - 1.0))
+            painter.setFont(glyph_font)
+            glyph_fm = QFontMetrics(glyph_font)
+            glyph_w = glyph_fm.horizontalAdvance(glyph) + 6
+            if right_edge - glyph_w - title_x >= min_title_width:
+                painter.setPen(QColor(primary_color))
+                painter.drawText(
+                    QRect(right_edge - glyph_w, rect.top(), glyph_w, rect.height()),
+                    Qt.AlignVCenter | Qt.AlignRight,
+                    glyph,
+                )
+                right_edge -= glyph_w + 2
+
         # Title.
         title_font = QFont(opt.font)
         painter.setFont(title_font)
@@ -491,6 +516,57 @@ def _rgba(hex_color: str, alpha: float) -> str:
 _QUADRANT_ORDER = ("Q1", "Q2", "Q3", "Q4")
 
 
+_TASK_DRAG_FORMAT = "application/x-system-sl-task-id"
+
+
+class _QuadrantList(QListWidget):
+    """Matrix quadrant list that accepts task drags from any other quadrant.
+
+    The drag payload is just the stable task id; the owning window persists
+    the drop as a ``quadrant_override`` on the task. ``on_drag_active`` lets
+    the window expand the matrix to all four panels while dragging (hidden
+    panels cannot receive a drop) and restore the adaptive layout after.
+    """
+
+    def __init__(self, quadrant_key: str, parent=None):
+        super().__init__(parent)
+        self.quadrant_key = quadrant_key
+        self.on_drag_active = None  # callable(bool) | None
+        self.on_drop_task = None  # callable(task_id, quadrant_key) | None
+
+    def mimeData(self, items):  # noqa: N802 - Qt override name
+        data = QMimeData()
+        for item in items:
+            key = item.data(Qt.UserRole) if item is not None else None
+            if key:
+                data.setData(_TASK_DRAG_FORMAT, str(key).encode("utf-8"))
+                break
+        return data
+
+    def dragEnterEvent(self, event):  # noqa: N802
+        if event.mimeData().hasFormat(_TASK_DRAG_FORMAT):
+            event.acceptProposedAction()
+            if self.on_drag_active is not None:
+                self.on_drag_active(True)
+        else:
+            super().dragEnterEvent(event)
+
+    def dragLeaveEvent(self, event):  # noqa: N802
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):  # noqa: N802
+        mime = event.mimeData()
+        if not mime.hasFormat(_TASK_DRAG_FORMAT):
+            super().dropEvent(event)
+            return
+        raw = bytes(mime.data(_TASK_DRAG_FORMAT) or b"").decode("utf-8", "ignore")
+        event.acceptProposedAction()
+        if self.on_drop_task is not None and raw:
+            self.on_drop_task(raw, self.quadrant_key)
+        if self.on_drag_active is not None:
+            self.on_drag_active(False)
+
+
 class _QuadrantPanel(QFrame):
     """A single quadrant panel in the Eisenhower matrix.
 
@@ -538,7 +614,11 @@ class _QuadrantPanel(QFrame):
         layout.addWidget(self.subtitle_label)
 
         # Task list inside the panel.
-        self.list = QListWidget()
+        self.list = _QuadrantList(quadrant_key, self)
+        self.list.setDragEnabled(True)
+        self.list.setAcceptDrops(True)
+        self.list.setDropIndicatorShown(True)
+        self.list.setDefaultDropAction(Qt.MoveAction)
         self.list.setItemDelegate(_TaskRowDelegate(self.list, rank_chip_width))
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list.setFrameShape(QFrame.NoFrame)
@@ -994,6 +1074,7 @@ class TasksWindow(QWidget):
             self.setMinimumSize(QSize(860, 480))
         self._embedder = embedder
         self._active_quadrants: list[str] = []
+        self._drag_expanded = False
         self._matrix_style = "side_by_side"
 
         self._order = []
@@ -1173,6 +1254,12 @@ class TasksWindow(QWidget):
                 lambda lst=q_panel.list: self._on_matrix_selection_changed(lst)
             )
             q_panel.list.itemDoubleClicked.connect(lambda _item: self._on_edit())
+            q_panel.list.on_drag_active = self._on_matrix_drag_active
+            q_panel.list.on_drop_task = self._on_matrix_task_dropped
+            q_panel.list.setContextMenuPolicy(Qt.CustomContextMenu)
+            q_panel.list.customContextMenuRequested.connect(
+                lambda pos, lst=q_panel.list: self._show_matrix_context_menu(lst, pos)
+            )
         axis_grid.addWidget(self.matrix, 1, 1)
         axis_grid.setColumnStretch(1, 1)
         axis_grid.setRowStretch(1, 1)
@@ -1212,6 +1299,13 @@ class TasksWindow(QWidget):
         self.edit_button.setIcon(get_icon("edit"))
         self.edit_button.clicked.connect(self._on_edit)
         details_layout.addWidget(self.edit_button)
+
+        self.notes_button = QPushButton("📝 Notes")
+        self.notes_button.setToolTip(
+            "Open this task's persistent notepad (free-form notes kept with the task)"
+        )
+        self.notes_button.clicked.connect(self._on_notes)
+        details_layout.addWidget(self.notes_button)
 
         self.remove_button = QPushButton("Remove")
         self.remove_button.setIcon(get_icon("remove_task"))
@@ -1687,6 +1781,11 @@ class TasksWindow(QWidget):
                 task.get("cognitive_weight"),
                 task.get("deadline"),
                 task.get("description"),
+                task.get("notes"),
+                task.get("quadrant_override"),
+                task.get("remind_at"),
+                task.get("snoozed_until"),
+                task.get("notification_snoozed"),
                 task.get("category"),
                 task.get("stalled_boost_applied"),
                 task.get("fits_now"),
@@ -1875,7 +1974,9 @@ class TasksWindow(QWidget):
         item.setData(_INTENSITY_ROLE, intensity)
         item.setData(_QUADRANT_ROLE, quad or None)
         item.setData(_TASK_META_ROLE, task)
-        item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        item.setFlags(
+            Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
+        )
         tooltip = str(task.get("reason") or "")
         if tooltip:
             item.setToolTip(tooltip)
@@ -1911,6 +2012,64 @@ class TasksWindow(QWidget):
                     panel.list.setCurrentRow(-1)
                     panel.list.blockSignals(False)
         self._update_selected_inspector()
+
+    def _on_matrix_drag_active(self, active: bool) -> None:
+        """Expand to all four quadrants while dragging; restore afterwards."""
+        if active and not self._drag_expanded:
+            self._drag_expanded = True
+            self.matrix.relayout(
+                list(_QUADRANT_ORDER), style=getattr(self, "_matrix_style", "side_by_side")
+            )
+        elif not active and self._drag_expanded:
+            self._drag_expanded = False
+            self.matrix.relayout(
+                self._active_quadrants,
+                style=getattr(self, "_matrix_style", "side_by_side"),
+            )
+
+    def _on_matrix_task_dropped(self, task_id: str, target_quadrant: str) -> None:
+        """Persist a drag as a manual quadrant override (or clear it in auto)."""
+        task = self._text_to_task.get(task_id) or {}
+        auto = str(task.get("auto_quadrant") or task.get("quadrant") or "")
+        try:
+            if target_quadrant == auto:
+                set_task_quadrant_override(task_id, None)
+                self._set_status("Quadrant reset to automatic.")
+            else:
+                set_task_quadrant_override(task_id, target_quadrant)
+                self._set_status(
+                    f'Pinned "{task.get("title", task_id)}" to {target_quadrant}.'
+                )
+        except (ValueError, OSError) as exc:
+            self._set_status(f"Could not move task: {exc}")
+        self._on_matrix_drag_active(False)
+        self._refresh_list()
+
+    def _show_matrix_context_menu(self, source_list: QListWidget, pos) -> None:
+        item = source_list.itemAt(pos)
+        if item is None:
+            return
+        source_list.setCurrentItem(item)
+        task = self._text_to_task.get(item.data(Qt.UserRole)) or {}
+        menu = QMenu(source_list)
+        notes_action = menu.addAction("Edit notes…")
+        override = task.get("quadrant_override")
+        reset_action = None
+        if override:
+            reset_action = menu.addAction(
+                f"Reset to auto quadrant ({task.get('auto_quadrant') or '?'})"
+            )
+        chosen = menu.exec(source_list.viewport().mapToGlobal(pos))
+        if chosen is notes_action:
+            self._on_notes()
+        elif reset_action is not None and chosen is reset_action:
+            task_id = task.get("id") or item.data(Qt.UserRole)
+            try:
+                set_task_quadrant_override(str(task_id), None)
+                self._set_status("Quadrant reset to automatic.")
+            except (ValueError, OSError) as exc:
+                self._set_status(f"Could not reset quadrant: {exc}")
+            self._refresh_list()
 
     def _current_task_dict(self) -> dict | None:
         if self.view_stack.currentWidget() is self.axis_frame:
@@ -1964,7 +2123,22 @@ class TasksWindow(QWidget):
         desc = str(task.get("description") or "").strip()
         if desc:
             short_desc = desc if len(desc) <= 48 else desc[:45].rstrip() + "…"
-            parts.append(f"Notes: {short_desc}")
+            parts.append(f"Description: {short_desc}")
+        notes_text = str(task.get("notes") or "").strip()
+        if notes_text:
+            first_line = notes_text.splitlines()[0]
+            short_notes = (
+                first_line if len(first_line) <= 48 else first_line[:45].rstrip() + "…"
+            )
+            parts.append(f"📝 {short_notes}")
+        if task.get("quadrant_override"):
+            parts.append(f"Quadrant pinned: {task['quadrant_override']}")
+        if task.get("notification_snoozed"):
+            parts.append("Notifications muted")
+        elif task.get("snoozed_until"):
+            parts.append(f"Snoozed until {task['snoozed_until']}")
+        elif task.get("remind_at"):
+            parts.append(f"Remind at {task['remind_at']}")
         self.details_label.setText("  |  ".join(parts))
         self.details_label.setToolTip(desc or str(task.get("reason") or ""))
         self.details_bar.setVisible(True)
@@ -2267,6 +2441,46 @@ class TasksWindow(QWidget):
         record_issue(DataIssue("write_failed", Path(path), detail=str(error)))
         self._set_status(f"Changes could not be saved: {error}")
 
+    def _on_notes(self):
+        """Open the selected task's persistent notepad."""
+        task = self._current_task_dict()
+        if task is None:
+            self._set_status("Select a task first.")
+            return
+        task_id = task.get("id") or None
+        dialog = QDialog(_dialog_parent(self))
+        dialog.setWindowTitle(tr("Task Notes"))
+        dialog.setModal(True)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(f'📝 {task.get("title", "")}'))
+        editor = QPlainTextEdit(str(task.get("notes") or ""))
+        editor.setPlaceholderText(
+            "Your persistent notepad for this task — context, links, thoughts…"
+        )
+        editor.setMinimumSize(QSize(480, 260))
+        layout.addWidget(editor, stretch=1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        try:
+            if task_id:
+                set_task_notes(str(task_id), editor.toPlainText())
+            else:
+                edit_task(
+                    task_id=None,
+                    old_title=str(task.get("title") or ""),
+                    new_title=str(task.get("title") or ""),
+                    notes=editor.toPlainText(),
+                )
+        except (ValueError, OSError) as exc:
+            self._set_status(str(exc))
+            return
+        self._set_status("Notes saved.")
+        self._refresh_list()
+
     def _on_edit(self):
         """Open a dialog to edit title, deadline, cognitive weight, and linked goal."""
         task_id = self._selected()
@@ -2298,6 +2512,13 @@ class TasksWindow(QWidget):
         desc_edit.setPlaceholderText("Optional notes (improves goal matching)")
         form.addRow(tr("Description:"), desc_edit)
 
+        notes_edit = QPlainTextEdit(str(task.get("notes") or ""))
+        notes_edit.setPlaceholderText(
+            "Persistent notepad for this task (not used for goal matching)…"
+        )
+        notes_edit.setMinimumHeight(90)
+        form.addRow(tr("📝 Notes:"), notes_edit)
+
         category_edit = QLineEdit(current_category)
         form.addRow(tr("Category:"), category_edit)
 
@@ -2316,6 +2537,31 @@ class TasksWindow(QWidget):
         deadline_row.addWidget(deadline_edit)
         deadline_row.addStretch(1)
         form.addRow(tr("Deadline:"), deadline_widget)
+
+        current_remind = str(task.get("remind_at") or "")
+        remind_dt = QDateTime()
+        for fmt in ("yyyy-MM-ddTHH:mm", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"):
+            remind_dt = QDateTime.fromString(current_remind, fmt)
+            if remind_dt.isValid():
+                break
+        has_remind = remind_dt.isValid()
+        if not has_remind:
+            remind_dt = QDateTime.currentDateTime().addSecs(3600)
+        remind_check = QCheckBox(tr("Remind at"))
+        remind_edit = QDateTimeEdit()
+        remind_edit.setDisplayFormat("yyyy-MM-dd HH:mm")
+        remind_edit.setCalendarPopup(True)
+        remind_edit.setDateTime(remind_dt)
+        remind_edit.setEnabled(has_remind)
+        remind_check.setChecked(has_remind)
+        remind_check.toggled.connect(remind_edit.setEnabled)
+        remind_widget = QWidget()
+        remind_row = QHBoxLayout(remind_widget)
+        remind_row.setContentsMargins(0, 0, 0, 0)
+        remind_row.addWidget(remind_check)
+        remind_row.addWidget(remind_edit)
+        remind_row.addStretch(1)
+        form.addRow("", remind_widget)
 
         weight_combo = _make_weight_combo(current_weight)
         form.addRow(tr("Cognitive weight:"), weight_combo)
@@ -2408,6 +2654,11 @@ class TasksWindow(QWidget):
 
         new_weight = weight_combo.currentData() or "medium"
         new_desc = desc_edit.text().strip()
+        new_remind = (
+            remind_edit.dateTime().toString("yyyy-MM-ddTHH:mm")
+            if remind_check.isChecked()
+            else None
+        )
         new_category = category_edit.text().strip() or DEFAULT_CATEGORY
         chosen_goal_id = goal_combo.currentData()
 
@@ -2420,6 +2671,8 @@ class TasksWindow(QWidget):
                 new_category=new_category,
                 cognitive_weight=new_weight,
                 description=new_desc,
+                notes=notes_edit.toPlainText(),
+                remind_at=new_remind,
                 vector=rematch_state["vector"],
             )
             rematched = rematch_state["match"]
@@ -2662,6 +2915,13 @@ class GoalsManagerWindow(QWidget):
         self.edit_impact_button.setText("Edit Goal / Impact")
         self.edit_impact_button.clicked.connect(self._on_edit_goal)
 
+        self.notes_button = QPushButton()
+        self.notes_button.setText("📝 Notes")
+        self.notes_button.setToolTip(
+            "Open this goal's persistent notepad (free-form notes kept with the goal)"
+        )
+        self.notes_button.clicked.connect(self._on_goal_notes)
+
         self.view_tasks_button = QPushButton()
         self.view_tasks_button.setIcon(get_icon("tasks"))
         self.view_tasks_button.setText("Linked Tasks")
@@ -2688,6 +2948,7 @@ class GoalsManagerWindow(QWidget):
         self.refresh_button.clicked.connect(self.refresh_goals)
 
         actions_row.addWidget(self.edit_impact_button)
+        actions_row.addWidget(self.notes_button)
         actions_row.addWidget(self.view_tasks_button)
         actions_row.addWidget(self.check_reminders_button)
         actions_row.addWidget(self.snooze_button)
@@ -2733,6 +2994,11 @@ class GoalsManagerWindow(QWidget):
 
             goal_item = QTableWidgetItem(goal.text)
             goal_item.setData(Qt.UserRole, goal.id)
+            if str(goal.notes or "").strip():
+                first_line = goal.notes.strip().splitlines()[0]
+                goal_item.setToolTip(
+                    f"📝 {first_line if len(first_line) <= 80 else first_line[:77] + '…'}"
+                )
 
             impact_item = QTableWidgetItem(f"{goal.impact}/5")
             impact_item.setTextAlignment(Qt.AlignCenter)
@@ -2742,7 +3008,10 @@ class GoalsManagerWindow(QWidget):
             status_item.setForeground(QColor(state_color))
             if status.message:
                 status_item.setToolTip(status.message)
-                goal_item.setToolTip(status.message)
+                notes_tip = goal_item.toolTip()
+                goal_item.setToolTip(
+                    f"{status.message}\n{notes_tip}" if notes_tip else status.message
+                )
 
             pending_item = QTableWidgetItem(str(status.pending_count))
             pending_item.setTextAlignment(Qt.AlignCenter)
@@ -2866,10 +3135,17 @@ class GoalsManagerWindow(QWidget):
         prog_row.addWidget(QLabel(f"(default {g_settings.progress_window_days}d)"))
         prog_row.addStretch(1)
 
+        goal_notes_edit = QPlainTextEdit(str(goal.notes or ""))
+        goal_notes_edit.setPlaceholderText(
+            "Persistent notepad for this goal (context, links, thoughts)…"
+        )
+        goal_notes_edit.setMinimumHeight(90)
+
         form.addRow("Goal:", text_edit)
         form.addRow("Impact (1–5):", impact_combo)
         form.addRow("Plan window (days):", plan_row_w)
         form.addRow("Progress window (days):", prog_row_w)
+        form.addRow("📝 Notes:", goal_notes_edit)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
@@ -2892,6 +3168,7 @@ class GoalsManagerWindow(QWidget):
                 impact=new_impact,
                 plan_window_days=new_plan,
                 progress_window_days=new_prog,
+                notes=goal_notes_edit.toPlainText(),
                 embedder=self._embedder,
             )
             self.status_label.setText(
@@ -2901,6 +3178,41 @@ class GoalsManagerWindow(QWidget):
             self.goals_changed.emit()
         except (ValueError, OSError) as exc:
             self.status_label.setText(f"Could not update goal: {exc}")
+
+    def _on_goal_notes(self) -> None:
+        """Open the selected goal's persistent notepad."""
+        goal_id = self._selected_goal_id()
+        if not goal_id:
+            return
+        goal = next((g for g in load_goals() if g.id == goal_id), None)
+        if goal is None:
+            self.status_label.setText("Goal not found.")
+            return
+        dialog = QDialog(_dialog_parent(self))
+        dialog.setWindowTitle("Goal Notes")
+        dialog.setModal(True)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(f"📝 {goal.text}"))
+        editor = QPlainTextEdit(str(goal.notes or ""))
+        editor.setPlaceholderText(
+            "Your persistent notepad for this goal — context, links, thoughts…"
+        )
+        editor.setMinimumSize(QSize(480, 260))
+        layout.addWidget(editor, stretch=1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        try:
+            update_goal(goal_id, notes=editor.toPlainText(), embedder=self._embedder)
+        except (ValueError, OSError) as exc:
+            self.status_label.setText(f"Could not save notes: {exc}")
+            return
+        self.status_label.setText("Notes saved.")
+        self.refresh_goals()
+        self.goals_changed.emit()
 
     def _on_view_goal_tasks(self) -> None:
         goal_id = self._selected_goal_id()

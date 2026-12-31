@@ -99,13 +99,15 @@ class KnowledgeScheduler(QObject):
     def check(self) -> None:
         try:
             config = load_knowledge_config()
-            if config.enabled and config.is_due():
+            if config.enabled and (
+                config.is_due() or config.chat_summary_due() is not None
+            ):
                 self.start_run(manual=False)
         except Exception:
             logger.debug("knowledge scheduler check failed", exc_info=True)
 
     def _default_process(self, cancel_event: threading.Event) -> dict:
-        from system_sl.knowledge.pipeline import process_links
+        from system_sl.knowledge.pipeline import process_chats, process_links
 
         config = load_knowledge_config()
         start_ts, end_ts = config.run_window()
@@ -117,6 +119,22 @@ class KnowledgeScheduler(QObject):
             max_links=config.max_links,
             cancel_event=cancel_event,
         )
+        chat_day = config.chat_summary_due()
+        if chat_day is not None and not cancel_event.is_set():
+            try:
+                chats = process_chats(
+                    day=chat_day,
+                    allow_remote=config.allow_remote,
+                    cancel_event=cancel_event,
+                )
+                result["chats_written"] = 1 if chats.get("written") else 0
+                result["chat_day"] = chats.get("day")
+                result["chat_path"] = chats.get("path")
+                result["chat_conversations"] = chats.get("conversations") or 0
+            except Exception:
+                logger.debug("daily chat summary failed", exc_info=True)
+                result["chats_written"] = 0
+                result["chat_day"] = chat_day
         return result
 
     def start_run(self, *, manual: bool = False) -> bool:
@@ -142,6 +160,9 @@ class KnowledgeScheduler(QObject):
         try:
             config = load_knowledge_config()
             config.record_run(time.time(), status)
+            chat_day = status.get("chat_day")
+            if isinstance(chat_day, str) and chat_day:
+                config.last_chat_summary_day = chat_day
             save_knowledge_config(config)
         except Exception:
             logger.debug("could not persist knowledge run status", exc_info=True)
@@ -156,6 +177,9 @@ class KnowledgeScheduler(QObject):
             "skipped": int(result.get("skipped") or 0),
             "failed": len(result.get("failed") or []),
             "index_path": str(result.get("index_path") or ""),
+            "chats_written": int(result.get("chats_written") or 0),
+            "chat_day": result.get("chat_day"),
+            "chat_conversations": int(result.get("chat_conversations") or 0),
             "error": "",
         }
         self._record(status)

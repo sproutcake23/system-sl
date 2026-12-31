@@ -30,12 +30,27 @@ def main(argv: list[str]) -> int:
         help="Maximum links to process (default 50; 0 means no limit; --all defaults to no limit).",
     )
     parser.add_argument("--min-duration", type=float, default=0.0)
-    # entry.py dispatches on --process-links but passes the full argv through;
-    # strip the dispatch flag so argparse does not reject it.
+    parser.add_argument("--day", default=None, help="Day to summarize (YYYY-MM-DD; chats mode only).")
+    parser.add_argument("--force", action="store_true", help="Rewrite the summary even if unchanged (chats mode).")
+    # entry.py dispatches on --process-links / --summarize-chats but passes the
+    # full argv through; strip the dispatch flags so argparse rejects neither.
+    chat_mode = "--summarize-chats" in argv
     forwarded = [a for a in argv[1:] if a not in ("--process-links", "--summarize-chats")]
     args = parser.parse_args(forwarded)
 
     import time
+
+    if chat_mode:
+        from system_sl.knowledge.pipeline import process_chats
+
+        result = process_chats(
+            day=args.day,
+            knowledge_dir=args.out,
+            allow_remote=args.allow_remote,
+            force=args.force,
+        )
+        print(json.dumps(result, indent=2))
+        return 0
 
     from system_sl.knowledge.pipeline import process_links
 
