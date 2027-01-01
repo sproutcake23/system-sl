@@ -335,6 +335,11 @@ def derive_tokens(tokens: dict | None = None) -> dict:
     t["sys_color_danger_soft"] = (
         "rgba(255, 92, 138, 0.14)" if dark else "rgba(220, 38, 38, 0.09)"
     )
+    # Selection highlights: soft translucent for both modes
+    t["sys_color_selection_bg"] = (
+        "rgba(255, 255, 255, 0.09)" if dark else "rgba(15, 23, 42, 0.08)"
+    )
+    t["sys_color_selection_text"] = t["sys_color_text_main"]
 
     # --- Vibrant Petrol Glass derived tokens (QSS-only, never in QPalette) ---
     t["sys_color_ambient_a"] = ambient_a
@@ -597,7 +602,7 @@ def get_stylesheet(t=None):
 QWidget {{
     background-color: {t['sys_color_surface']};
     color: {t['sys_color_text_main']};
-    font-family: "Inter", "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif;
+    font-family: "Geist", "Inter", "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif;
     font-size: 13px;
 }}
 
@@ -743,8 +748,8 @@ QTabWidget#mainTabs > QTabBar::tab:hover {{
 QTabWidget#mainTabs > QTabBar::tab:selected {{
     background-color: {t['sys_color_surface']};
     border: 1px solid {t['sys_color_border_default']};
-    border-bottom: none;
-    border-top: 2px solid {t['sys_color_accent_cta']};
+    border-bottom: 1px solid {t['sys_color_surface']}; /* merges flush with pane */
+    border-top: 1px solid {t['sys_color_accent_cta']}; /* clean 1px hairline */
     color: {t['sys_color_text_main']};
     font-weight: 600;
 }}
@@ -1769,8 +1774,8 @@ QTableCornerButton::section {{
     border: none;
 }}
 QTableWidget::item:selected {{
-    background-color: {t['sys_color_data_soft']};
-    color: {t['sys_color_accent_data']};
+    background-color: {t['sys_color_selection_bg']};
+    color: {t['sys_color_selection_text']};
 }}
 QProgressBar#activityBar {{
     background-color: {t['sys_color_disabled_surface']};
