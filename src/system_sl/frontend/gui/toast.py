@@ -194,11 +194,14 @@ class NotificationToast(QFrame):
             "font-size: 11px; background: transparent; border: none;"
         )
 
-    def _handle_action(self) -> None:
-        callback = self._on_action
-        self.dismiss()
-        if callback is not None:
-            callback()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 9, 14, 9)
+        layout.setSpacing(8)
+        check = QLabel("Saved")
+        check.setStyleSheet(f"color: {success}; font-weight: bold; font-size: 11px;")
+        layout.addWidget(check)
+        layout.addWidget(QLabel(message))
+        self.adjustSize()
 
     def dismiss(self) -> None:
         if self._closing:

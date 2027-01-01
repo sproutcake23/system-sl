@@ -318,6 +318,64 @@ class _TaskRowDelegate(QStyledItemDelegate):
         """Return compact ``(label, kind)`` badges for a ranked task dict."""
         return _compact_task_badges(meta)
 
+    @staticmethod
+    def _deadline_state(raw: str, done: bool) -> tuple[str, str]:
+        """Return (ink_token, fill_token) for a deadline clock/timer pill."""
+        if done:
+            return "sys_color_text_muted", "sys_color_disabled_surface"
+        text = str(raw or "").strip()
+        try:
+            if len(text) == 10:
+                due = datetime.fromisoformat(text).replace(hour=23, minute=59)
+            else:
+                due = datetime.fromisoformat(text.replace(" ", "T"))
+        except ValueError:
+            return "sys_color_text_muted", "sys_color_disabled_surface"
+        delta = (due - datetime.now()).total_seconds()
+        if delta <= 0:
+            return "sys_color_alert", "sys_color_danger_soft"
+        if delta <= 86400:
+            return "sys_color_warning", "sys_color_warning_soft"
+        return "sys_color_text_secondary", "sys_color_disabled_surface"
+
+    @staticmethod
+    def _draw_deadline_pill(
+        painter,
+        right_x: int,
+        center_y: int,
+        text: str,
+        tokens: dict,
+        done: bool,
+        font: QFont,
+    ) -> int:
+        """Draw a compact clock/timer pill; returns its width."""
+        ink_key, fill_key = _TaskRowDelegate._deadline_state(text, done)
+        ink = QColor(tokens[ink_key])
+        fill = QColor(tokens[fill_key])
+        fm = QFontMetrics(font)
+        label = fm.elidedText(text, Qt.TextElideMode.ElideRight, 130)
+        width = 24 + fm.horizontalAdvance(label)
+        pill = QRect(right_x - width, center_y - 9, width, 18)
+        painter.setPen(QPen(QColor(tokens["sys_color_edge_light"]), 1))
+        painter.setBrush(QBrush(fill))
+        painter.drawRoundedRect(pill, 9, 9)
+
+        cx, cy = pill.left() + 9, center_y
+        painter.setPen(QPen(ink, 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QPoint(cx, cy), 4, 4)
+        painter.drawLine(QPoint(cx, cy), QPoint(cx, cy - 3))
+        painter.drawLine(QPoint(cx, cy), QPoint(cx + 2, cy + 1))
+
+        painter.setFont(font)
+        painter.setPen(ink)
+        painter.drawText(
+            QRect(pill.left() + 17, pill.top(), width - 20, pill.height()),
+            Qt.AlignVCenter | Qt.AlignLeft,
+            label,
+        )
+        return width
+
     def paint(self, painter, option, index):
         if index.data(_ROW_KIND_ROLE) != "task":
             super().paint(painter, option, index)
