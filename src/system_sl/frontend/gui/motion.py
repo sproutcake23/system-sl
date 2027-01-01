@@ -16,6 +16,11 @@ from __future__ import annotations
 
 import os
 
+try:
+    import shiboken6
+except Exception:  # pragma: no cover - shiboken6 may be missing in some envs
+    shiboken6 = None
+
 from PySide6.QtCore import (
     QEasingCurve,
     QObject,
@@ -136,9 +141,15 @@ def animate_width(
         nonlocal applied
         if applied:
             return
+        # Guard against deleted widget
+        if shiboken6 is not None and not shiboken6.isValid(widget):
+            return
+        try:
+            widget.setMinimumWidth(end_width)
+            widget.setMaximumWidth(end_width)
+        except RuntimeError:
+            return
         applied = True
-        widget.setMinimumWidth(end_width)
-        widget.setMaximumWidth(end_width)
         if on_finished is not None:
             on_finished()
 
@@ -162,7 +173,19 @@ def animate_width(
     # the widget always reaches its exact target geometry.
     fallback = QTimer(widget)
     fallback.setSingleShot(True)
-    fallback.timeout.connect(lambda: (group.stop(), _apply_final()))
+
+    def _fallback_callback() -> None:
+        # Check if group is still valid before stopping
+        if shiboken6 is not None and not shiboken6.isValid(group):
+            _apply_final()
+            return
+        try:
+            group.stop()
+        except RuntimeError:
+            pass
+        _apply_final()
+
+    fallback.timeout.connect(_fallback_callback)
     fallback.start(duration_ms + 150)
 
 
@@ -179,10 +202,17 @@ def fade_in(widget: QWidget, duration_ms: int = DEFAULT_DURATION_MS) -> None:
         nonlocal finished
         if finished:
             return
+        # Guard against deleted widget
+        if shiboken6 is not None and not shiboken6.isValid(widget):
+            finished = True
+            return
         finished = True
         # Never leave a partially transparent effect on a content pane.
-        effect.setOpacity(1.0)
-        widget.setGraphicsEffect(None)
+        try:
+            effect.setOpacity(1.0)
+            widget.setGraphicsEffect(None)
+        except RuntimeError:
+            pass
 
     animation = QPropertyAnimation(effect, b"opacity", widget)
     animation.setDuration(duration_ms)
