@@ -188,10 +188,10 @@ def _check_test_main_window_new_tab_shortcuts_and_shutdown(main_win):
 
 
 def _check_test_inline_add_button_creates_agent_tab(main_win):
-    """The '+' never creates a duplicate Agent tab; it focuses the dock."""
+    """The '+' button has been removed; Agent lives exclusively in the dock."""
     workspace = _workspace(main_win)
     before = workspace.count()
-    workspace._tab_bar.addRequested.emit()
+    # The + button is gone; verify no Agent tabs can be created in workspace
     assert workspace.count() == before
     assert all(
         workspace._record_at(i).kind != AGENT for i in range(workspace.count())
@@ -286,7 +286,8 @@ def _check_test_context_menu_offers_reopen(main_win):
     workspace.close_tab(workspace.current_index())
     menu = workspace._build_tab_context_menu(QPoint(0, 0))
     titles = [action.text() for action in menu.actions()]
-    assert any("New Agent Tab" in text for text in titles)
+    # "+" button and "New Agent Tab" have been removed; Agent lives in dock
+    assert not any("New Agent Tab" in text for text in titles)
     assert any("Reopen closed tab" in text for text in titles)
     assert any("Next Tab" in text for text in titles)
 

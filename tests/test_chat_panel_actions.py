@@ -414,7 +414,7 @@ def test_delete_chat_removes_it_and_opens_the_next(panel, monkeypatch):
         time.sleep(0.01)
     assert memory_mod.get_conversation(doomed) is None
     assert widget._thread_id == keep
-    assert widget.history_combo.findData(doomed) < 0
+    # History is now in the overflow menu dialog; no history_combo to check
 
 
 def test_theme_change_redraws_existing_bubbles(panel):

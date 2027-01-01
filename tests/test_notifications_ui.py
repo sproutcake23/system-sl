@@ -20,19 +20,19 @@ def test_notification_is_the_centred_window_with_a_dismiss_button():
     notifications_ui.get_current_sound = lambda *a, **k: "dummy.wav"
 
     # Exact centering math holds across resolutions and multi-monitor offsets.
-    pos_1080 = notifications_ui.compute_center_position(360, 220, QRect(0, 0, 1920, 1080))
-    assert (pos_1080.x(), pos_1080.y()) == (780, 430)
+    pos_1080 = notifications_ui.compute_center_position(640, 220, QRect(0, 0, 1920, 1080))
+    assert (pos_1080.x(), pos_1080.y()) == (640, 430)
     pos_4k_offset = notifications_ui.compute_center_position(
-        360, 220, QRect(1920, 40, 3840, 2120)
+        640, 220, QRect(1920, 40, 3840, 2120)
     )
-    assert (pos_4k_offset.x(), pos_4k_offset.y()) == (3660, 990)
+    assert (pos_4k_offset.x(), pos_4k_offset.y()) == (3520, 990)
 
     window = notifications_ui.SystemNotification()
     window.display_message(["First task", "Second task"])
 
-    # Small compact centered card (not the old 800x500 giant panel).
-    assert window.width() == 360
-    assert window.height() <= 360
+    # Generous centered card (~640x380, responsive clamping).
+    assert window.width() == 640
+    assert window.height() <= 380
     assert window.header_text.text() == "NOTIFICATION"
     assert window.hint_label.text() == (
         "Select a task, then press C to complete it, or snooze it below"
