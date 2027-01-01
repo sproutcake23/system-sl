@@ -18,7 +18,7 @@ from PySide6.QtCore import (
     QThread,
     Signal,
 )
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPen, QKeySequence, QShortcut
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPen, QKeySequence, QPolygon, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -472,9 +472,13 @@ class _TaskRowDelegate(QStyledItemDelegate):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(QColor(flag_color)))
         painter.drawPolygon(
-            QPoint(flag_rect.left() + 2, flag_rect.top() + 4),
-            QPoint(flag_rect.left() + 10, flag_rect.top() + 8),
-            QPoint(flag_rect.left() + 2, flag_rect.top() + 12),
+            QPolygon(
+                [
+                    QPoint(flag_rect.left() + 2, flag_rect.top() + 4),
+                    QPoint(flag_rect.left() + 10, flag_rect.top() + 8),
+                    QPoint(flag_rect.left() + 2, flag_rect.top() + 12),
+                ]
+            )
         )
         title_x += 16
 

@@ -360,3 +360,65 @@ def test_motion_short_circuits_offscreen(gui_env, monkeypatch):
     monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
     monkeypatch.setenv("SYSTEM_SL_REDUCE_MOTION", "1")
     assert motion.motion_enabled() is False
+
+
+def test_task_row_delegate_paints_offscreen(gui_env):
+    """Painting a populated task row must not raise (flag/deadline/chip/G paths).
+
+    Regression: the priority flag used ``drawPolygon`` with varargs points,
+    which PySide6 rejects; in the live event loop Qt swallows the exception
+    into a printed traceback and the rest of the row never paints.
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QImage, QPainter
+    from PySide6.QtWidgets import QListWidget, QListWidgetItem, QStyleOptionViewItem
+
+    from system_sl.frontend.gui import popup_windows as pw
+
+    deadline = (date.today() + timedelta(days=1)).isoformat()
+    for weight in ("heavy", "medium", "light"):
+        view = QListWidget()
+        delegate = pw._TaskRowDelegate(view, rank_chip_width=18)
+        view.setItemDelegate(delegate)
+
+        item = QListWidgetItem("Write the report")
+        item.setData(Qt.ItemDataRole.UserRole, "task-1")
+        item.setData(pw._ROW_KIND_ROLE, "task")
+        item.setData(pw._RANK_ROLE, 1)
+        item.setData(pw._LOCAL_RANK_ROLE, 1)
+        item.setData(pw._INTENSITY_ROLE, 0.8)
+        item.setData(
+            pw._TASK_META_ROLE,
+            {
+                "goal_name": "Ship v2",
+                "goal_source": "confirmed",
+                "cognitive_weight": weight,
+                "deadline": deadline,
+                "quadrant": "Q1",
+            },
+        )
+        item.setData(pw._CATEGORY_ROLE, "work")
+        item.setData(pw._DEADLINE_ROLE, deadline)
+        item.setData(pw._WEIGHT_ROLE, weight)
+        item.setData(pw._DONE_ROLE, False)
+        view.addItem(item)
+
+        image = QImage(340, 28, QImage.Format.Format_ARGB32)
+        image.fill(QColor(0, 0, 0, 0))
+        painter = QPainter(image)
+        try:
+            option = QStyleOptionViewItem()
+            option.rect = image.rect()
+            option.widget = view
+            delegate.paint(painter, option, view.indexFromItem(item))
+        finally:
+            painter.end()
+
+        painted = sum(
+            1
+            for y in range(image.height())
+            for x in range(image.width())
+            if image.pixelColor(x, y).alpha() > 0
+        )
+        assert painted > 100, f"row did not paint for weight={weight}"
+        view.deleteLater()
