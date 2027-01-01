@@ -2209,10 +2209,17 @@ class TasksWindow(QWidget):
         return self._text_to_task.get(item.data(Qt.UserRole))
 
     def _task_breakdown(self, task: dict) -> str:
-        """Plain two-line summary: the task's goal and why it sits there."""
+        """Row/inspector breakdown: goal, plain reason, metrics and inputs."""
         goal_name = str(task.get("goal_name") or "").strip()
         lines = [f"Goal: {goal_name}" if goal_name else "Goal: none linked"]
         lines.append(_why_here_reason(task))
+        importance = float(task.get("importance") or 0.0)
+        urgency = float(task.get("urgency") or 0.0)
+        do_now = float(task.get("do_now_score") or 0.0)
+        lines.append(f"I {importance:.2f} · U {urgency:.2f} · DN {do_now:.2f}")
+        reason = str(task.get("reason") or "").strip()
+        if reason:
+            lines.append(reason)
         return "\n".join(lines)
 
     def _render_task_details(self, task: dict | None, tokens: dict | None = None) -> None:

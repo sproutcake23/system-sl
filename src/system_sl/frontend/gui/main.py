@@ -2515,6 +2515,7 @@ class MainWindow(QMainWindow):
     def _shutdown_for_quit(self) -> None:
         """Stop background work so nothing outlives the application."""
         self._shutting_down = True
+        self.theme_manager.shutdown()
         self._data_issue_monitor.stop()
         if self._reminders_dialog is not None:
             self._reminders_dialog.close()

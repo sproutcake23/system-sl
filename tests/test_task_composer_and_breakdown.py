@@ -246,7 +246,7 @@ def test_breakdown_covers_goal_and_priority_inputs(gui_env):
 
 def test_context_menu_converts_task_to_goal(gui_env, monkeypatch):
     from PySide6.QtCore import QPoint
-    from PySide6.QtWidgets import QAction
+    from PySide6.QtGui import QAction
 
     from system_sl.frontend.gui import popup_windows as pw
     from system_sl.frontend.gui.popup_windows import TasksWindow, _ROW_KIND_ROLE

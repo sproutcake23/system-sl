@@ -1,4 +1,4 @@
-/* feedback dialog — builds a mailto draft to team-arise@googlegroups.com */
+/* feedback dialog — builds a Gmail compose draft to team-arise@googlegroups.com */
 (function(){
  const EMAIL='team-arise@googlegroups.com';
  if(window.__slFeedbackInit)return;
@@ -16,7 +16,7 @@
     '<button class="fb-close" type="button" data-fb-close aria-label="Close feedback">×</button>'+
    '</div>'+
    '<div class="fb-form-wrap" id="fbFormWrap">'+
-    '<p class="fb-lead">Found a bug, have an idea, or just have a question? Your message goes to <a href="mailto:'+EMAIL+'">'+EMAIL+'</a>.</p>'+
+    '<p class="fb-lead">Found a bug, have an idea, or just have a question? Your message goes to <a href="https://mail.google.com/mail/?view=cm&amp;fs=1&amp;to='+encodeURIComponent(EMAIL)+'" target="_blank" rel="noopener">'+EMAIL+'</a>.</p>'+
     '<form class="fb-form" id="fbForm" novalidate>'+
      '<fieldset class="fb-types"><legend>What is this about?</legend><div class="fb-chips">'+
       TYPES.map(function(t,i){return '<label class="fb-chip"><input type="radio" name="fbType" value="'+t+'"'+(i===0?' checked':'')+'><span>'+t+'</span></label>'}).join('')+
@@ -27,18 +27,18 @@
      '</div>'+
      '<label class="fb-field"><span>Message</span><textarea name="fbMessage" rows="5" maxlength="4000" placeholder="Describe the bug, idea, or question…" required aria-describedby="fbError"></textarea></label>'+
      '<p class="fb-error" id="fbError" role="alert" hidden></p>'+
-     '<div class="fb-foot"><span class="fb-note">Opens a draft in your email app</span>'+
-      '<span class="fb-actions"><button type="button" class="fb-btn ghost" data-fb-close>Cancel</button><button type="submit" class="fb-btn primary">Open email app ↗</button></span>'+
+     '<div class="fb-foot"><span class="fb-note">Opens Gmail compose in a new tab</span>'+
+      '<span class="fb-actions"><button type="button" class="fb-btn ghost" data-fb-close>Cancel</button><button type="submit" class="fb-btn primary">Compose in Gmail ↗</button></span>'+
      '</div>'+
     '</form>'+
    '</div>'+
    '<div class="fb-done" id="fbDone" hidden>'+
     '<div class="fb-check" aria-hidden="true">✓</div>'+
-    '<h3>Your email app is opening.</h3>'+
-    '<p>Press <b>Send</b> in the draft to deliver your feedback to <b>'+EMAIL+'</b>. If nothing opened, copy the draft below and email it to us.</p>'+
+    '<h3>Gmail is opening in a new tab.</h3>'+
+    '<p>Press <b>Send</b> in the Gmail draft to deliver your feedback to <b>'+EMAIL+'</b>. If the new tab did not open, copy the draft below and email it to us.</p>'+
     '<div class="fb-recipient"><span>To</span><code>'+EMAIL+'</code><button type="button" class="fb-copy" data-fb-copy="address">Copy address</button></div>'+
     '<pre class="fb-draft" id="fbDraft" tabindex="0"></pre>'+
-    '<div class="fb-actions"><button type="button" class="fb-btn ghost" data-fb-back>Back to edit</button><button type="button" class="fb-btn ghost" data-fb-copy="draft">Copy draft</button><a class="fb-btn primary" id="fbOpenMail" href="mailto:'+EMAIL+'">Open email app again ↗</a></div>'+
+    '<div class="fb-actions"><button type="button" class="fb-btn ghost" data-fb-back>Back to edit</button><button type="button" class="fb-btn ghost" data-fb-copy="draft">Copy draft</button><a class="fb-btn primary" id="fbOpenMail" href="https://mail.google.com/mail/?view=cm&amp;fs=1&amp;to='+encodeURIComponent(EMAIL)+'" target="_blank" rel="noopener">Open Gmail again ↗</a></div>'+
    '</div>'+
    '<span class="fb-sr" id="fbCopyStatus" aria-live="polite"></span>'+
   '</div>';
@@ -52,7 +52,7 @@
  const copyStatus=dialog.querySelector('#fbCopyStatus');
  const msgEl=form.querySelector('[name="fbMessage"]');
  const emailEl=form.querySelector('[name="fbEmail"]');
- let lastTrigger=null,mailto='',draftText='';
+ let lastTrigger=null,composeHref='',draftText='';
 
  function focusable(){return Array.from(dialog.querySelectorAll('button,a[href],input,textarea')).filter(function(el){return !el.disabled&&el.offsetParent!==null})}
  function open(trigger){
@@ -84,14 +84,14 @@
   var subject='['+type+'] '+(first||'Feedback for The System');
   var from=name||email?(name)+(email?(name?' <':'')+email+(name?'>':''):''):'';
   var body='Type: '+type+'\n'+(from?'From: '+from+'\n':'')+'\n'+msg+'\n\n—\nSent from The System website';
-  var url='mailto:'+EMAIL+'?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body);
+  var url='https://mail.google.com/mail/?view=cm&fs=1&to='+encodeURIComponent(EMAIL)+'&su='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body);
   var preview='To: '+EMAIL+'\nSubject: '+subject+'\n\n'+body;
   return {url:url,preview:preview};
  }
  function launch(url){
-  var a=document.createElement('a');a.href=url;a.style.display='none';a.setAttribute('aria-hidden','true');
+  var a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener';a.style.display='none';a.setAttribute('aria-hidden','true');
   document.body.appendChild(a);
-  try{a.click()}catch(e){try{window.location.href=url}catch(_){}}
+  try{a.click()}catch(e){try{window.open(url,'_blank','noopener')}catch(_){}}
   setTimeout(function(){a.remove()},0);
  }
  function copyText(text,label){
@@ -147,14 +147,14 @@
   if(!msg){showError('Write a message first.');msgEl.focus();return}
   if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){showError('Enter a valid email address, or leave it blank.');emailEl.setAttribute('aria-invalid','true');emailEl.focus();return}
   showError('');
-  var d=buildDraft();mailto=d.url;draftText=d.preview;
+  var d=buildDraft();composeHref=d.url;draftText=d.preview;
   draftEl.textContent=draftText;
-  openMail.href=mailto;
+  openMail.href=composeHref;
   formWrap.hidden=true;done.hidden=false;
   dialog.scrollTop=0;
   copyStatus.textContent='';
   var back=done.querySelector('[data-fb-back]');if(back&&back.focus)back.focus();
-  launch(mailto);
+  launch(composeHref);
  });
  // keep dialog inside viewport on resize; native dialog handles it, no-op here
 })();
