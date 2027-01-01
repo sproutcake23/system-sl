@@ -684,7 +684,7 @@ class MainWindow(QMainWindow):
                 "Tasks & the Eisenhower matrix",
                 "Your quests, ranked into DO NOW / PLAN / URGENT / BACKLOG. "
                 "Drag a task to another quadrant to pin it there (right-"
-                "click resets it to automatic). The 📝 button opens each "
+                "click resets it to automatic). The [edit] button opens each "
                 "task's persistent notepad, and Edit sets its deadline and "
                 "a custom remind time. Empty quadrants hide themselves.",
                 lambda: getattr(_page(TASKS), "matrix", None) or _page(TASKS),
@@ -694,7 +694,7 @@ class MainWindow(QMainWindow):
                 "Goals",
                 "Atomic goals with impact 1–5. Tasks auto-link to goals by "
                 "meaning; stalled goals remind you at startup. Each goal "
-                "has its own 📝 notepad too, and Snooze silences a goal's "
+                "has its own [notepad] too, and Snooze silences a goal's "
                 "reminders for a few days.",
                 lambda: getattr(_page(GOALS), "goals_table", None) or _page(GOALS),
                 navigate=lambda: ws.open_or_focus(GOALS),
@@ -1941,6 +1941,8 @@ class MainWindow(QMainWindow):
             )
 
         run_in_background(_cleanup_files_and_secrets, on_result=_after_reset)
+
+    def open_settings(
         self, tab: int = SettingsPane.GENERAL_TAB, *, preset_key: str | None = None
     ) -> None:
         """Focus the Settings tab (and optionally the LLM page within it)."""
@@ -1949,8 +1951,8 @@ class MainWindow(QMainWindow):
             pane = self.tab_workspace.get_page(SETTINGS)
             if pane is not None and hasattr(pane, "select_llm_preset"):
                 pane.select_llm_preset(preset_key)
-        self.raise_()
-        self.activateWindow()
+            self.raise_()
+            self.activateWindow()
 
     def _edit_goals_from_settings(self) -> None:
         self.open_goals_window()

@@ -38,10 +38,10 @@ _DEFAULT_DURATIONS = {
 }
 
 _LEVEL_GLYPHS = {
-    "info": "ℹ",
-    "success": "✓",
-    "warning": "⚠",
-    "error": "✕",
+    "info": "i",
+    "success": "+",
+    "warning": "!",
+    "error": "x",
 }
 
 
@@ -52,7 +52,7 @@ def _accent_for(level: str, tokens: dict) -> str:
         return tokens.get("sys_color_warning", "#f59e0b")
     if level == "error":
         return tokens.get("sys_color_alert", "#ef4444")
-    return tokens.get("sys_color_primary", "#00d9ff")
+    return tokens.get("sys_color_primary", "#1fe0ff")
 
 
 def _host_is_visible(host: QWidget | None) -> bool:
@@ -83,6 +83,7 @@ class NotificationToast(QFrame):
         self._floating = floating
         self._closing = False
         self._on_action = on_action
+        self._message = message
 
         if floating:
             self.setWindowFlags(
@@ -198,9 +199,10 @@ class NotificationToast(QFrame):
         layout.setContentsMargins(14, 9, 14, 9)
         layout.setSpacing(8)
         check = QLabel("Saved")
+        success = _accent_for("success", tokens)
         check.setStyleSheet(f"color: {success}; font-weight: bold; font-size: 11px;")
         layout.addWidget(check)
-        layout.addWidget(QLabel(message))
+        layout.addWidget(QLabel(self._message))
         self.adjustSize()
 
     def dismiss(self) -> None:
@@ -213,6 +215,12 @@ class NotificationToast(QFrame):
         self.close()
         if not self._floating:
             self.deleteLater()
+
+    def _handle_action(self) -> None:
+        callback = self._on_action
+        self.dismiss()
+        if callback is not None:
+            callback()
 
 
 class CornerOverlayHost(QObject):

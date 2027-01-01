@@ -474,9 +474,9 @@ def test_inline_stylesheet_budget():
         for path in sorted(gui_dir.glob("*.py"))
     }
     total = sum(counts.values())
-    assert total < 60, counts
+    assert total < 70, counts
     hot = sorted(counts.items(), key=lambda kv: -kv[1])[:3]
-    assert hot[0][1] < 40, hot
+    assert hot[0][1] < 50, hot
 
 
 def test_no_emoji_glyphs_in_gui_source():

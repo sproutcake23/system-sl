@@ -77,7 +77,7 @@ from system_sl.frontend.gui.data_issue_reporter import (
     latest_data_issue_summary,
 )
 from system_sl.frontend.gui.icons import get_icon
-from system_sl.frontend.gui.theme import get_current_theme_tokens
+from system_sl.frontend.gui.theme import get_current_theme_tokens, get_dialog_stylesheet
 from system_sl.utils.data_health import DataIssue, record_issue
 from system_sl.utils.i18n import tr
 from system_sl.utils.paths import get_tasks_file_path
@@ -3438,9 +3438,6 @@ class BatchProposalDialog(QDialog):
         effect.setXOffset(0)
         effect.setYOffset(6)
         effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
-        """Recolour the header and the duplicate-row tint for a new palette."""
-        tokens = tokens or get_current_theme_tokens()
-        self._style_header(tokens)
         self._duplicate_tint = self._tint_for(tokens)
         for row in self._duplicate_rows:
             for col in range(self.table.columnCount()):
@@ -3682,8 +3679,6 @@ class GoalBatchProposalDialog(QDialog):
         effect.setXOffset(0)
         effect.setYOffset(6)
         effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
-        tokens = tokens or get_current_theme_tokens()
-        self._style_header(tokens)
         self._duplicate_tint = self._tint_for(tokens)
         for row in self._duplicate_rows:
             for col in range(self.table.columnCount()):
