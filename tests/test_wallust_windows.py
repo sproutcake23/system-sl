@@ -69,3 +69,19 @@ def test_managed_wallust_download_is_verified_and_found(tmp_path, monkeypatch):
     monkeypatch.setattr(wallust_theme.shutil, "which", lambda name: None)
     monkeypatch.delenv("SYSTEM_SL_WALLUST", raising=False)
     assert wallust_theme.find_wallust() == installed
+
+
+def test_system_wallust_on_path_beats_managed_download(tmp_path, monkeypatch):
+    from system_sl.services import wallust_installer
+    from system_sl.utils import wallust_theme
+
+    managed = tmp_path / wallust_installer.executable_name()
+    managed.write_bytes(b"managed")
+    monkeypatch.delenv("SYSTEM_SL_WALLUST", raising=False)
+    monkeypatch.setattr(wallust_theme, "_bundled_dirs", lambda: iter(()))
+    monkeypatch.setattr(wallust_theme.shutil, "which", lambda name: "/usr/bin/wallust")
+    monkeypatch.setattr(
+        wallust_installer, "find_installed_executable", lambda manifest=None: str(managed)
+    )
+
+    assert wallust_theme.find_wallust() == "/usr/bin/wallust"

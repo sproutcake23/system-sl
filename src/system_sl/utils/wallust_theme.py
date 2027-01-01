@@ -113,6 +113,10 @@ def find_wallust() -> Optional[str]:
             if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
                 return str(candidate)
 
+    system = shutil.which("wallust")
+    if system:
+        return system
+
     try:
         from system_sl.services import wallust_installer
 
@@ -122,7 +126,7 @@ def find_wallust() -> Optional[str]:
     if managed and os.path.isfile(managed):
         return managed
 
-    return shutil.which("wallust")
+    return None
 
 
 def ensure_wallust(cancel_event: threading.Event | None = None) -> Optional[str]:
