@@ -204,7 +204,7 @@ def _make_reminder_chip(state_label: str, state, message: str) -> QFrame:
     text = QLabel(state_label)
     text.setStyleSheet(
         f"font-weight: bold; font-size: 11px;"
-        f"color: {tokens.get('sys_color_button_text', '#67e8ff')};"
+        f"color: {tokens.get('sys_color_button_text', '#8db8fb')};"
     )
     chip_layout.addWidget(text)
     chip.setToolTip(message)
@@ -258,7 +258,7 @@ class _ArrowComboBox(QComboBox):
         from PySide6.QtGui import QColor, QPainter, QPen
 
         tokens = get_current_theme_tokens()
-        arrow_color = tokens.get("sys_color_button_text", "#67e8ff")
+        arrow_color = tokens.get("sys_color_button_text", "#8db8fb")
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -3011,8 +3011,8 @@ class GoalsManagerWindow(QWidget):
     def refresh_theme(self, tokens=None):
         if tokens is None:
             tokens = get_current_theme_tokens()
-        primary = tokens.get("sys_color_primary", "#00d9ff")
-        text_secondary = tokens.get("sys_color_text_secondary", "#b3d4ff")
+        primary = tokens.get("sys_color_primary", "#5b9bf8")
+        text_secondary = tokens.get("sys_color_text_secondary", "#9ba5b4")
         self.header_label.setStyleSheet(f"font-size: 16px; font-weight: bold; color: {primary};")
         self.subtitle_label.setStyleSheet(f"font-size: 12px; color: {text_secondary};")
 
@@ -3022,12 +3022,12 @@ class GoalsManagerWindow(QWidget):
         self._goals_refreshing = True
         current_day = today or date.today()
 
-        def _compute():
-            from goal_engine import evaluate_goal, is_snoozed
-
-            goals = load_goals()
-            settings = load_goal_settings()
-            all_tasks = load_all_goal_tasks(default_date=current_day)
+        self.goals_table.setRowCount(len(goals))
+        for row, goal in enumerate(goals):
+            status = evaluate_goal(goal, all_tasks, current_day, settings)
+            state_label, state_color = _goal_state_display().get(
+                status.state, (status.state.value.upper(), "#edf0f5")
+            )
             rows = [
                 (
                     goal,
@@ -3680,14 +3680,14 @@ class BatchProposalDialog(QDialog):
 
     @staticmethod
     def _tint_for(tokens: dict) -> QColor:
-        tint = QColor(tokens.get("sys_color_alert", "#ff6b8a"))
+        tint = QColor(tokens.get("sys_color_alert", "#f87171"))
         tint.setAlpha(70)
         return tint
 
     def _style_header(self, tokens: dict) -> None:
         self._header.setStyleSheet(
             "font-weight: bold; font-size: 13px; "
-            f"color: {tokens.get('sys_color_text_main', '#d6e7ff')};"
+            f"color: {tokens.get('sys_color_text_main', '#edf0f5')};"
         )
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
@@ -3906,14 +3906,14 @@ class GoalBatchProposalDialog(QDialog):
 
     @staticmethod
     def _tint_for(tokens: dict) -> QColor:
-        tint = QColor(tokens.get("sys_color_alert", "#ff6b8a"))
+        tint = QColor(tokens.get("sys_color_alert", "#f87171"))
         tint.setAlpha(70)
         return tint
 
     def _style_header(self, tokens: dict) -> None:
         self._header.setStyleSheet(
             "font-weight: bold; font-size: 13px; "
-            f"color: {tokens.get('sys_color_text_main', '#d6e7ff')};"
+            f"color: {tokens.get('sys_color_text_main', '#edf0f5')};"
         )
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
