@@ -51,7 +51,7 @@ from system_sl.frontend.gui.tab_workspace import (
     TASKS,
     TabWorkspace,
 )
-from system_sl.frontend.gui.motion import animate_width, show_toast
+from system_sl.frontend.gui.motion import animate_width
 from system_sl.frontend.gui.theme import THEME_MODE_LABELS, THEME_MODES
 from system_sl.frontend.gui.theme_manager import get_theme_manager
 from system_sl.frontend.gui.icons import get_icon, initialize_icons
@@ -675,7 +675,7 @@ class MainWindow(QMainWindow):
                 "Tasks & the Eisenhower matrix",
                 "Your quests, ranked into DO NOW / PLAN / URGENT / BACKLOG. "
                 "Drag a task to another quadrant to pin it there (right-"
-                "click resets it to automatic). The 📝 button opens each "
+                "click resets it to automatic). The Notes button opens each "
                 "task's persistent notepad, and Edit sets its deadline and "
                 "a custom remind time. Empty quadrants hide themselves.",
                 lambda: getattr(_page(TASKS), "matrix", None) or _page(TASKS),
@@ -685,7 +685,7 @@ class MainWindow(QMainWindow):
                 "Goals",
                 "Atomic goals with impact 1–5. Tasks auto-link to goals by "
                 "meaning; stalled goals remind you at startup. Each goal "
-                "has its own 📝 notepad too, and Snooze silences a goal's "
+                "has its own notepad too, and Snooze silences a goal's "
                 "reminders for a few days.",
                 lambda: getattr(_page(GOALS), "goals_table", None) or _page(GOALS),
                 navigate=lambda: ws.open_or_focus(GOALS),
@@ -2345,10 +2345,11 @@ class MainWindow(QMainWindow):
             return
         url = _clean_aw_url(self.aw_url_field.text())
         if url is None:
-            QMessageBox.warning(
+            show_toast(
                 self,
-                "Invalid address",
                 "Enter an http:// or https:// address.",
+                level="warning",
+                title="Invalid address",
             )
             self._sync_aw_mode_controls()
             return
@@ -2362,11 +2363,12 @@ class MainWindow(QMainWindow):
             MODE_EXTERNAL, url, enabled=self.activitywatch_check.isChecked()
         )
         if not probe_server(url, timeout=2.0):
-            QMessageBox.information(
+            show_toast(
                 self,
-                "ActivityWatch server not responding",
-                f"No server answered at {url} yet.\n\n"
+                f"No server answered at {url} yet. "
                 "Tracking will use it automatically once it is running.",
+                level="info",
+                title="ActivityWatch server not responding",
             )
         self._sync_aw_mode_controls()
 

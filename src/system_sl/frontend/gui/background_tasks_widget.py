@@ -95,7 +95,7 @@ class _JobCard(QFrame):
         tokens = tokens or get_current_theme_tokens()
         surface = tokens.get("sys_color_surface_raised", "#0e1626")
         border = tokens.get("sys_color_border", "#2b394f")
-        primary = tokens.get("sys_color_primary", "#00d9ff")
+        primary = tokens.get("sys_color_primary", "#5b9bf8")
         text = tokens.get("sys_color_text_main", "#e6eef9")
         secondary = tokens.get("sys_color_text_secondary", "#9ab0cc")
         self.setStyleSheet(

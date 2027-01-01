@@ -1293,6 +1293,11 @@ QToolTip {{
 def get_chip_stylesheet(t=None) -> str:
     """Token-driven QSS for quote/attachment chips and status pills."""
     t = derive_tokens(t)
+    _hdr_bg = (
+        "rgba(255, 255, 255, 0.03)"
+        if _qcolor(t, "sys_color_background").lightness() < 128
+        else "rgba(15, 23, 42, 0.03)"
+    )
     return f"""
 QFrame#quoteChip, QFrame#attachmentChip, QPushButton#statusChip {{
     background-color: {t['sys_color_surface_raised']};
@@ -1431,6 +1436,77 @@ QLabel#themeModeCardTitle {{
 QLabel#themeModeCardSubtitle {{
     color: {t['sys_color_text_muted']};
     font-size: 10px;
+}}
+QFrame#goalSuggestionBar {{
+    background-color: {t['sys_color_surface_raised']};
+    border: 1px solid {t['sys_color_warning']};
+    border-radius: 4px;
+}}
+QFrame#taskDetailsBar {{
+    background-color: {t['sys_color_surface_raised']};
+    border-top: 1px solid {t['sys_color_border']};
+}}
+QPushButton#reviewSuggestedBtn {{
+    background: transparent;
+    border: 1px solid {t['sys_color_warning']};
+    color: {t['sys_color_warning']};
+    padding: 2px 8px;
+    font-size: 11px;
+}}
+QPushButton#howRankingBtn {{
+    background: transparent;
+    border: 1px solid {t['sys_color_border']};
+    color: {t['sys_color_text_secondary']};
+    padding: 2px 8px;
+    font-size: 11px;
+}}
+QPushButton#howRankingBtn:hover {{
+    border-color: {t['sys_color_primary']};
+    color: {t['sys_color_primary']};
+}}
+QFrame#matrixAxisFrame {{
+    background-color: {t['sys_color_background']};
+    border: 1px solid {t['sys_color_border']};
+    border-radius: 10px;
+}}
+QFrame#matrixHeader {{
+    background-color: {_hdr_bg};
+    border-bottom: 1px solid {t['sys_color_border']};
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
+}}
+QLabel#matrixTitle {{
+    font-size: 13px;
+    font-weight: bold;
+    letter-spacing: 0.4px;
+    color: {t['sys_color_text_main']};
+    background: transparent;
+    border: none;
+}}
+QLabel#matrixSubtitle {{
+    font-size: 10px;
+    color: {t['sys_color_text_muted']};
+    background: transparent;
+    border: none;
+}}
+QLabel#axisCorner {{
+    font-size: 9px;
+    font-weight: bold;
+    color: {t['sys_color_text_muted']};
+    background-color: {_hdr_bg};
+    border-right: 1px solid {t['sys_color_border']};
+    border-bottom: 1px solid {t['sys_color_border']};
+}}
+QFrame#nextUpBar {{
+    background-color: {t['sys_color_surface_raised']};
+    border-top: 1px solid {t['sys_color_border']};
+    border-bottom: 1px solid {t['sys_color_border']};
+}}
+QLabel#nextUpLabel {{
+    font-weight: bold;
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: {t['sys_color_primary']};
 }}
 """
 

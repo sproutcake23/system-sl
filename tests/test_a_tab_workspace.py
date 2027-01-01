@@ -563,12 +563,13 @@ def test_aw_url_edit_validates_and_reports(main_win, monkeypatch):
         "probe_server",
         lambda url, timeout=1.0: (probes.append((url, timeout)), False)[1],
     )
-    monkeypatch.setattr(
-        main_mod.QMessageBox, "warning", lambda *_a, **_kw: warnings.append(_a[-1])
-    )
-    monkeypatch.setattr(
-        main_mod.QMessageBox, "information", lambda *_a, **_kw: infos.append(_a[-1])
-    )
+    def _fake_toast(_widget, message, **kwargs):
+        if kwargs.get("level") == "warning":
+            warnings.append(message)
+        else:
+            infos.append(message)
+
+    monkeypatch.setattr(main_mod, "show_toast", _fake_toast)
 
     main_win.aw_mode_combo.blockSignals(True)
     main_win.aw_mode_combo.setCurrentIndex(

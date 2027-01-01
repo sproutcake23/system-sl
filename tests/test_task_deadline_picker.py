@@ -157,15 +157,15 @@ def test_batch_proposal_accepts_consistent_deadline_formats(qapp, monkeypatch):
 def test_batch_proposal_rejects_impossible_or_malformed_deadlines(
     qapp, monkeypatch, bad_deadline
 ):
-    from PySide6.QtWidgets import QMessageBox
-
     from system_sl.frontend.gui import popup_windows
     from system_sl.frontend.gui.popup_windows import BatchProposalDialog
 
     warnings = []
     monkeypatch.setattr(popup_windows, "load_tasks", lambda: [])
     monkeypatch.setattr(
-        QMessageBox, "warning", lambda *_a, **_kw: warnings.append(_a[-1])
+        popup_windows,
+        "show_toast",
+        lambda _w, msg, **_kw: warnings.append(msg),
     )
     dialog = BatchProposalDialog(
         [{"title": "Bad date", "category": "study", "deadline": bad_deadline}],

@@ -18,7 +18,7 @@ from PySide6.QtCore import (
     QThread,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QShortcut
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPen, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -402,8 +402,6 @@ class _TaskRowDelegate(QStyledItemDelegate):
             and meta.get("quadrant") == "Q4"
         )
 
-        from PySide6.QtGui import QBrush, QPen
-
         from system_sl.frontend.gui.theme import derive_tokens
 
         tokens = derive_tokens(get_current_theme_tokens())
@@ -608,8 +606,6 @@ class _TaskRowDelegate(QStyledItemDelegate):
         painter.restore()
 
     def editorEvent(self, event, model, option, index):
-        from PySide6.QtCore import QEvent
-
         if (
             event.type() == QEvent.Type.MouseButtonRelease
             and index.data(_ROW_KIND_ROLE) == "task"
@@ -1270,6 +1266,7 @@ class TasksWindow(QWidget):
         header_row.addWidget(self.context_badge)
 
         self.how_ranking_works_button = QPushButton("?")
+        self.how_ranking_works_button.setObjectName("howRankingBtn")
         self.how_ranking_works_button.setFixedWidth(22)
         self.how_ranking_works_button.setCursor(Qt.PointingHandCursor)
         self.how_ranking_works_button.setToolTip(
@@ -1281,6 +1278,7 @@ class TasksWindow(QWidget):
         header_row.addStretch(1)
 
         self.review_suggested_button = QPushButton()
+        self.review_suggested_button.setObjectName("reviewSuggestedBtn")
         self.review_suggested_button.setIcon(get_icon("goals"))
         self.review_suggested_button.setCursor(Qt.PointingHandCursor)
         self.review_suggested_button.setToolTip(
@@ -1343,9 +1341,7 @@ class TasksWindow(QWidget):
         self.next_up_layout.setContentsMargins(10, 5, 10, 5)
         self.next_up_layout.setSpacing(6)
         self.next_up_label = QLabel("NEXT UP:")
-        self.next_up_label.setStyleSheet(
-            "font-weight: bold; font-size: 10px; letter-spacing: 1px;"
-        )
+        self.next_up_label.setObjectName("nextUpLabel")
         self.next_up_layout.addWidget(self.next_up_label)
         self._next_up_buttons: list[QPushButton] = []
         self.next_up_layout.addStretch(1)
@@ -1371,9 +1367,11 @@ class TasksWindow(QWidget):
         title_stack = QVBoxLayout()
         title_stack.setSpacing(1)
         self.matrix_title_label = QLabel("Priority Matrix")
+        self.matrix_title_label.setObjectName("matrixTitle")
         self.matrix_subtitle_label = QLabel(
             "Eisenhower 2×2  ·  Up = More Important  ·  Left = More Urgent"
         )
+        self.matrix_subtitle_label.setObjectName("matrixSubtitle")
         title_stack.addWidget(self.matrix_title_label)
         title_stack.addWidget(self.matrix_subtitle_label)
         hdr_layout.addLayout(title_stack, stretch=1)
@@ -1387,6 +1385,7 @@ class TasksWindow(QWidget):
         axis_grid.setSpacing(0)
 
         self.axis_corner = QLabel("I \\ U")
+        self.axis_corner.setObjectName("axisCorner")
         self.axis_corner.setAlignment(Qt.AlignCenter)
         self.axis_corner.setFixedWidth(112)
         self.axis_corner.setToolTip(
@@ -1460,7 +1459,7 @@ class TasksWindow(QWidget):
         self.edit_button.clicked.connect(self._on_edit)
         details_layout.addWidget(self.edit_button)
 
-        self.notes_button = QPushButton("📝 Notes")
+        self.notes_button = QPushButton("Notes")
         self.notes_button.setToolTip(
             "Open this task's persistent notepad (free-form notes kept with the task)"
         )
@@ -1599,64 +1598,9 @@ class TasksWindow(QWidget):
         tokens = tokens or get_current_theme_tokens()
         self.matrix.refresh_theme(tokens)
         self.matrix.relayout(self._active_quadrants, style=self._matrix_style)
-        # low_energy_button is styled via the shared lowEnergyChip QSS.
-        border = tokens.get("sys_color_border", "#333333")
-        surface = tokens.get("sys_color_surface_raised", "#111111")
-        self.suggestion_bar.setStyleSheet(
-            f"QFrame#goalSuggestionBar {{ background-color: {surface};"
-            " border: 1px solid #f59e0b; border-radius: 4px; }"
-        )
-        self.details_bar.setStyleSheet(
-            f"QFrame#taskDetailsBar {{ background-color: {surface};"
-            f" border-top: 1px solid {border}; }}"
-        )
-        self.review_suggested_button.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #f59e0b; "
-            "color: #f59e0b; padding: 2px 8px; font-size: 11px; }"
-        )
-        self.how_ranking_works_button.setStyleSheet(
-            f"QPushButton {{ background: transparent; border: 1px solid {border}; "
-            f"color: {tokens.get('sys_color_text_secondary', '#aaaaaa')}; "
-            "padding: 2px 8px; font-size: 11px; }"
-            f"QPushButton:hover {{ border-color: {tokens.get('sys_color_primary', '#ffd700')};"
-            f" color: {tokens.get('sys_color_primary', '#ffd700')}; }}"
-        )
-        bg = tokens.get("sys_color_background", "#0a0a0a")
-        fg = tokens.get("sys_color_text_main", "#e2e8f0")
-        subtle = tokens.get("sys_color_text_muted", "#7a7a7a")
-        dark = _is_dark_theme(tokens)
-        hdr_bg = "rgba(255, 255, 255, 0.03)" if dark else "rgba(15, 23, 42, 0.03)"
-        self.axis_frame.setStyleSheet(
-            f"QFrame#matrixAxisFrame {{ background-color: {bg};"
-            f" border: 1px solid {border}; border-radius: 10px; }}"
-        )
-        self.matrix_header.setStyleSheet(
-            f"QFrame#matrixHeader {{ background-color: {hdr_bg};"
-            f" border-bottom: 1px solid {border};"
-            " border-top-left-radius: 10px; border-top-right-radius: 10px; }"
-        )
-        self.matrix_title_label.setStyleSheet(
-            f"font-size: 13px; font-weight: bold; letter-spacing: 0.4px;"
-            f" color: {fg}; background: transparent; border: none;"
-        )
-        self.matrix_subtitle_label.setStyleSheet(
-            f"font-size: 10px; color: {subtle}; background: transparent; border: none;"
-        )
-        self.axis_corner.setStyleSheet(
-            f"font-size: 9px; font-weight: bold; color: {subtle};"
-            f" background-color: {hdr_bg};"
-            f" border-right: 1px solid {border}; border-bottom: 1px solid {border};"
-        )
+        # Static bars/labels are styled via shared dialog QSS (see theme.py).
         self.x_axis_header.refresh_theme(tokens)
         self.y_axis_rail.refresh_theme(tokens)
-        primary = tokens.get("sys_color_primary", "#ffd700")
-        self.next_up_bar.setStyleSheet(
-            f"QFrame#nextUpBar {{ background-color: {surface};"
-            f" border-top: 1px solid {border}; border-bottom: 1px solid {border}; }}"
-        )
-        self.next_up_label.setStyleSheet(
-            f"font-weight: bold; font-size: 10px; letter-spacing: 1px; color: {primary};"
-        )
 
     def _sync_context_badge(
         self, context_name: str, w_i: float = 0.6, w_u: float = 0.4
@@ -2291,7 +2235,7 @@ class TasksWindow(QWidget):
             short_notes = (
                 first_line if len(first_line) <= 48 else first_line[:45].rstrip() + "…"
             )
-            parts.append(f"📝 {short_notes}")
+            parts.append(short_notes)
         if task.get("quadrant_override"):
             parts.append(f"Quadrant pinned: {task['quadrant_override']}")
         if task.get("notification_snoozed"):
@@ -2613,7 +2557,7 @@ class TasksWindow(QWidget):
         dialog.setWindowTitle(tr("Task Notes"))
         dialog.setModal(True)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(f'📝 {task.get("title", "")}'))
+        layout.addWidget(QLabel(task.get("title", "")))
         editor = QPlainTextEdit(str(task.get("notes") or ""))
         editor.setPlaceholderText(
             "Your persistent notepad for this task — context, links, thoughts…"
@@ -2678,7 +2622,7 @@ class TasksWindow(QWidget):
             "Persistent notepad for this task (not used for goal matching)…"
         )
         notes_edit.setMinimumHeight(90)
-        form.addRow(tr("📝 Notes:"), notes_edit)
+        form.addRow(tr("Notes:"), notes_edit)
 
         category_edit = QLineEdit(current_category)
         form.addRow(tr("Category:"), category_edit)
@@ -3137,7 +3081,7 @@ class GoalsManagerWindow(QWidget):
         self.edit_impact_button.clicked.connect(self._on_edit_goal)
 
         self.notes_button = QPushButton()
-        self.notes_button.setText("📝 Notes")
+        self.notes_button.setText("Notes")
         self.notes_button.setToolTip(
             "Open this goal's persistent notepad (free-form notes kept with the goal)"
         )
@@ -3235,7 +3179,7 @@ class GoalsManagerWindow(QWidget):
                 if str(goal.notes or "").strip():
                     first_line = goal.notes.strip().splitlines()[0]
                     goal_item.setToolTip(
-                        f"📝 {first_line if len(first_line) <= 80 else first_line[:77] + '…'}"
+                        first_line if len(first_line) <= 80 else first_line[:77] + "…"
                     )
 
                 impact_item = QTableWidgetItem(f"{goal.impact}/5")
@@ -3405,7 +3349,7 @@ class GoalsManagerWindow(QWidget):
         form.addRow("Impact (1–5):", impact_combo)
         form.addRow("Plan window (days):", plan_row_w)
         form.addRow("Progress window (days):", prog_row_w)
-        form.addRow("📝 Notes:", goal_notes_edit)
+        form.addRow("Notes:", goal_notes_edit)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
@@ -3465,7 +3409,7 @@ class GoalsManagerWindow(QWidget):
         dialog.setWindowTitle("Goal Notes")
         dialog.setModal(True)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(f"📝 {goal.text}"))
+        layout.addWidget(QLabel(goal.text))
         editor = QPlainTextEdit(str(goal.notes or ""))
         editor.setPlaceholderText(
             "Your persistent notepad for this goal — context, links, thoughts…"

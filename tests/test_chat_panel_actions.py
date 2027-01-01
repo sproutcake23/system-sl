@@ -500,7 +500,7 @@ def test_model_dropdown_skips_separators_for_empty_groups(panel, monkeypatch):
     combo = widget.model_combo
     texts = [combo.itemText(i) for i in range(combo.count())]
     # Active model, saved default, and custom/configure action, no empty groups.
-    assert texts[0] == "✦ fake-model"
+    assert texts[0] == "fake-model"
     assert texts.count("") == 2
     assert any("(default)" in text for text in texts)
     assert any("Custom" in text for text in texts)

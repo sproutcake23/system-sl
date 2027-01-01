@@ -38,10 +38,10 @@ _DEFAULT_DURATIONS = {
 }
 
 _LEVEL_GLYPHS = {
-    "info": "ℹ",
-    "success": "✓",
-    "warning": "⚠",
-    "error": "✕",
+    "info": "i",
+    "success": "+",
+    "warning": "!",
+    "error": "×",
 }
 
 
@@ -52,7 +52,7 @@ def _accent_for(level: str, tokens: dict) -> str:
         return tokens.get("sys_color_warning", "#f59e0b")
     if level == "error":
         return tokens.get("sys_color_alert", "#ef4444")
-    return tokens.get("sys_color_primary", "#00d9ff")
+    return tokens.get("sys_color_primary", "#5b9bf8")
 
 
 def _host_is_visible(host: QWidget | None) -> bool:
