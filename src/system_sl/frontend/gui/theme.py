@@ -748,7 +748,11 @@ QTabWidget#mainTabs > QTabBar::tab:hover {{
 QTabWidget#mainTabs > QTabBar::tab:selected {{
     background-color: {t['sys_color_surface']};
     border: 1px solid {t['sys_color_border_default']};
-    border-bottom: 1px solid {t['sys_color_surface']}; /* merges flush with pane */
+    /* Flush merge into the pane: the pane draws no border-top and the tab
+       draws no border-bottom, so the two surfaces meet with zero seam and
+       no double hairline; the tab's -1px bottom margin tucks its background
+       over the join. */
+    border-bottom: none;
     border-top: 1px solid {t['sys_color_accent_cta']}; /* clean 1px hairline */
     color: {t['sys_color_text_main']};
     font-weight: 600;
@@ -805,16 +809,26 @@ QToolButton#mainTabs_scroller {{
     color: {t['sys_color_text_secondary']};
 }}
 
-QToolButton#tabAdd {{
+/* Persistent Hide/Show Agent toggle. One shared pill style for the corner
+   widget and the in-dock button; the corner copy additionally gets the
+   margins that line it up with the (6px top-padded) tab row. */
+QPushButton#dockToggle {{
     background-color: transparent;
-    border: 1px solid transparent;
-    border-radius: {t['radius_sm']};
-    padding: 2px;
-}}
-
-QToolButton#tabAdd:hover {{
-    background-color: {t['sys_color_surface_hover']};
     border: 1px solid {t['sys_color_border_subtle']};
+    border-radius: {t['radius_sm']};
+    color: {t['sys_color_text_secondary']};
+    padding: 0px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+QPushButton#dockToggle:hover {{
+    background-color: {t['sys_color_surface_hover']};
+    border: 1px solid {t['sys_color_border_hairline']};
+    color: {t['sys_color_text_main']};
+}}
+QTabWidget#mainTabs QPushButton#dockToggle {{
+    margin-top: 5px;
+    margin-right: 2px;
 }}
 
 QLabel#detachedTitle {{
@@ -1565,11 +1579,15 @@ QPushButton#sidebarNav:hover {{
     background-color: {t['sys_color_surface_hover']};
     color: {t['sys_color_text_main']};
 }}
+/* Active nav pill: uniform 8px radius on every corner with a uniform 1px
+   accent outline. A squared-off 3px border-left combined with an asymmetric
+   "0px 8px 8px 0px" radius made the left corners collide with the border arc
+   (and clipped against the rail's own 14px corners) — a uniform radius and
+   border width render a clean pill in both rail states. */
 QPushButton#sidebarNav:checked {{
     background-color: {t['sys_color_primary_soft']};
-    border: 1px solid {t['sys_color_edge_light']};
-    border-left: 3px solid {t['sys_color_accent_cta']};
-    border-radius: 0px {t['radius_sm']} {t['radius_sm']} 0px;
+    border: 1px solid {t['sys_color_accent_cta']};
+    border-radius: {t['radius_sm']};
     color: {t['sys_color_text_main']};
 }}
 QPushButton#sidebarNav:focus {{
