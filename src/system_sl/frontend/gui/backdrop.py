@@ -59,12 +59,15 @@ class AmbientBackdrop(QWidget):
         painter.drawRoundedRect(rect, _FRAME_RADIUS, _FRAME_RADIUS)
 
         # Subtle top silver specular sheen (Fey "Morning recap" card feel).
-        sheen = QLinearGradient(rect.topLeft(), QPointF(rect.left(), rect.top() + rect.height() * 0.35))
-        sheen.setColorAt(0.0, QColor(t["sys_color_top_highlight"]))
-        sheen.setColorAt(1.0, QColor(t["sys_color_top_highlight"]))
-        sheen.setColorAt(0.0, QColor(t["sys_color_top_highlight"]))
-        fade = QColor(t["sys_color_top_highlight"])
+        sheen = QLinearGradient(
+            rect.topLeft(), QPointF(rect.left(), rect.top() + rect.height() * 0.35)
+        )
+        # QColor() cannot parse the rgba() token string; parse it first or the
+        # sheen renders as an opaque black gradient over the light backdrop.
+        highlight = _parse_css_color(t["sys_color_top_highlight"]) or QColor("#ffffff")
+        fade = QColor(highlight)
         fade.setAlpha(0)
+        sheen.setColorAt(0.0, highlight)
         sheen.setColorAt(0.4, fade)
         sheen.setColorAt(1.0, fade)
         painter.setBrush(sheen)

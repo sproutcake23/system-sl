@@ -128,8 +128,24 @@ class _ThemedIconEngine(QIconEngine):
         self._color: Optional[str] = None
         self._icon: Optional[QIcon] = None
 
+    def _resolve_color(self) -> str:
+        color = _theme_tokens.get(self._role)
+        if color is not None:
+            return color
+        # Derived tokens (e.g. sys_color_on_accent_cta) are computed by the
+        # theme module rather than stored in the raw mode palettes.
+        try:
+            from system_sl.frontend.gui.theme import derive_tokens
+
+            color = derive_tokens(_theme_tokens).get(self._role)
+        except Exception:
+            color = None
+        if color is None:
+            color = _theme_tokens.get("sys_color_primary", "#ffffff")
+        return color
+
     def _current_icon(self) -> QIcon:
-        color = _theme_tokens[self._role]
+        color = self._resolve_color()
         if color != self._color:
             self._color = color
             self._icon = qta.icon(self._fa_name, color=color, **self._options)

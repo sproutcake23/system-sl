@@ -9,7 +9,7 @@ from datetime import datetime, time as dt_time
 from pathlib import Path
 from typing import Callable, Optional, TYPE_CHECKING
 
-from PySide6.QtCore import QDateTime, QObject, QThread, Signal, Qt, QTime, QTimer
+from PySide6.QtCore import QDateTime, QObject, QPoint, QPointF, QSize, QThread, Signal, Qt, QTime, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -18,6 +18,9 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QStyle,
+    QStyleOptionComboBox,
+    QStylePainter,
     QTextEdit,
     QTextBrowser,
     QVBoxLayout,
@@ -113,6 +116,15 @@ _MD_ORDERED = re.compile(r"^\d+\.\s")
 
 _DOT_COUNT = 4
 _DOT_CHAR = "•"
+
+# Starter prompts offered on an empty conversation. Rendered as real pill
+# buttons by the empty-state widget (rich-text anchors cannot be styled as
+# pills: Qt ignores border-radius/padding on inline links).
+_STARTER_PROMPTS = (
+    "Summarize today's focus session",
+    "Prioritize my open tasks",
+    "Review goal neglect",
+)
 
 
 def _preserve_line_breaks(text: str) -> str:
@@ -304,6 +316,67 @@ class _ClickableLabel(QLabel):
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mouseReleaseEvent(event)
+
+
+class _ElidingComboBox(QComboBox):
+    """Combo box that ellipsizes its current item instead of hard-clipping.
+
+    Qt's QComboBox clips long current text at the frame edge. Model ids can be
+    much wider than the docked chat header, so paint the closed combo with an
+    ellipsis and draw a small chevron on the right as the dropdown affordance.
+    Item data and selection behaviour are unchanged.
+    """
+
+    # Space reserved for the chevron + right padding.
+    _RIGHT_RESERVE = 38
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        text = option.currentText
+        # Let the style paint the frame/background only; the label is drawn
+        # below so the elided string is guaranteed to be what's rendered.
+        option.currentText = ""
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+
+        tokens = get_current_theme_tokens()
+        text_role = (
+            "sys_color_text_main" if self.isEnabled() else "sys_color_text_muted"
+        )
+        text_rect = self.rect().adjusted(10, 0, -self._RIGHT_RESERVE, 0)
+        elided = self.fontMetrics().elidedText(
+            text, Qt.TextElideMode.ElideRight, max(0, text_rect.width())
+        )
+        painter.setPen(QColor(tokens.get(text_role, "#edf0f5")))
+        painter.setFont(self.font())
+        painter.drawText(
+            text_rect,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            elided,
+        )
+
+        role = (
+            "sys_color_text_secondary"
+            if self.isEnabled()
+            else "sys_color_text_muted"
+        )
+        colour = QColor(tokens.get(role, "#9ab8e5"))
+        pen = painter.pen()
+        pen.setColor(colour)
+        pen.setWidthF(1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        cx = self.width() - 15.0
+        cy = self.height() / 2.0
+        painter.drawLine(
+            QPointF(cx - 3.0, cy - 1.5), QPointF(cx, cy + 1.5)
+        )
+        painter.drawLine(
+            QPointF(cx, cy + 1.5), QPointF(cx + 3.0, cy - 1.5)
+        )
+        painter.end()
 
 
 class _MessageBlockData(QTextBlockUserData):
@@ -1618,49 +1691,53 @@ class ChatPanel(QWidget):
 
         root = QVBoxLayout(self)
 
-        # --- Unified command bar: compact status + model on left, new chat + overflow on right ---
+        # --- Unified command bar: model selector on the left, actions on the right ---
         command_bar_frame = QFrame()
         command_bar_frame.setObjectName("chatCommandBar")
-        command_bar_frame.setFixedHeight(36)
+        command_bar_frame.setFixedHeight(40)
         header = QHBoxLayout(command_bar_frame)
         header.setContentsMargins(8, 4, 8, 4)
         header.setSpacing(6)
 
-        # Left: status dot + model combo (elided, stretch)
-        self.dock_status_dot = QLabel()
-        self.dock_status_dot.setFixedSize(8, 8)
-        self.dock_status_dot.setStyleSheet(
-            "background-color: rgba(72, 228, 255, 0.9); border-radius: 4px;"
-        )
-        header.addWidget(self.dock_status_dot)
-
-        self.model_combo = QComboBox()
+        # Left: model combo (elided with tooltip, stretch)
+        self.model_combo = _ElidingComboBox()
+        self.model_combo.setObjectName("modelSelector")
         self.model_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.model_combo.setMinimumWidth(100)
+        self.model_combo.setFixedHeight(30)
         self.model_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.model_combo.setToolTip("Model for this conversation")
         self.model_combo.setAccessibleName("Model for this conversation")
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
+        self.model_combo.currentTextChanged.connect(self.model_combo.setToolTip)
         header.addWidget(self.model_combo, stretch=1)
 
-        # Right: New chat + Overflow menu (⋯) containing Refresh, Settings, Set default, History
+        # Right: New chat + overflow menu (⋯) containing Refresh, Settings, Set default, History
         self.new_chat_btn = QPushButton()
-        self.new_chat_btn.setIcon(get_icon("new_chat"))
-        self.new_chat_btn.setFixedSize(28, 28)
+        self.new_chat_btn.setObjectName("chatHeaderButton")
+        self.new_chat_btn.setIcon(get_icon("new_chat", role="sys_color_text_secondary", size=16))
+        self.new_chat_btn.setIconSize(QSize(16, 16))
+        self.new_chat_btn.setFixedSize(30, 30)
+        self.new_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_chat_btn.setToolTip("Start a new conversation")
         self.new_chat_btn.setAccessibleName("New conversation")
         self.new_chat_btn.setAccessibleDescription("Start a fresh conversation with a new thread ID")
         self.new_chat_btn.clicked.connect(self._on_new_chat)
-        header.addWidget(self.new_chat_btn)
+        header.addWidget(self.new_chat_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        # Overflow menu button
-        self.overflow_btn = QPushButton("⋯")
-        self.overflow_btn.setFixedSize(28, 28)
+        # Overflow menu button: plain button opening the menu from code so Qt
+        # does not draw a second menu-indicator arrow over the icon.
+        self.overflow_btn = QPushButton()
+        self.overflow_btn.setObjectName("chatHeaderButton")
+        self.overflow_btn.setIcon(get_icon("more", role="sys_color_text_secondary", size=16))
+        self.overflow_btn.setIconSize(QSize(16, 16))
+        self.overflow_btn.setFixedSize(30, 30)
+        self.overflow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.overflow_btn.setToolTip("More options")
         self.overflow_btn.setAccessibleName("More options")
-        self.overflow_btn.setStyleSheet("font-size: 16px; font-weight: 500;")
+        self.overflow_btn.clicked.connect(self._show_overflow_menu)
         self._build_overflow_menu()
-        header.addWidget(self.overflow_btn)
+        header.addWidget(self.overflow_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         root.addWidget(command_bar_frame)
 
@@ -1684,6 +1761,50 @@ class ChatPanel(QWidget):
             self._on_transcript_context_menu
         )
         root.addWidget(self.transcript, stretch=1)
+
+        # --- Empty-conversation state ---
+        # Real widgets rather than rich-text anchors: Qt's HTML subset ignores
+        # pill CSS on inline links, which previously left the three starters
+        # jammed together as plain text.
+        self.empty_state = QFrame()
+        self.empty_state.setObjectName("chatEmptyState")
+        empty_layout = QVBoxLayout(self.empty_state)
+        empty_layout.setContentsMargins(12, 24, 12, 24)
+        empty_layout.setSpacing(8)
+        empty_layout.addStretch(1)
+
+        self.empty_state_hint = QLabel(
+            "Ask about tasks, goals, schedule, or codebase."
+        )
+        self.empty_state_hint.setObjectName("emptyStateHint")
+        self.empty_state_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_state_hint.setWordWrap(True)
+        self.empty_state_hint.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+        )
+        empty_layout.addWidget(self.empty_state_hint)
+        empty_layout.addSpacing(8)
+
+        self._starter_buttons: list[QPushButton] = []
+        for prompt in _STARTER_PROMPTS:
+            starter = QPushButton(prompt)
+            starter.setObjectName("starterPill")
+            starter.setCursor(Qt.CursorShape.PointingHandCursor)
+            starter.setToolTip("Send this prompt")
+            starter.setSizePolicy(
+                QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+            )
+            starter.clicked.connect(
+                lambda _checked=False, p=prompt: self._run_starter(p)
+            )
+            empty_layout.addWidget(
+                starter, alignment=Qt.AlignmentFlag.AlignHCenter
+            )
+            self._starter_buttons.append(starter)
+
+        empty_layout.addStretch(1)
+        root.addWidget(self.empty_state, stretch=1)
+        self.empty_state.setVisible(False)
 
         # How full the conversation's context window is, plus the tokens and
         # cost of the last reply. It stays out of the transcript itself so
@@ -1850,23 +1971,31 @@ class ChatPanel(QWidget):
         self.research_btn.toggled.connect(self._on_deep_research_toggled)
         self.send_button = QPushButton()
         self.send_button.setObjectName("composerSend")
-        self.send_button.setIcon(get_icon("send_up"))
-        self.send_button.setFixedWidth(34)
-        self.send_button.setFixedHeight(34)
+        self.send_button.setIcon(
+            get_icon("send_up", role="sys_color_text_muted", size=16)
+        )
+        self.send_button.setIconSize(QSize(16, 16))
+        self.send_button.setFixedWidth(32)
+        self.send_button.setFixedHeight(32)
+        self.send_button.setEnabled(False)
         self.send_button.setToolTip("Send message (Enter)")
         self.send_button.setAccessibleName("Send message")
         self.send_button.setAccessibleDescription("Send the typed message to the assistant")
         self.send_button.clicked.connect(self._on_send)
         self.stop_button = QPushButton()
         self.stop_button.setObjectName("composerStop")
-        self.stop_button.setIcon(get_icon("stop"))
-        self.stop_button.setFixedWidth(34)
-        self.stop_button.setFixedHeight(34)
+        self.stop_button.setIcon(
+            get_icon("stop", role="sys_color_on_alert", size=14)
+        )
+        self.stop_button.setIconSize(QSize(14, 14))
+        self.stop_button.setFixedWidth(32)
+        self.stop_button.setFixedHeight(32)
         self.stop_button.setVisible(False)
         self.stop_button.setToolTip("Interrupt the reply")
         self.stop_button.setAccessibleName("Stop reply")
         self.stop_button.setAccessibleDescription("Interrupt the currently streaming assistant reply")
         self.stop_button.clicked.connect(self._on_stop)
+        self.input_box.textChanged.connect(self._on_input_changed)
         input_row.addWidget(self.input_box, stretch=1)
         input_row.addWidget(self.attach_btn)
         input_row.addWidget(self.research_btn)
@@ -2151,6 +2280,7 @@ class ChatPanel(QWidget):
             self.model_combo.setCurrentIndex(0)
             self.model_combo.blockSignals(False)
         self._update_default_button()
+        self.model_combo.setToolTip(self.model_combo.currentText())
 
     # ----- Background model discovery -----
 
@@ -2310,7 +2440,10 @@ class ChatPanel(QWidget):
             get_icon("delete_chat"), "Delete This Conversation", self._on_delete_chat
         )
 
-        self.overflow_btn.setMenu(self._overflow_menu)
+    def _show_overflow_menu(self) -> None:
+        """Open the overflow menu anchored under its button."""
+        button = self.overflow_btn
+        self._overflow_menu.exec(button.mapToGlobal(QPoint(0, button.height() + 2)))
 
     def _show_history_dialog(self) -> None:
         """Show a dialog to pick from conversation history."""
@@ -2602,6 +2735,7 @@ class ChatPanel(QWidget):
             index = 0
         self.model_combo.setCurrentIndex(index)
         self.model_combo.blockSignals(False)
+        self.model_combo.setToolTip(self.model_combo.currentText())
 
     def _messages_for_thread(self, thread_id: str) -> list:
         """Read a conversation's messages straight from the checkpointer."""
@@ -2653,6 +2787,8 @@ class ChatPanel(QWidget):
             self._render_empty_state()
             return
 
+        self.empty_state.setVisible(False)
+        self.transcript.setVisible(True)
         if not chunked or len(shown) <= 60:
             self.transcript.setUpdatesEnabled(False)
             for message in shown:
@@ -2669,39 +2805,9 @@ class ChatPanel(QWidget):
         self._redraw_timer.start()
 
     def _render_empty_state(self) -> None:
-        """Calm empty transcript with minimal prompt and styled starter pills."""
-        from system_sl.frontend.gui.theme import derive_tokens, get_current_theme_tokens
-
-        t = derive_tokens(get_current_theme_tokens())
-        starters = (
-            "Summarize today's focus session",
-            "Prioritize my open tasks",
-            "Review goal neglect",
-        )
-        # Pill button style: 6px 12px padding, 999px radius, 1px border, 8px gap
-        pill_style = (
-            f'background-color:{t["sys_color_data_soft"]};'
-            f'border:1px solid {t["sys_color_edge_light"]};'
-            'border-radius:999px; padding:6px 12px;'
-            f'color:{t["sys_color_text_highlight"]};'
-            'text-decoration:none; font-size:12px; font-weight:500;'
-            'margin-right:8px;'
-        )
-        # Pills spaced 8px apart (the last pill's trailing margin is invisible
-        # inside the centered block).
-        pills = [
-            f'<a href="starter:{html.escape(prompt)}" style="{pill_style}">{html.escape(prompt)}</a>'
-            for prompt in starters
-        ]
-        chips_html = "".join(pills)
-        self.transcript.setHtml(
-            '<div style="text-align:center; margin-top:48px;">'
-            f'<div style="font-size:15px; font-weight:400; letter-spacing:0.3px; '
-            f'color:{t["sys_color_text_secondary"]}; margin-bottom:16px;">'
-            "Ask about tasks, goals, schedule, or codebase.</div>"
-            f'<div style="margin-top:16px;">{chips_html}</div>'
-            "</div>"
-        )
+        """Show the calm empty state with real starter pill buttons."""
+        self.transcript.setVisible(False)
+        self.empty_state.setVisible(True)
 
     def _drain_redraw_queue(self) -> None:
         """Draw the next batch of a long history without blocking a frame."""
@@ -2750,6 +2856,11 @@ class ChatPanel(QWidget):
             NOTE,
             USER,
         )
+
+        # The first message replaces the empty state (including when a message
+        # is sent directly from a starter pill without a full redraw).
+        self.empty_state.setVisible(False)
+        self.transcript.setVisible(True)
 
         if message.role == USER:
             self._append_player(message)
@@ -3375,8 +3486,7 @@ class ChatPanel(QWidget):
             message_id = url_str.split(":", 1)[1]
             self._handle_alert_detail_link(message_id)
         elif url_str.startswith("starter:"):
-            self.input_box.setPlainText(url_str.split(":", 1)[1])
-            self._on_send()
+            self._run_starter(url_str.split(":", 1)[1])
         else:
             # External link - open in browser
             from PySide6.QtGui import QDesktopServices
@@ -5314,13 +5424,32 @@ class ChatPanel(QWidget):
 
     # ----- Input Flow -----
 
+    def _run_starter(self, prompt: str) -> None:
+        """Send one of the empty-state starter prompts."""
+        self.input_box.setPlainText(prompt)
+        self._on_send()
+
+    def _has_input(self) -> bool:
+        return bool(self.input_box.toPlainText().strip())
+
+    def _on_input_changed(self) -> None:
+        self._update_send_state()
+
+    def _update_send_state(self, enabled: bool | None = None) -> None:
+        """Enable the send button only when there is something to send."""
+        if enabled is None:
+            enabled = self._has_input() and not self.is_busy()
+        self.send_button.setEnabled(enabled)
+        role = "sys_color_primary" if enabled else "sys_color_text_muted"
+        self.send_button.setIcon(get_icon("send_up", role=role, size=16))
+
     def _set_busy(self, busy: bool) -> None:
         self.send_button.setVisible(not busy)
         self.stop_button.setVisible(busy)
         self.streaming_label.setVisible(busy)
         if not busy:
             self.jump_to_latest.setVisible(False)
-        self.send_button.setEnabled(not busy)
+        self._update_send_state(not busy and self._has_input())
         # Toggling mid-turn would rebuild the agent under the running worker.
         self.research_btn.setEnabled(not busy and self._research_thread is None)
         # The input stays enabled while the assistant works: the Player can

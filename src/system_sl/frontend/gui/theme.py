@@ -173,7 +173,8 @@ def apply_theme(app, tokens=None):
         tokens = _default_tokens()
     set_active_tokens(tokens)
     # Icons first: restyling repaints every widget, which is what recolours them.
-    set_icon_theme(tokens)
+    # Pass derived tokens too so icon roles can use QSS-only accents.
+    set_icon_theme(derive_tokens(tokens))
     # The palette covers what the stylesheet does not reach: Qt's own file
     # and message dialogs, standard icons and some popups, which otherwise
     # follow the OS (a light file picker over a dark app).
@@ -212,6 +213,24 @@ def _parse_css_color(value: str):
         # Integer alpha may be 0/1 fraction or 0..255 byte value.
         alpha = round(parsed * 255) if parsed <= 1 else parsed
     return QColor(red, green, blue, max(0, min(255, alpha)))
+
+
+def token_color(tokens: dict, key: str, fallback: str | None = None):
+    """Return a valid QColor for a theme token (hex or CSS rgba string).
+
+    QColor() alone silently returns an invalid (black) colour for CSS
+    ``rgba(r, g, b, a)`` strings, so QPainter code must route token lookups
+    through here. Falls back to *fallback* (if parseable) or QColor().
+    """
+    from PySide6.QtGui import QColor
+
+    for candidate in (tokens.get(key), fallback):
+        if not candidate:
+            continue
+        color = _parse_css_color(candidate)
+        if color is not None:
+            return color
+    return QColor()
 
 
 def _qcolor(tokens: dict, key: str):
@@ -1459,6 +1478,90 @@ QFrame#chatCommandBar {{
     border-radius: {t['radius_sm']};
     margin-bottom: 6px;
 }}
+QComboBox#modelSelector {{
+    background-color: transparent;
+    color: {t['sys_color_text_main']};
+    border: 1px solid transparent;
+    border-radius: {t['radius_pill']};
+    padding: 0px 26px 0px 10px;
+    font-size: 13px;
+    font-weight: 600;
+}}
+QComboBox#modelSelector:hover {{
+    background-color: {t['sys_color_surface_hover']};
+    border: 1px solid {t['sys_color_edge_light']};
+}}
+QComboBox#modelSelector:focus {{
+    border: 1px solid {t['sys_color_accent_data']};
+}}
+QComboBox#modelSelector:disabled {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    color: {t['sys_color_text_muted']};
+}}
+QComboBox#modelSelector::drop-down {{
+    border: none;
+    width: 24px;
+    background-color: transparent;
+}}
+QComboBox#modelSelector::down-arrow {{
+    image: none;
+    width: 0px;
+    height: 0px;
+    margin-right: 0px;
+}}
+QPushButton#chatHeaderButton {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 0px;
+    color: {t['sys_color_text_secondary']};
+}}
+QPushButton#chatHeaderButton:hover {{
+    background-color: {t['sys_color_surface_hover']};
+    border: 1px solid {t['sys_color_edge_light']};
+    color: {t['sys_color_text_main']};
+}}
+QPushButton#chatHeaderButton:pressed {{
+    background-color: {t['sys_color_primary_pressed']};
+}}
+QPushButton#chatHeaderButton:focus {{
+    border: 1px solid {t['sys_color_accent_data']};
+}}
+QPushButton#chatHeaderButton:disabled {{
+    background-color: transparent;
+    border: 1px solid transparent;
+}}
+QFrame#chatEmptyState {{
+    background-color: {t['sys_color_interactive']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-top: 1px solid {t['sys_color_top_highlight']};
+    border-radius: {t['radius_md']};
+}}
+QLabel#emptyStateHint {{
+    color: {t['sys_color_text_secondary']};
+    background-color: transparent;
+    border: none;
+    font-size: 14px;
+    font-weight: 400;
+}}
+QPushButton#starterPill {{
+    background-color: {t['sys_color_data_soft']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-radius: {t['radius_pill']};
+    color: {t['sys_color_text_highlight']};
+    padding: 7px 16px;
+    font-size: 12px;
+    font-weight: 500;
+}}
+QPushButton#starterPill:hover {{
+    background-color: {t['sys_color_surface_hover']};
+    border: 1px solid {t['sys_color_accent_data']};
+    color: {t['sys_color_text_main']};
+}}
+QPushButton#starterPill:pressed {{
+    background-color: {t['sys_color_primary_pressed']};
+}}
 QFrame#composerCard, QFrame#taskComposer, QFrame#searchBar {{
     background-color: {t['sys_color_interactive']};
     border: 1px solid {t['sys_color_edge_light']};
@@ -1497,22 +1600,31 @@ QPushButton#composerToggle:checked {{
     color: {t['sys_color_text_highlight']};
 }}
 QPushButton#composerSend, QPushButton#composerStop {{
-    background-color: {t['sys_color_accent_cta']};
-    border: none;
-    border-radius: 18px;
-    color: {t['sys_color_on_accent_cta']};
+    background-color: {t['sys_color_primary_soft']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-radius: 16px;
+    color: {t['sys_color_text_main']};
+    padding: 0px;
     font-weight: 600;
 }}
 QPushButton#composerSend:hover {{
-    background-color: {t['sys_color_accent_cta']};
+    background-color: {t['sys_color_primary_hover']};
+    border: 1px solid {t['sys_color_accent_data']};
+}}
+QPushButton#composerSend:pressed {{
+    background-color: {t['sys_color_primary_pressed']};
 }}
 QPushButton#composerSend:disabled {{
-    background-color: {t['sys_color_disabled_surface']};
-    color: {t['sys_color_text_muted']};
+    background-color: transparent;
+    border: 1px solid transparent;
 }}
 QPushButton#composerStop {{
     background-color: {t['sys_color_alert']};
+    border: 1px solid transparent;
     color: {t['sys_color_on_alert']};
+}}
+QPushButton#composerStop:hover {{
+    background-color: {t['sys_color_alert']};
 }}
 """
 

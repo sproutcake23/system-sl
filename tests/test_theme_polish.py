@@ -535,3 +535,110 @@ def test_offscreen_checkbox_tick_and_theme_differentiation():
         apply_theme(app, original)
     assert len({tuple(v) for v in renders.values()}) >= 2
 
+
+def test_token_color_parses_css_rgba_tokens():
+    from PySide6.QtGui import QColor
+
+    from system_sl.frontend.gui.theme import LIGHT_TOKENS, derive_tokens, token_color
+
+    tokens = derive_tokens(LIGHT_TOKENS)
+    # QColor() alone cannot parse these CSS strings and returns invalid/black.
+    assert not QColor(tokens["sys_color_primary_soft"]).isValid()
+    soft = token_color(tokens, "sys_color_primary_soft")
+    assert soft.isValid() and soft.alpha() < 255 and soft.blue() > soft.red()
+    edge = token_color(tokens, "sys_color_edge_light")
+    assert edge.isValid() and edge.alpha() < 255 and edge.lightness() < 128
+    highlight = token_color(tokens, "sys_color_top_highlight")
+    assert highlight.isValid() and highlight.alpha() < 255 and highlight.lightness() > 200
+
+
+def test_backdrop_light_sheen_is_not_black():
+    from PySide6.QtWidgets import QApplication
+
+    from system_sl.frontend.gui.backdrop import AmbientBackdrop
+    from system_sl.frontend.gui.theme import LIGHT_TOKENS, derive_tokens
+
+    app = QApplication.instance() or QApplication([])
+    backdrop = AmbientBackdrop()
+    backdrop._tokens = derive_tokens(LIGHT_TOKENS)
+    backdrop.resize(320, 220)
+    backdrop.show()
+    app.processEvents()
+    image = backdrop.grab().toImage()
+    backdrop.deleteLater()
+    app.processEvents()
+    # The top sheen must stay light on the light backdrop (regression: an
+    # unparsed rgba() token painted it as an opaque black gradient).
+    top = image.pixelColor(160, 24)
+    assert top.lightness() > 180, top.name()
+
+
+def test_task_row_chips_render_as_tints_not_black_fills():
+    from PySide6.QtWidgets import QApplication, QListWidget, QListWidgetItem
+
+    from system_sl.frontend.gui import popup_windows as pw
+    from system_sl.frontend.gui.theme import (
+        apply_theme,
+        get_current_theme_tokens,
+        get_tokens_for_mode,
+    )
+
+    app = QApplication.instance() or QApplication([])
+    original = get_current_theme_tokens()
+    try:
+        apply_theme(app, get_tokens_for_mode("light"))
+        view = QListWidget()
+        view.setItemDelegate(pw._TaskRowDelegate(view))
+        item = QListWidgetItem("Do data structures homework")
+        item.setData(pw._ROW_KIND_ROLE, "task")
+        item.setData(pw._RANK_ROLE, 1)
+        item.setData(pw._LOCAL_RANK_ROLE, 1)
+        item.setData(pw._INTENSITY_ROLE, 0.8)
+        item.setData(
+            pw._TASK_META_ROLE,
+            {"cognitive_weight": "heavy", "stalled_boost_applied": True},
+        )
+        item.setData(pw._CATEGORY_ROLE, "study")
+        item.setData(pw._DEADLINE_ROLE, "2027-01-05")
+        item.setData(pw._WEIGHT_ROLE, "heavy")
+        view.addItem(item)
+        view.setFixedSize(460, 48)
+        view.show()
+        app.processEvents()
+        image = view.grab().toImage()
+        view.deleteLater()
+        app.processEvents()
+    finally:
+        apply_theme(app, original)
+
+    pure_black = sum(
+        1
+        for y in range(image.height())
+        for x in range(image.width())
+        if image.pixelColor(x, y).red() == 0
+        and image.pixelColor(x, y).green() == 0
+        and image.pixelColor(x, y).blue() == 0
+    )
+    assert pure_black == 0, pure_black
+
+
+def test_next_up_pill_style_follows_theme_tokens():
+    from PySide6.QtWidgets import QPushButton
+
+    from system_sl.frontend.gui.popup_windows import TasksWindow
+    from system_sl.frontend.gui.theme import (
+        derive_tokens,
+        get_tokens_for_mode,
+    )
+
+    light = derive_tokens(get_tokens_for_mode("light"))
+    dark = derive_tokens(get_tokens_for_mode("dark"))
+    btn = QPushButton()
+    TasksWindow._style_next_up_button(btn, "Q2", light)
+    light_style = btn.styleSheet()
+    assert light["sys_color_text_main"] in light_style
+    TasksWindow._style_next_up_button(btn, "Q2", dark)
+    dark_style = btn.styleSheet()
+    assert dark["sys_color_text_main"] in dark_style
+    assert light_style != dark_style
+

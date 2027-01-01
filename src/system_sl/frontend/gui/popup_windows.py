@@ -77,7 +77,11 @@ from system_sl.frontend.gui.data_issue_reporter import (
     latest_data_issue_summary,
 )
 from system_sl.frontend.gui.icons import get_icon
-from system_sl.frontend.gui.theme import get_current_theme_tokens, get_dialog_stylesheet
+from system_sl.frontend.gui.theme import (
+    get_current_theme_tokens,
+    get_dialog_stylesheet,
+    token_color,
+)
 from system_sl.utils.data_health import DataIssue, record_issue
 from system_sl.utils.i18n import tr
 from system_sl.utils.paths import get_tasks_file_path
@@ -357,13 +361,13 @@ class _TaskRowDelegate(QStyledItemDelegate):
     ) -> int:
         """Draw a compact clock/timer pill; returns its width."""
         ink_key, fill_key = _TaskRowDelegate._deadline_state(text, done)
-        ink = QColor(tokens[ink_key])
-        fill = QColor(tokens[fill_key])
+        ink = token_color(tokens, ink_key)
+        fill = token_color(tokens, fill_key)
         width, label = _TaskRowDelegate._deadline_pill_width(
             text, tokens, done, font, max_width
         )
         pill = QRect(right_x - width, center_y - 9, width, 18)
-        painter.setPen(QPen(QColor(tokens["sys_color_edge_light"]), 1))
+        painter.setPen(QPen(token_color(tokens, "sys_color_edge_light"), 1))
         painter.setBrush(QBrush(fill))
         painter.drawRoundedRect(pill, 9, 9)
 
@@ -408,8 +412,6 @@ class _TaskRowDelegate(QStyledItemDelegate):
             and meta.get("quadrant") == "Q4"
         )
 
-        from PySide6.QtGui import QBrush, QPen
-
         from system_sl.frontend.gui.theme import derive_tokens
 
         tokens = derive_tokens(get_current_theme_tokens())
@@ -419,8 +421,8 @@ class _TaskRowDelegate(QStyledItemDelegate):
         muted_color = tokens["sys_color_text_muted"]
         border_color = tokens["sys_color_border"]
         alert_color = tokens["sys_color_alert"]
-        edge = QColor(tokens["sys_color_edge_light"])
-        soft = QColor(tokens["sys_color_primary_soft"])
+        edge = token_color(tokens, "sys_color_edge_light")
+        soft = token_color(tokens, "sys_color_primary_soft")
 
         painter.save()
         painter.setRenderHint(painter.RenderHint.Antialiasing)
@@ -518,7 +520,7 @@ class _TaskRowDelegate(QStyledItemDelegate):
             painter.setPen(QPen(edge, 1))
             painter.setBrush(QBrush(soft))
             painter.drawRoundedRect(tag_rect, 9, 9)
-            painter.setPen(QColor(tokens["sys_color_text_secondary"]))
+            painter.setPen(token_color(tokens, "sys_color_text_secondary"))
             painter.drawText(tag_rect, Qt.AlignVCenter | Qt.AlignCenter, tag_text)
             right_edge = tag_rect.left() - 6
 
@@ -659,8 +661,7 @@ _QUADRANT_ORDER = ("Q1", "Q2", "Q3", "Q4")
 class _QuadrantPanel(QFrame):
     """A single quadrant panel in the Eisenhower matrix.
 
-    Black panel with theme-colored title text. Grid borders are painted
-    by the parent container using the app's primary color.
+    Theme-tinted card with a title row, optional subtitle and its task list.
     """
 
     def __init__(
@@ -980,8 +981,7 @@ class _VerticalAxisRail(QWidget):
 class _MatrixContainer(QWidget):
     """Lays out quadrant panels adaptively based on which quadrants have tasks.
 
-    Draws a graph-like Eisenhower matrix: black background, yellow cross
-    lines dividing the four quadrants, axis labels on the edges.
+    Draws the Eisenhower matrix as a theme-tinted grid of quadrant cards.
     """
 
     def __init__(self, parent=None, on_convert_to_goal=None):
@@ -1547,6 +1547,7 @@ class TasksWindow(QWidget):
         self.next_up_label.setStyleSheet(
             f"font-weight: bold; font-size: 10px; letter-spacing: 1px; color: {primary};"
         )
+        self._refresh_next_up_styles(tokens)
 
     def _sync_context_badge(
         self, context_name: str, w_i: float = 0.6, w_u: float = 0.4
@@ -1858,11 +1859,8 @@ class TasksWindow(QWidget):
             return
 
         tokens = get_current_theme_tokens()
-        dark = _is_dark_theme(tokens)
-        fg = tokens.get("sys_color_text_main", "#e2e8f0")
         for idx, task in enumerate(top, start=1):
             q_key = str(task.get("quadrant") or "")
-            q_accent = _quadrant_accent(q_key, tokens)
             title = str(task.get("title") or "untitled")
             short = title if len(title) <= 24 else title[:23].rstrip() + "…"
             cue = ""
@@ -1876,13 +1874,8 @@ class TasksWindow(QWidget):
             btn.setCursor(Qt.PointingHandCursor)
             q_short = _QUADRANT_CONFIG.get(q_key, {}).get("short", "")
             btn.setToolTip(f"{title} ({q_short}) — {_why_here_reason(task)}")
-            btn.setStyleSheet(
-                f"QPushButton {{ background-color: {_rgba(q_accent, 0.08 if dark else 0.07)};"
-                f" border: 1px solid {_rgba(q_accent, 0.35)};"
-                f" color: {fg}; border-radius: 5px; padding: 3px 9px; font-size: 11px; }}"
-                f"QPushButton:hover {{ background-color: {_rgba(q_accent, 0.16 if dark else 0.13)};"
-                f" border-color: {q_accent}; }}"
-            )
+            btn.setProperty("quadrantKey", q_key)
+            self._style_next_up_button(btn, q_key, tokens)
             tid = task.get("id") or title
             btn.clicked.connect(
                 lambda _checked=False, k=tid: self.matrix.set_selected_key(k)
@@ -1890,6 +1883,30 @@ class TasksWindow(QWidget):
             self.next_up_layout.insertWidget(self.next_up_layout.count() - 1, btn)
             self._next_up_buttons.append(btn)
         self.next_up_bar.setVisible(True)
+
+    @staticmethod
+    def _style_next_up_button(btn: QPushButton, q_key: str, tokens: dict) -> None:
+        """Apply theme/quadrant accents to one NEXT UP pill.
+
+        Called both when the pill is built and from ``refresh_theme`` — the
+        inline colour must follow a live Light/Dark switch or the label keeps
+        the previous mode's text colour and disappears on the new fill.
+        """
+        dark = _is_dark_theme(tokens)
+        fg = tokens.get("sys_color_text_main", "#e2e8f0")
+        q_accent = _quadrant_accent(q_key, tokens)
+        btn.setStyleSheet(
+            f"QPushButton {{ background-color: {_rgba(q_accent, 0.08 if dark else 0.07)};"
+            f" border: 1px solid {_rgba(q_accent, 0.35)};"
+            f" color: {fg}; border-radius: 5px; padding: 3px 9px; font-size: 11px; }}"
+            f"QPushButton:hover {{ background-color: {_rgba(q_accent, 0.16 if dark else 0.13)};"
+            f" border-color: {q_accent}; }}"
+        )
+
+    def _refresh_next_up_styles(self, tokens: dict) -> None:
+        for btn in self._next_up_buttons:
+            q_key = str(btn.property("quadrantKey") or "")
+            self._style_next_up_button(btn, q_key, tokens)
 
     @staticmethod
     def _quadrant_summary(quad: str, qtasks: list[dict]) -> str:
@@ -3405,7 +3422,7 @@ class BatchProposalDialog(QDialog):
         effect.setBlurRadius(18)
         effect.setXOffset(0)
         effect.setYOffset(6)
-        effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
+        effect.setColor(token_color(derive_tokens(tokens), "sys_color_shadow"))
         self._duplicate_tint = self._tint_for(tokens)
         for row in self._duplicate_rows:
             for col in range(self.table.columnCount()):
@@ -3646,7 +3663,7 @@ class GoalBatchProposalDialog(QDialog):
         effect.setBlurRadius(18)
         effect.setXOffset(0)
         effect.setYOffset(6)
-        effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
+        effect.setColor(token_color(derive_tokens(tokens), "sys_color_shadow"))
         self._duplicate_tint = self._tint_for(tokens)
         for row in self._duplicate_rows:
             for col in range(self.table.columnCount()):
