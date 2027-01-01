@@ -168,15 +168,27 @@ def _check_test_main_window_new_tab_shortcuts_and_shutdown(main_win):
     """Ctrl+T/Ctrl+W focus the docked Agent; workspace tabs stay independent."""
     workspace = _workspace(main_win)
     first = main_win.agent_dock_panel
+    corner = workspace.tabs.cornerWidget(Qt.Corner.TopRightCorner)
+    assert corner is not None
     # No recently closed tabs: + focuses the Agent dock
     workspace._recently_closed.clear()
     main_win._new_agent_tab()
     assert not main_win.agent_dock.isHidden()
     assert main_win.agent_dock_panel.input_box.isEnabled()
     assert main_win.agent_dock_panel is first
+    # Both toggles read "Hide Agent" while the dock is visible.
+    assert corner.text() == "Hide Agent"
+    assert main_win.dock_toggle.text() == "Hide Agent"
 
     main_win._close_current_tab()
     assert main_win.agent_dock.isHidden()
+    # The persistent corner toggle keeps offering to show the dock again.
+    assert corner.text() == "Show Agent"
+    assert main_win.dock_toggle.text() == "Show Agent"
+
+    # The single visibility helper persisted the user's collapse.
+    assert main_win.settings.value("agent_dock_collapsed", False, type=bool) is True
+    assert main_win._agent_dock_user_collapsed is True
 
     # Verify Agent panels remain dock-only: no AGENT tabs in workspace
     from system_sl.frontend.gui.tab_workspace import AGENT
@@ -189,6 +201,8 @@ def _check_test_main_window_new_tab_shortcuts_and_shutdown(main_win):
 
 def _check_test_inline_add_button_creates_agent_tab(main_win):
     """The '+' button has been removed; Agent lives exclusively in the dock."""
+    from PySide6.QtWidgets import QPushButton
+
     workspace = _workspace(main_win)
     before = workspace.count()
     # The + button is gone; verify no Agent tabs can be created in workspace
@@ -196,7 +210,11 @@ def _check_test_inline_add_button_creates_agent_tab(main_win):
     assert all(
         workspace._record_at(i).kind != AGENT for i in range(workspace.count())
     )
-    assert workspace.tabs.cornerWidget(Qt.Corner.TopRightCorner) is None
+    # The top-right corner now holds the persistent Hide/Show Agent toggle.
+    corner = workspace.tabs.cornerWidget(Qt.Corner.TopRightCorner)
+    assert isinstance(corner, QPushButton)
+    assert corner.objectName() == "dockToggle"
+    assert corner.text() in ("Hide Agent", "Show Agent")
 
 
 def _check_test_detach_and_reattach_tab(main_win):
