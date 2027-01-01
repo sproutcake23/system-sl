@@ -237,6 +237,12 @@ def apply_pending_update() -> None:
                 from system_sl.utils.appimage_install import appimage_moved
 
                 appimage_moved(target)
+                # Point this process (and the background helpers it is about
+                # to restart, and the exec below) at the new filename. The old
+                # APPIMAGE path no longer exists, so leaving it set would make
+                # the reaper scan for the wrong image and respawn helpers from
+                # a deleted path.
+                os.environ["APPIMAGE"] = str(target)
         except OSError as e:
             print(f"[update] Applied update but could not tidy up: {e}")
         print(f"[update] Applied staged update to {target}")

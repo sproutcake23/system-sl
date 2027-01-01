@@ -226,3 +226,167 @@ def test_no_modal_progress_dialogs_or_non_confirmation_message_boxes():
                 if fname not in allowed or needle not in allowed[fname]:
                     offenders.append(f"{path.name}: {needle}")
     assert offenders == [], f"Found blocking UI primitives: {offenders}"
+
+
+def test_progress_toast_updates_and_dismisses(qapp):
+    from system_sl.frontend.gui.toast import show_progress_toast
+
+    host = QWidget()
+    host.resize(500, 400)
+    host.show()
+    card = show_progress_toast(host, "Updating THE SYSTEM", "Preparing update…")
+    overlay = get_corner_overlay(host)
+    assert card in overlay.toasts()
+    assert card.title_label.text() == "Updating THE SYSTEM"
+
+    card.set_bytes(5 * 1024 * 1024, 10 * 1024 * 1024)
+    assert card.progress.value() == 50
+    assert "5.0 / 10.0 MB" in card.status_label.text()
+
+    card.set_status("Verifying update signature and checksum…")
+    assert card.progress.minimum() == 0
+    assert card.progress.maximum() == 0
+
+    card.dismiss()
+    QApplication.processEvents()
+    assert card not in overlay.toasts()
+    host.close()
+
+
+def test_manual_update_check_forces_bypass_and_wires_feedback(monkeypatch):
+    import system_sl.frontend.gui.main as main_mod
+
+    created = []
+
+    class FakeSignal:
+        def __init__(self):
+            self.slots = []
+
+        def connect(self, slot):
+            self.slots.append(slot)
+
+    class FakeCheckThread:
+        def __init__(self, *, force=False, parent=None):
+            self.force = force
+            self.started = False
+            self.update_found = FakeSignal()
+            self.up_to_date = FakeSignal()
+            self.check_failed = FakeSignal()
+            self.finished = FakeSignal()
+            created.append(self)
+
+        def start(self):
+            self.started = True
+
+        def deleteLater(self):
+            pass
+
+    class Dummy:
+        _update_check_thread = None
+        _update_download_thread = None
+        update_thread = None
+
+        def __init__(self):
+            self.busy = []
+
+        def _set_update_controls_busy(self, busy, label="Check for Updates"):
+            self.busy.append((busy, label))
+
+        def _on_manual_update_found(self, release):
+            pass
+
+        def _on_manual_update_up_to_date(self, version):
+            pass
+
+        def _on_manual_update_check_failed(self, message):
+            pass
+
+        def _on_update_check_finished(self):
+            pass
+
+    monkeypatch.setattr(main_mod, "UpdateCheckThread", FakeCheckThread)
+    dummy = Dummy()
+    main_mod.MainWindow._manual_check_for_updates(dummy)
+
+    assert len(created) == 1
+    thread = created[0]
+    assert thread.force is True
+    assert thread.started is True
+    assert len(thread.update_found.slots) == 1
+    assert len(thread.up_to_date.slots) == 1
+    assert len(thread.check_failed.slots) == 1
+    assert dummy._update_check_thread is thread
+    assert dummy.busy == [(True, "Checking…")]
+
+
+def test_manual_update_prompts_before_downloading(monkeypatch):
+    import system_sl.frontend.gui.main as main_mod
+
+    release = {
+        "tag_name": "v2.0.0",
+        "html_url": "https://github.com/sproutcake23/system-sl/releases/tag/v2.0.0",
+    }
+    downloads = []
+
+    class Dummy:
+        _update_download_thread = None
+
+        def _start_update_download(self, rel):
+            downloads.append(rel)
+
+    class FakeMessageBox:
+        class Icon:
+            Information = 0
+
+        class ButtonRole:
+            AcceptRole = 1
+            RejectRole = 2
+
+        def __init__(self, parent):
+            self.buttons = {}
+            self.clicked = None
+            self.informative = ""
+
+        def setWindowTitle(self, text):
+            pass
+
+        def setIcon(self, icon):
+            pass
+
+        def setText(self, text):
+            self.text = text
+
+        def setInformativeText(self, text):
+            self.informative = text
+
+        def addButton(self, text, role):
+            button = object()
+            self.buttons[text] = button
+            return button
+
+        def setDefaultButton(self, button):
+            self.default = button
+
+        def exec(self):
+            return 0
+
+        def clickedButton(self):
+            return self.clicked
+
+    monkeypatch.setattr(main_mod, "QMessageBox", FakeMessageBox)
+    monkeypatch.setattr(main_mod, "get_current_version", lambda: "1.0.0")
+
+    dummy = Dummy()
+    main_mod.MainWindow._on_manual_update_found(dummy, release)
+    assert downloads == []
+
+    # Simulate the user choosing "Update Now" in the same prompt.
+    original_exec = FakeMessageBox.exec
+
+    def click_update(self):
+        self.clicked = self.buttons["Update Now"]
+        return original_exec(self)
+
+    monkeypatch.setattr(FakeMessageBox, "exec", click_update)
+    main_mod.MainWindow._on_manual_update_found(dummy, release)
+    assert downloads == [release]

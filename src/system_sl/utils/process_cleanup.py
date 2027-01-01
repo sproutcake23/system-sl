@@ -719,12 +719,15 @@ def _should_restart_notifier() -> bool:
         return False
 
 
-def _should_restart_aw() -> bool:
+def _should_restart_aw(*, was_running: bool = False) -> bool:
     try:
         from system_sl.services.aw_daemon import is_aw_user_enabled
         from system_sl.services.aw_provider import MODE_MANAGED, resolve_mode
 
-        return bool(is_aw_user_enabled() and resolve_mode() == MODE_MANAGED)
+        return bool(
+            (was_running or is_aw_user_enabled())
+            and resolve_mode() == MODE_MANAGED
+        )
     except Exception:
         return False
 
@@ -740,7 +743,10 @@ def restart_background_services(
     if "notifier" in roles and "notifier" not in live and _should_restart_notifier():
         _spawn_role("notifier")
         live.add("notifier")
-    if "aw" in roles and "aw" not in live and _should_restart_aw():
+    # If an AW daemon was running and had to be stopped for the update, it
+    # must come back even if login autostart is off: it was running moments
+    # ago. ``_should_restart_aw`` still gates the managed/external mode.
+    if "aw" in roles and "aw" not in live and _should_restart_aw(was_running=True):
         restarted = False
         try:
             from system_sl.utils.aw_autostart import restart_now

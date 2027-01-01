@@ -219,3 +219,230 @@ def test_manual_tar_clears_setuid(tmp_path, monkeypatch):
     extract_binary(path, dest)
 
     assert not (dest / "system-sl").stat().st_mode & stat.S_ISUID
+
+
+# --- update check/download flow and settings ----------------------------------
+
+import json
+import threading
+import time
+from pathlib import Path
+
+import requests as _requests
+
+from system_sl.utils import auto_updater as au
+
+
+def test_download_asset_streams_progress(monkeypatch, tmp_path):
+    class FakeResponse:
+        headers = {"Content-Length": "10"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size=64 * 1024):
+            yield b"12345"
+            yield b"67890"
+
+    monkeypatch.setattr(_requests, "get", lambda *a, **k: FakeResponse())
+    seen = []
+    path = au.download_asset(
+        "https://example.test/update.bin",
+        tmp_path,
+        progress_cb=lambda done, total: seen.append((done, total)),
+    )
+    assert path.name == "update.bin"
+    assert path.read_bytes() == b"1234567890"
+    assert seen[0] == (0, 10)
+    assert seen[-1] == (10, 10)
+    assert seen == sorted(seen)
+
+
+def test_download_asset_cancel_raises(tmp_path):
+    class FakeResponse:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size=64 * 1024):
+            yield b"chunk"
+
+    class FakeRequests:
+        @staticmethod
+        def get(*args, **kwargs):
+            return FakeResponse()
+
+    import requests as real_requests
+
+    original = real_requests.get
+    real_requests.get = FakeRequests.get
+    try:
+        event = threading.Event()
+        event.set()
+        with pytest.raises(au.UpdateCancelled):
+            au.download_asset("https://example.test/a.bin", tmp_path, cancel_event=event)
+    finally:
+        real_requests.get = original
+
+
+def test_check_thread_force_bypasses_throttle(monkeypatch):
+    monkeypatch.setattr(au, "get_current_version", lambda: "1.0.0")
+    monkeypatch.setattr(au, "_load_last_check_time", lambda: time.time())
+    saved = []
+    monkeypatch.setattr(au, "_save_last_check_time", lambda: saved.append(True))
+    release = {"tag_name": "v2.0.0", "html_url": "https://example.test", "assets": []}
+    monkeypatch.setattr(au, "get_latest_release_info", lambda: release)
+
+    found = []
+    thread = au.UpdateCheckThread(force=True)
+    thread.update_found.connect(found.append)
+    thread.run()
+
+    assert found == [release]
+    assert saved
+
+
+def test_check_thread_throttled_skips(monkeypatch):
+    monkeypatch.setattr(au, "_load_last_check_time", lambda: time.time())
+    monkeypatch.setattr(au, "get_latest_release_info", lambda: (_ for _ in ()).throw(AssertionError()))
+    skipped = []
+    thread = au.UpdateCheckThread(force=False)
+    thread.skipped.connect(lambda: skipped.append(True))
+    thread.run()
+    assert skipped
+
+
+def test_check_thread_up_to_date(monkeypatch):
+    monkeypatch.setattr(au, "get_current_version", lambda: "1.0.0")
+    monkeypatch.setattr(au, "_load_last_check_time", lambda: 0)
+    monkeypatch.setattr(au, "_save_last_check_time", lambda: None)
+    monkeypatch.setattr(au, "get_latest_release_info", lambda: {"tag_name": "v1.0.0", "assets": []})
+    versions = []
+    thread = au.UpdateCheckThread(force=True)
+    thread.up_to_date.connect(versions.append)
+    thread.run()
+    assert versions == ["1.0.0"]
+
+
+def test_check_thread_reports_network_failure(monkeypatch):
+    monkeypatch.setattr(au, "_load_last_check_time", lambda: 0)
+    monkeypatch.setattr(au, "_save_last_check_time", lambda: None)
+    def boom():
+        raise _requests.RequestException("offline")
+    monkeypatch.setattr(au, "get_latest_release_info", boom)
+    errors = []
+    thread = au.UpdateCheckThread(force=True)
+    thread.check_failed.connect(errors.append)
+    thread.run()
+    assert errors and "offline" in errors[0]
+
+
+def test_download_thread_emits_progress_and_success(monkeypatch, tmp_path):
+    monkeypatch.setattr(au, "get_current_version", lambda: "1.0.0")
+    asset = {"name": "system-sl-2.0.0-x86_64.AppImage", "browser_download_url": "https://example.test/a"}
+    release = {"tag_name": "v2.0.0", "assets": [asset], "html_url": "https://example.test"}
+    appimage = tmp_path / "system-sl-1.0.0-x86_64.AppImage"
+    appimage.write_bytes(b"old")
+    staged = []
+
+    monkeypatch.setattr(au, "get_platform_asset", lambda assets: asset)
+    monkeypatch.setattr(au, "running_appimage", lambda: appimage)
+    monkeypatch.setattr(au, "download_asset", lambda url, d, progress_cb=None, cancel_event=None: (progress_cb(5, 10) if progress_cb else None) or tmp_path / "asset")
+    (tmp_path / "asset").write_bytes(b"new")
+    monkeypatch.setattr(au, "find_checksums_asset", lambda assets: {"name": "checksums.txt", "browser_download_url": "https://example.test/c"})
+    monkeypatch.setattr(au, "find_signature_asset", lambda assets, c: None)
+    monkeypatch.setattr(au, "signature_failure", lambda checksums, sig: None)
+    monkeypatch.setattr(au, "checksum_failure", lambda path, name, text: None)
+    monkeypatch.setattr(au, "stage_appimage_update", lambda archive, current: staged.append((archive, current)))
+
+    class FakeResp:
+        content = b"checksum  system-sl-2.0.0-x86_64.AppImage\n"
+        def raise_for_status(self):
+            pass
+    monkeypatch.setattr(_requests, "get", lambda *a, **k: FakeResp())
+
+    completed = []
+    bytes_seen = []
+    thread = au.UpdateDownloadThread(release)
+    thread.bytes_progress.connect(lambda d, t: bytes_seen.append((d, t)))
+    thread.update_complete.connect(lambda ok, msg: completed.append((ok, msg)))
+    thread.run()
+
+    assert staged and staged[0][1] == appimage
+    assert completed and completed[0][0] is True
+    assert "downloaded" in completed[0][1]
+    assert bytes_seen == [(5, 10)]
+
+
+def test_write_settings_merges_atomically(monkeypatch, tmp_path):
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setattr(au, "_settings_path", lambda: settings_path)
+    au._write_settings({"a": 1})
+    au._write_settings({"b": 2})
+    au._write_settings({"a": None})
+    assert json.loads(settings_path.read_text()) == {"b": 2}
+
+
+def test_apply_pending_update_swap_calls_reaper(monkeypatch, tmp_path):
+    old = tmp_path / "system-sl-1.0.0-x86_64.AppImage"
+    old.write_text("old")
+    staged = old.with_name(old.name + ".new")
+    staged.write_text("new")
+    monkeypatch.setenv("APPIMAGE", str(old))
+    monkeypatch.setattr(au, "_settings_path", lambda: tmp_path / "settings.json")
+    au._write_settings({
+        "pending_appimage_update": str(staged),
+        "pending_appimage_name": "system-sl-2.0.0-x86_64.AppImage",
+    })
+    relaunched = []
+    reaped = []
+    monkeypatch.setattr(au, "_relaunch", lambda target: relaunched.append(Path(target)))
+    import system_sl.utils.appimage_install as appimage_install
+    monkeypatch.setattr(appimage_install, "appimage_moved", lambda target: None)
+    import system_sl.utils.process_cleanup as process_cleanup
+    monkeypatch.setattr(process_cleanup, "reap_before_update_relaunch", lambda: reaped.append(True))
+
+    au.apply_pending_update()
+
+    target = tmp_path / "system-sl-2.0.0-x86_64.AppImage"
+    assert target.read_text() == "new"
+    assert not old.exists()
+    assert au.os.environ.get("APPIMAGE") == str(target)
+    assert relaunched == [target]
+    assert reaped
+    new_settings = json.loads((tmp_path / "settings.json").read_text())
+    assert "pending_appimage_update" not in new_settings
+
+
+def test_install_update_replaces_binary_and_reaps(monkeypatch, tmp_path):
+    target = tmp_path / "bin" / "system-sl"
+    new_binary = tmp_path / "new-binary"
+    new_binary.write_text("new")
+    monkeypatch.setattr(au, "binary_install_path", lambda: target)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    reaped = []
+    import system_sl.utils.process_cleanup as process_cleanup
+    monkeypatch.setattr(
+        process_cleanup,
+        "reap_app_processes",
+        lambda **kwargs: reaped.append(kwargs) or set(),
+    )
+
+    au.install_update(new_binary)
+
+    assert target.read_text() == "new"
+    assert reaped and reaped[0]["include_all_other"] is True
+    assert (tmp_path / "home" / ".local" / "share" / "applications" / "system-sl.desktop").is_file()

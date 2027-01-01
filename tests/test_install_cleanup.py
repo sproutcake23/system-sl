@@ -6,6 +6,7 @@ image. These tests pin the decision of when cleanup restarts it.
 """
 
 import sys
+from pathlib import Path
 
 from system_sl.services import aw_binaries, aw_daemon, aw_provider
 from system_sl.utils import aw_autostart, install_cleanup
@@ -96,3 +97,69 @@ def test_windows_disabled_startup_entry_is_left_alone(monkeypatch):
 
     install_cleanup._repair_activitywatch_autostart()
     assert not calls
+
+
+def test_repair_autostart_repoints_changed_command(monkeypatch):
+    from system_sl.utils import install_cleanup
+
+    class FakeAutostart:
+        def __init__(self):
+            self.enabled = True
+            self.desired = ["/apps/system-sl-2.0.0-x86_64.AppImage", "--bg"]
+            self.recorded = ["/apps/system-sl-1.0.0-x86_64.AppImage", "--bg"]
+            self.enable_calls = 0
+
+        def is_enabled(self):
+            return self.enabled
+
+        def command_args(self):
+            return self.desired
+
+        def recorded_args(self):
+            return self.recorded
+
+        def recorded_executable(self):
+            return Path(self.recorded[0])
+
+        def enable(self):
+            self.enable_calls += 1
+            self.recorded = list(self.desired)
+            return True
+
+    fake = FakeAutostart()
+    monkeypatch.setattr(install_cleanup, "CrossPlatformAutostart", lambda name="SL-Notifier": fake)
+    install_cleanup._repair_autostart()
+    assert fake.enable_calls == 1
+
+
+def test_repair_autostart_leaves_current_command_alone(monkeypatch, tmp_path):
+    from system_sl.utils import install_cleanup
+
+    executable = tmp_path / "system-sl-2.0.0-x86_64.AppImage"
+    executable.write_text("image")
+
+    class FakeAutostart:
+        def __init__(self):
+            self.enable_calls = 0
+            self.args = [str(executable), "--bg"]
+
+        def is_enabled(self):
+            return True
+
+        def command_args(self):
+            return list(self.args)
+
+        def recorded_args(self):
+            return list(self.args)
+
+        def recorded_executable(self):
+            return executable
+
+        def enable(self):
+            self.enable_calls += 1
+            return True
+
+    fake = FakeAutostart()
+    monkeypatch.setattr(install_cleanup, "CrossPlatformAutostart", lambda name="SL-Notifier": fake)
+    install_cleanup._repair_autostart()
+    assert fake.enable_calls == 0
