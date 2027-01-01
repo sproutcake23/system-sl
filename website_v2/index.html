@@ -1,0 +1,1134 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>SL, The System — your daily quests, run from your desktop</title>
+<meta name="description" content="SL, The System is a free, open-source desktop quest and task app: an AI mentor, a priority engine that decides what comes next, desktop reminders, Daily Intel and wallpaper themes for Linux and Windows.">
+<meta name="theme-color" content="#0a1216">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="SL, The System">
+<meta property="og:title" content="SL, The System — Arise, Player.">
+<meta property="og:description" content="A free, open-source desktop quest log with an AI mentor, a priority engine, reminders you can't ignore, and Daily Intel. Linux &amp; Windows.">
+<meta property="og:image" content="https://raw.githubusercontent.com/sproutcake23/System-SL/main/src/system_sl/assets/main.gif">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="SL, The System — Arise, Player.">
+<meta name="twitter:description" content="Your daily quests, run from your desktop. Free and open source for Linux &amp; Windows.">
+<meta name="twitter:image" content="https://raw.githubusercontent.com/sproutcake23/System-SL/main/src/system_sl/assets/main.gif">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"SL, The System","alternateName":"THE SYSTEM","operatingSystem":"Linux, Windows","applicationCategory":"ProductivityApplication","softwareVersion":"1.9.0","license":"https://www.gnu.org/licenses/gpl-3.0.html","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"downloadUrl":"https://github.com/sproutcake23/System-SL/releases/latest","codeRepository":"https://github.com/sproutcake23/System-SL","description":"A free, open-source desktop quest and task app with an AI mentor, a context-aware priority engine, desktop reminders, Daily Intel and wallpaper themes."}</script>
+<script>try{var t=localStorage.getItem('sl-theme');if(t&&t!=='system')document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="icon" type="image/png" href="files/arise-icon-64.png"><link rel="apple-touch-icon" href="files/arise-icon-192.png"><link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0a1216;--bg-rgb:10,18,22;--ink:#f5f5f7;--ink-rgb:245,245,247;--mute:#9aa6ab;--cy:#67afc7;--cy-rgb:103,175,199;--or:#bf6316;--or-rgb:191,99,22;--on-or:#0b0e12;--blue:#2e6c81;--blue-rgb:46,108,129;--panel:#111c21;--ok:#30d158;--ok-rgb:48,209,88;--alert:#ff453a;--alert-rgb:255,69,58}
+html[data-theme="glass"]{color-scheme:dark;--bg:#050507;--bg-rgb:5,5,7;--ink:#f5f5f7;--ink-rgb:245,245,247;--mute:#a1a1aa;--cy:#f5f5f7;--cy-rgb:245,245,247;--or:#f5f5f7;--or-rgb:245,245,247;--on-or:#0b0e12;--blue:#f5f5f7;--blue-rgb:245,245,247;--panel:#0d0d10;--ok:#30d158;--ok-rgb:48,209,88;--alert:#ff453a;--alert-rgb:255,69,58}
+html[data-theme="porcelain"]{color-scheme:light;--bg:#f7f7f9;--bg-rgb:247,247,249;--ink:#0b1320;--ink-rgb:11,19,32;--mute:#5c7c87;--cy:#0369eb;--cy-rgb:3,105,235;--or:#0369eb;--or-rgb:3,105,235;--on-or:#ffffff;--blue:#0369eb;--blue-rgb:3,105,235;--panel:#ffffff;--ok:#059669;--ok-rgb:5,150,105;--alert:#dc2626;--alert-rgb:220,38,38}
+html[data-theme="dynamic"]{color-scheme:dark;--bg:#050806;--bg-rgb:5,8,6;--ink:#f1fff5;--ink-rgb:241,255,245;--mute:#8fa898;--cy:#34d97b;--cy-rgb:52,217,123;--or:#34d97b;--or-rgb:52,217,123;--on-or:#050806;--blue:#22c56e;--blue-rgb:34,197,110;--panel:#0b120e;--ok:#34d97b;--ok-rgb:52,217,123;--alert:#ff6b6b;--alert-rgb:255,107,107}
+html[data-theme="dynamic"][data-dyn="violet"]{color-scheme:dark;--bg:#0b0814;--bg-rgb:11,8,20;--ink:#f6efff;--ink-rgb:246,239,255;--mute:#b0a3cb;--cy:#b69cff;--cy-rgb:182,156,255;--or:#b69cff;--or-rgb:182,156,255;--on-or:#0b0814;--blue:#9d84ff;--blue-rgb:157,132,255;--panel:#150f24;--ok:#5ee6a8;--ok-rgb:94,230,168;--alert:#ff6b7a;--alert-rgb:255,107,122}
+html[data-theme="dynamic"][data-dyn="crimson"]{color-scheme:dark;--bg:#100607;--bg-rgb:16,6,7;--ink:#fff2f3;--ink-rgb:255,242,243;--mute:#c6a0a5;--cy:#ff5d6c;--cy-rgb:255,93,108;--or:#ff5d6c;--or-rgb:255,93,108;--on-or:#100607;--blue:#e5485a;--blue-rgb:229,72,90;--panel:#1c0b0e;--ok:#45d483;--ok-rgb:69,212,131;--alert:#ffb020;--alert-rgb:255,176,32}
+html[data-theme="dynamic"][data-dyn="ocean"]{color-scheme:dark;--bg:#040b10;--bg-rgb:4,11,16;--ink:#eefaff;--ink-rgb:238,250,255;--mute:#8ea9b8;--cy:#38bdf8;--cy-rgb:56,189,248;--or:#38bdf8;--or-rgb:56,189,248;--on-or:#041018;--blue:#0ea5e9;--blue-rgb:14,165,233;--panel:#0a1720;--ok:#34d399;--ok-rgb:52,211,153;--alert:#ff6b7a;--alert-rgb:255,107,122}
+html[data-theme="dynamic"][data-dyn="amber"]{color-scheme:dark;--bg:#0f0a04;--bg-rgb:15,10,4;--ink:#fff6e8;--ink-rgb:255,246,232;--mute:#b8a58c;--cy:#f5a524;--cy-rgb:245,165,36;--or:#f5a524;--or-rgb:245,165,36;--on-or:#0f0a04;--blue:#e08a1e;--blue-rgb:224,138,30;--panel:#1c1308;--ok:#4ade80;--ok-rgb:74,222,128;--alert:#ff6b6b;--alert-rgb:255,107,107}
+html[data-theme="dynamic"][data-dyn="rose"]{color-scheme:dark;--bg:#0d0510;--bg-rgb:13,5,16;--ink:#fff0f9;--ink-rgb:255,240,249;--mute:#bfa0b4;--cy:#f472b6;--cy-rgb:244,114,182;--or:#f472b6;--or-rgb:244,114,182;--on-or:#0d0510;--blue:#ec4899;--blue-rgb:236,72,153;--panel:#190a1d;--ok:#4ade80;--ok-rgb:74,222,128;--alert:#ff7a6b;--alert-rgb:255,122,107}
+html{scroll-behavior:smooth;background-color:var(--bg);transition:background-color .45s ease}
+*{box-sizing:border-box;margin:0}
+body{background:transparent;color:var(--ink);font:18px/1.55 "Instrument Sans",-apple-system,system-ui,sans-serif;overflow-x:hidden;transition:color .45s ease}
+html:not([data-theme]) body::after{content:"";position:fixed;right:0;bottom:0;z-index:-1;width:clamp(140px,12vw,176px);height:clamp(140px,12vw,176px);background:var(--or);border-top-left-radius:100%;pointer-events:none}
+h1,h2{line-height:1;letter-spacing:-.045em;text-wrap:balance}h1{font-size:clamp(3rem,10.5vw,9rem)}h2{font-size:clamp(2.4rem,6vw,5rem)}h3{font-size:1.7rem;letter-spacing:-.02em}p{color:var(--mute)}
+img{display:block;max-width:100%}a{color:inherit;text-decoration:none}a:focus-visible,button:focus-visible{outline:2px solid var(--cy);outline-offset:4px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+section[id],header[id]{scroll-margin-top:76px}
+[hidden]{display:none!important}
+ul{list-style:none}
+.tag{display:inline-flex;align-items:center;gap:10px;color:var(--or);font-size:.68rem;font-weight:600;letter-spacing:.16em;text-transform:uppercase}
+.tag::before{content:"";width:18px;height:1px;background:var(--cy)}
+.shead{padding:16vh 5vw 0;max-width:1200px;margin:0 auto}
+.shead h2{margin:14px 0 18px}
+.shead p{max-width:62ch;font-size:1.05rem}
+/* nav */
+nav{position:fixed;z-index:9;top:env(safe-area-inset-top,0);left:0;right:0;display:flex;justify-content:space-between;align-items:center;gap:18px;padding:10px 5vw;background:rgba(var(--bg-rgb),.72);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);transition:background-color .45s ease}
+.brand{display:flex;gap:10px;align-items:center;font-weight:700;white-space:nowrap}.brand img{width:44px;height:44px}
+.links{display:flex;gap:22px;font-size:.88rem;color:var(--mute)}
+.links a{transition:color .2s}.links a:hover{color:var(--ink)}
+.navr{display:flex;gap:16px;align-items:center;font-size:.88rem}
+.navr .gh{color:var(--mute);transition:color .2s}.navr .gh:hover{color:var(--ink)}
+.bar{position:absolute;left:0;right:0;bottom:-1px;height:1px;background:var(--or);transform-origin:0 50%;transform:scaleX(var(--sp,0));opacity:1}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--or);color:var(--on-or);padding:11px 22px;border-radius:980px;font-weight:600;font-size:.95rem;line-height:1.2;letter-spacing:-.01em;white-space:nowrap;transition:opacity .25s ease,background-color .3s,color .3s}
+.btn:hover{opacity:.84}.btn:active{opacity:.7}
+.btn.primary{background:var(--or);color:var(--on-or);box-shadow:none}
+.btn.ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 1px rgba(var(--ink-rgb),.22)}
+.btn.ghost:hover{background:rgba(var(--ink-rgb),.06);opacity:1}
+/* hero */
+.hero{height:300vh}
+.stick{position:sticky;top:0;height:100vh;height:100svh;overflow:hidden;display:grid;place-items:center;text-align:center}
+.stick>*{grid-area:1/1}
+.title{padding:0 5vw;max-width:1100px;opacity:calc(1 - var(--p,0)*3);transform:scale(calc(1 + var(--p,0)*.8));filter:blur(calc(var(--p,0)*30px))}
+.hero.gone .title{visibility:hidden;pointer-events:none}
+.title h1{margin-top:20px}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border-radius:999px;border:1px solid rgba(var(--ink-rgb),.16);background:rgba(var(--ink-rgb),.04);color:var(--ink);font-size:.68rem;font-weight:500;letter-spacing:.12em;text-transform:uppercase}
+.title .sub{margin:22px auto 0;max-width:650px;font-size:clamp(1rem,1.6vw,1.22rem);line-height:1.5}
+.btns{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin-top:28px}
+.win{width:min(1000px,92vw);border:1px solid rgba(var(--ink-rgb),.12);border-radius:22px;overflow:hidden;background:var(--panel);box-shadow:0 40px 120px -40px rgba(0,0,0,.85);
+ --o:clamp(0,(var(--p,0) - .15)*2,1);clip-path:inset(calc(50% - var(--o)*50%) calc(50% - clamp(0,var(--p,0)*6,1)*50%));opacity:clamp(0,var(--p,0)*12,1);transform:scale(calc(.82 + var(--o)*.18))}
+.win img{width:100%;height:auto;display:block}
+.say{padding:20vh 7vw;max-width:1200px;margin:auto;font-size:clamp(2rem,4.6vw,3.8rem);font-weight:700;line-height:1.15;letter-spacing:-.035em}
+.say span{opacity:.14;transition:opacity .25s}.say span.on{opacity:1}
+/* stats */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:20px;max-width:1200px;margin:0 auto;padding:0 5vw 6vh}
+.stats div{border-top:1px solid rgba(var(--ink-rgb),.16);padding-top:14px}
+.stats b{display:block;font-size:clamp(1.8rem,3.2vw,2.6rem);letter-spacing:-.045em;line-height:1.1;font-variant-numeric:tabular-nums}
+.stats span{display:block;margin-top:6px;color:var(--mute);font-size:.82rem}
+/* tour */
+.tour{display:grid;grid-template-columns:1fr 1.5fr;gap:5vw;padding:0 5vw}
+.step{min-height:90vh;display:flex;flex-direction:column;justify-content:center;gap:14px;opacity:.25;transition:opacity .4s}.step.on{opacity:1}
+.screen{position:sticky;top:18vh;height:64vh;display:grid;place-items:center}
+.screen img{grid-area:1/1;border:1px solid rgba(var(--ink-rgb),.12);border-radius:18px;opacity:0;transform:translateY(40px) scale(.94);transition:opacity .7s cubic-bezier(.2,.8,.2,1),transform .7s cubic-bezier(.2,.8,.2,1);box-shadow:0 34px 90px -30px rgba(0,0,0,.8);max-height:100%;width:auto;max-width:100%;height:auto}
+.screen img.on{opacity:1;transform:none}
+/* reveal */
+.reveal{opacity:0;transform:translateY(28px);transition:opacity .7s cubic-bezier(.2,.8,.2,1) var(--d,0s),transform .7s cubic-bezier(.2,.8,.2,1) var(--d,0s)}
+.reveal.in{opacity:1;transform:none}
+.reveal-win{opacity:0;clip-path:inset(45% 20% 45% 20%);transform:scale(.96);transition:clip-path 1s cubic-bezier(.2,.8,.2,1) var(--d,0s),opacity .6s ease var(--d,0s),transform 1s cubic-bezier(.2,.8,.2,1) var(--d,0s)}
+.reveal-win.in{opacity:1;clip-path:inset(0 0 0 0);transform:none}
+/* priority engine */
+.engine{padding-bottom:4vh}
+.plex{display:grid;grid-template-columns:1fr 1.35fr;gap:5vw;padding:5vh 5vw 0;max-width:1400px;margin:0 auto}
+.psteps{align-self:start}
+.pstep{min-height:86vh;display:flex;flex-direction:column;justify-content:center;opacity:.22;transition:opacity .45s ease}
+.pstep.on{opacity:1}
+.pstep .num{font-size:.7rem;letter-spacing:.14em;color:var(--mute);margin-bottom:12px;font-weight:700;text-transform:uppercase}
+.pstep h3{font-size:clamp(2.2rem,4.6vw,4.2rem);line-height:.95;letter-spacing:-.015em;text-transform:uppercase;margin-bottom:14px;transition:color .4s}
+.pstep[data-mode="pressure"] h3{color:var(--alert)}
+.pstep[data-mode="recovery"] h3{color:var(--ok)}
+.pstep[data-mode="growth"] h3{color:var(--cy)}
+.pstep p{max-width:42ch;font-size:1.05rem}
+.pvis{position:sticky;top:15vh;height:68vh;display:flex;flex-direction:column;gap:14px;align-self:start}
+.board{flex:1;min-height:0;position:relative;overflow:hidden;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:auto 1fr 1fr;gap:8px;padding:14px;border:1px solid rgba(var(--ink-rgb),.12);border-radius:20px;background:var(--panel);box-shadow:0 34px 90px -32px rgba(0,0,0,.8);transition:background-color .45s,border-color .45s}
+.board::after{content:"";position:absolute;left:0;right:0;top:0;height:2px;pointer-events:none;background:var(--or);opacity:.7;animation:scan 5.5s linear infinite}
+@keyframes scan{0%{transform:translateY(-120%)}100%{transform:translateY(33000%)}}
+.bhead{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:.66rem;letter-spacing:.14em;text-transform:uppercase;color:var(--mute);min-width:0}
+.mode{font-weight:700;font-size:.95rem;letter-spacing:.12em;color:var(--mc,var(--cy));transition:color .4s}
+.mode.swap{animation:swap .45s cubic-bezier(.2,.8,.2,1)}
+@keyframes swap{0%{opacity:0;filter:blur(6px);transform:translateY(4px)}100%{opacity:1;filter:none;transform:none}}
+.scan{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.quad{border:1px solid rgba(var(--ink-rgb),.08);border-radius:12px;background:rgba(var(--ink-rgb),.02);padding:8px 9px;position:relative;min-width:0;overflow:hidden;transition:border-color .4s}
+.quad.q0{border-color:rgba(var(--ink-rgb),.2)}
+.quad b{display:block;font-size:.6rem;letter-spacing:.12em;color:var(--mute);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip{position:absolute;top:0;left:0;padding:4px 9px;border:1px solid rgba(var(--ink-rgb),.2);background:var(--panel);color:var(--ink);font-size:.72rem;font-weight:500;border-radius:999px;white-space:nowrap;pointer-events:none;opacity:0;box-shadow:0 6px 18px rgba(0,0,0,.4);transition:transform .65s cubic-bezier(.2,.8,.2,1),opacity .4s ease,background-color .45s,border-color .45s}
+.board.ready .chip{opacity:1}
+.meters{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.meter label{display:flex;justify-content:space-between;font-size:.7rem;letter-spacing:.09em;text-transform:uppercase;color:var(--mute);margin-bottom:6px}
+.meter label i{font-style:normal;color:var(--ink);font-weight:700;letter-spacing:0;font-variant-numeric:tabular-nums}
+.meter>span{display:block;height:4px;background:rgba(var(--cy-rgb),.14);border-radius:999px;overflow:hidden}
+.meter b{display:block;height:100%;background:var(--cy);width:0;box-shadow:none;transition:width .6s cubic-bezier(.2,.8,.2,1),background-color .45s}
+/* daily intel */
+.intel{padding-bottom:8vh}
+.ibody{max-width:1200px;margin:5vh auto 0;padding:0 5vw}
+.isample{font-size:.7rem;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);margin-bottom:14px}
+.icards{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.icard{display:flex;flex-direction:column;gap:12px;padding:24px;border:1px solid rgba(var(--ink-rgb),.1);border-radius:18px;background:var(--panel);min-height:100%;transition:opacity .7s cubic-bezier(.2,.8,.2,1) var(--d,0s),transform .7s cubic-bezier(.2,.8,.2,1) var(--d,0s),border-color .3s,background-color .45s}
+.icard:hover{border-color:rgba(var(--ink-rgb),.22)}
+.itop{display:flex;flex-direction:column;gap:4px;font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;color:var(--cy);font-weight:700}
+.itop em{font-style:normal;color:var(--mute);font-weight:500;letter-spacing:.02em;text-transform:none;font-size:.76rem}
+.icard h3{font-size:1.32rem;letter-spacing:-.025em;line-height:1.18}
+.icard dl{display:grid;gap:9px}
+.icard dl div{display:grid;gap:2px}
+.icard dt{font-size:.62rem;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);font-weight:700}
+.icard dd{font-size:.9rem;color:var(--ink);opacity:.85;line-height:1.45}
+.ifoot{margin-top:auto;display:flex;flex-direction:column;gap:10px;padding-top:12px;border-top:1px solid rgba(var(--cy-rgb),.14)}
+.ireason{font-size:.74rem;color:var(--cy)}
+.iacts{display:flex;gap:6px;flex-wrap:wrap}
+.iacts span{font-size:.66rem;color:var(--mute);border:1px solid rgba(var(--cy-rgb),.18);padding:3px 8px;border-radius:999px;white-space:nowrap}
+.iacts .add{color:var(--cy);border-color:rgba(var(--cy-rgb),.45)}
+.iformula{margin-top:22px;padding:24px 26px;border:1px solid rgba(var(--ink-rgb),.1);border-radius:18px;background:rgba(var(--ink-rgb),.025);display:grid;grid-template-columns:1.35fr 1fr;gap:12px 30px;align-items:center}
+.iformula code{display:block;margin-top:10px;font:700 clamp(1rem,2vw,1.45rem)/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:-.02em;color:var(--ink)}
+.ilegend{list-style:none;display:flex;flex-wrap:wrap;gap:8px 16px;font-size:.78rem;color:var(--mute)}
+.ilegend b{color:var(--cy);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin-right:3px}
+.iformula>p{grid-column:1/-1;font-size:.86rem;color:var(--mute);line-height:1.5}
+/* themes */
+.themes{padding-bottom:8vh}
+.themewrap{max-width:1200px;margin:5vh auto 0;padding:0 5vw;display:grid;grid-template-columns:.9fr 1.1fr;gap:40px;align-items:center}
+.tswitches{display:grid;gap:10px}
+.tsw{display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto;column-gap:12px;text-align:left;align-items:center;padding:13px 15px;border:1px solid rgba(var(--ink-rgb),.1);background:rgba(var(--ink-rgb),.02);color:var(--ink);border-radius:16px;transition:border-color .3s,background-color .3s}
+.tsw:hover{border-color:rgba(var(--ink-rgb),.22);background:rgba(var(--ink-rgb),.04)}
+.tsw.on{border-color:rgba(var(--cy-rgb),.65);background:rgba(var(--cy-rgb),.07);box-shadow:none}
+.tsw i{grid-row:1/3;width:38px;height:38px;border-radius:50%;background:var(--a);border:0;border-right:19px solid var(--b);box-shadow:0 0 0 1px rgba(var(--cy-rgb),.5);overflow:hidden}
+.tsw b{font-size:.95rem;font-weight:700}
+.tsw small{font-size:.75rem;color:var(--mute);line-height:1.35}
+.tpreview{border:1px solid rgba(var(--ink-rgb),.12);border-radius:20px;background:var(--panel);box-shadow:0 34px 90px -32px rgba(0,0,0,.8);overflow:hidden;transition:background-color .45s,border-color .45s,box-shadow .45s}
+.tp-bar{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid rgba(var(--cy-rgb),.2);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--mute)}
+.tp-bar i{width:8px;height:8px;border-radius:50%;background:var(--cy);opacity:.8}.tp-bar i:nth-child(1){background:var(--blue)}.tp-bar i:nth-child(2){background:var(--or);opacity:.7}.tp-bar i:nth-child(3){opacity:.3}
+.tp-bar span{margin-left:6px}
+.tp-body{display:grid;grid-template-columns:136px 1fr;min-height:246px}
+.tp-nav{padding:14px 10px;border-right:1px solid rgba(var(--cy-rgb),.15);display:flex;flex-direction:column;gap:4px;font-size:.78rem}
+.tpi{padding:7px 9px;border-radius:8px;color:var(--mute)}
+.tpi.on{background:rgba(var(--cy-rgb),.12);color:var(--cy);font-weight:700}
+.tp-main{padding:16px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.tp-row{display:flex;align-items:center;gap:10px;padding:9px 10px;border:1px solid rgba(var(--cy-rgb),.14);background:rgba(var(--cy-rgb),.03);font-size:.82rem;border-radius:8px}
+.tick{width:17px;height:17px;border-radius:50%;border:1px solid var(--cy);color:var(--cy);display:grid;place-items:center;font-size:.62rem;flex:none}
+.tp-row .tt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tp-row em{font-style:normal;font-size:.56rem;letter-spacing:.1em;color:var(--mute);font-weight:700}
+.tp-foot{margin-top:auto;display:flex;flex-wrap:wrap;gap:6px;padding-top:10px}
+.tchip{font-size:.64rem;font-weight:700;letter-spacing:.04em;padding:4px 9px;border-radius:999px;border:1px solid transparent}
+.tchip.primary{background:var(--ink);color:var(--bg)}
+.tchip.success{color:var(--ok);background:rgba(var(--ok-rgb),.12);border-color:rgba(var(--ok-rgb),.35)}
+.tchip.alert{color:var(--alert);background:rgba(var(--alert-rgb),.12);border-color:rgba(var(--alert-rgb),.35)}
+.tchip.surface{color:var(--mute);background:rgba(var(--cy-rgb),.06);border-color:rgba(var(--cy-rgb),.2)}
+.thint{margin-top:14px;font-size:.78rem;color:var(--mute)}
+/* more: feature exhibits */
+.more{padding:14vh 5vw;max-width:1200px;margin:auto}
+.morehead{margin-bottom:44px}
+.morehead h2{margin:12px 0 14px}
+.moreintro{max-width:52ch}
+.exgrid{display:grid;grid-template-columns:repeat(12,1fr);gap:20px;margin-bottom:48px}
+.fx{position:relative;min-width:0;padding:24px 28px 28px;border:1px solid rgba(var(--ink-rgb),.1);border-radius:22px;background:var(--panel);box-shadow:0 30px 80px -36px rgba(0,0,0,.75);transition:opacity .7s cubic-bezier(.2,.8,.2,1) var(--d,0s),transform .7s cubic-bezier(.2,.8,.2,1) var(--d,0s),border-color .35s,background-color .45s}
+.fx:hover{border-color:rgba(var(--ink-rgb),.22)}
+.fx-a{grid-column:span 7}.fx-b{grid-column:span 5}
+.fx-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding-bottom:10px;margin-bottom:22px;border-bottom:1px solid rgba(var(--cy-rgb),.16);font:700 .62rem/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--or)}
+.fx-cat{color:var(--mute);font-weight:500;letter-spacing:.08em;text-align:right}
+.fx h3{font-size:clamp(1.4rem,2.1vw,1.85rem);letter-spacing:-.025em;line-height:1.12;margin-bottom:10px}
+.fx-copy{font-size:.9rem;line-height:1.55;max-width:54ch}
+/* fig 01: document flow */
+.docflow{display:grid;grid-template-columns:150px 1fr 218px;gap:14px;align-items:center;margin-top:24px;min-height:196px}
+.paper{position:relative;padding:32px 12px 10px;border:1px solid rgba(var(--ink-rgb),.12);border-radius:10px;background:rgba(var(--bg-rgb),.4)}
+.paper-tab{position:absolute;top:-1px;left:-1px;padding:4px 7px;border-right:1px solid rgba(var(--cy-rgb),.28);border-bottom:1px solid rgba(var(--cy-rgb),.28);background:rgba(var(--cy-rgb),.1);color:var(--cy);font:600 .56rem/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.02em}
+.pline{width:100%;height:5px;margin:7px 0;background:rgba(var(--cy-rgb),.16)}
+.pline.w70{width:70%}.pline.w90{width:90%}.pline.w60{width:60%}.pline.w80{width:80%}.pline.w50{width:50%}
+.pline.scan{width:auto;height:auto;margin:11px 0;padding:6px 7px;border:1px dashed rgba(var(--cy-rgb),.55);background:rgba(var(--cy-rgb),.08);color:var(--ink);font:500 .62rem/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.paper-meta{display:flex;justify-content:space-between;gap:6px;margin-top:13px;padding-top:8px;border-top:1px solid rgba(var(--cy-rgb),.14);color:var(--mute);font:500 .54rem/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em;text-transform:uppercase}
+.flowarrow{display:flex;flex-direction:column;align-items:center;gap:8px;color:var(--cy);font:600 .56rem/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;text-align:center}
+.flowarrow i{position:relative;display:block;width:100%;height:1px;background:rgba(var(--cy-rgb),.5)}
+.flowarrow i::after{content:"";position:absolute;right:-2px;top:-3.5px;border:4px solid transparent;border-left-color:var(--cy)}
+.reviewbox{padding:10px 11px 11px;border:1px solid rgba(var(--ink-rgb),.14);border-radius:12px;background:rgba(var(--bg-rgb),.55)}
+.review-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding-bottom:7px;margin-bottom:4px;border-bottom:1px solid rgba(var(--cy-rgb),.14);color:var(--mute);font:500 .54rem/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.09em;text-transform:uppercase}
+.review-head b{color:var(--ink);font:700 .74rem/1.3 "Instrument Sans",sans-serif;letter-spacing:0;text-transform:none}
+.rq{display:flex;align-items:center;gap:7px;padding:5px 0;border-bottom:1px solid rgba(var(--cy-rgb),.07);color:var(--ink);font-size:.72rem;line-height:1.3}
+.rq em{margin-left:auto;color:var(--mute);font:500 .56rem/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-style:normal;white-space:nowrap}
+.cb{display:grid;place-items:center;flex:none;width:13px;height:13px;border:1px solid var(--cy);color:var(--cy);font-size:.5rem;line-height:1}
+.rq.done .cb{background:rgba(var(--cy-rgb),.14)}
+.rq:not(.done)>span:nth-child(2){color:var(--mute)}
+.reviewbtns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.mini-btn{padding:5px 8px;border:1px solid rgba(var(--cy-rgb),.3);color:var(--ink);font-size:.6rem;font-weight:700;line-height:1.2}
+.mini-btn.primary{border-color:var(--cy);background:rgba(var(--cy-rgb),.12);color:var(--cy)}
+/* fig 02: day band */
+.aw{margin-top:22px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.aw-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:10px;color:var(--mute);font-size:.56rem;letter-spacing:.1em;text-transform:uppercase}
+.aw-head b{color:var(--ink);font:700 .78rem/1.3 "Instrument Sans",sans-serif;letter-spacing:0;text-transform:none}
+.aw-band{display:flex;gap:2px;height:30px;margin-bottom:6px}
+.seg{display:block;min-width:3px;height:100%}
+.seg.s1{background:var(--cy)}
+.seg.s2{background:rgba(var(--cy-rgb),.6)}
+.seg.s3{background:rgba(var(--cy-rgb),.32)}
+.seg.s4{background:rgba(var(--ink-rgb),.26)}
+.seg.away{background:rgba(var(--or-rgb),.5);box-shadow:inset 0 0 0 1px rgba(var(--or-rgb),.8)}
+.aw-ticks{display:flex;justify-content:space-between;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid rgba(var(--cy-rgb),.14);color:var(--mute);font-size:.54rem;letter-spacing:.04em}
+.aw-apps{display:grid;gap:8px}
+.aw-row{display:grid;grid-template-columns:58px 1fr 50px;align-items:center;gap:10px;font-size:.6rem;line-height:1.2;color:var(--mute)}
+.aw-row .an{color:var(--ink);white-space:nowrap}
+.aw-row i{display:block;height:4px;background:rgba(var(--cy-rgb),.1)}
+.aw-row i b{display:block;height:100%;width:var(--w,0);background:var(--cy)}
+.aw-row.away i b{background:rgba(var(--or-rgb),.75)}
+.aw-row em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
+.aw-row.away .an{color:var(--mute)}
+.aw-note{margin-top:12px;color:var(--mute);font-size:.54rem;letter-spacing:.04em}
+/* compact feature list */
+.list{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:40px}
+.list div{border-top:1px solid rgba(var(--ink-rgb),.16);padding-top:16px;transition:border-color .3s}
+.list div:hover{border-color:var(--or)}
+.lnum{display:block;margin-bottom:8px;color:var(--or);font:700 .6rem/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.1em}
+.list h3{font-size:1.3rem;margin-bottom:8px;line-height:1.2}
+.list p{font-size:.92rem;line-height:1.5}
+@media(max-width:1000px){.fx-a,.fx-b{grid-column:1/-1}}
+@media(max-width:620px){
+ .fx{padding:20px 18px 20px}
+ .docflow{grid-template-columns:1fr;gap:0}
+ .paper{max-width:230px}
+ .flowarrow{align-items:flex-start;padding:10px 0 10px 16px;gap:6px}
+ .flowarrow i{width:1px;height:24px}
+ .flowarrow i::after{right:auto;left:-4px;top:auto;bottom:-4px;border:4px solid transparent;border-top-color:var(--cy)}
+ .fx-top{font-size:.56rem}
+}
+/* install */
+.install{padding-bottom:10vh}
+.ipanel{max-width:1000px;width:calc(100% - 10vw);margin:5vh auto 0;border:1px solid rgba(var(--ink-rgb),.12);border-radius:22px;overflow:hidden;background:var(--panel);box-shadow:0 30px 80px -36px rgba(0,0,0,.75)}
+.itabs{display:flex;gap:6px;padding:14px 18px;border-bottom:1px solid rgba(var(--cy-rgb),.18);flex-wrap:wrap}
+.itabs button{padding:8px 16px;border-radius:999px;font-size:.85rem;font-weight:700;color:var(--mute);border:1px solid transparent;transition:color .25s,background-color .25s,border-color .25s}
+.itabs button:hover{color:var(--ink)}
+.itabs button[aria-selected="true"]{color:var(--cy);background:rgba(var(--cy-rgb),.12);border-color:rgba(var(--cy-rgb),.5)}
+.ipane{padding:24px 26px 14px;display:grid;gap:16px}
+.ipane h3{font-size:1.25rem;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.ipane>p{font-size:.95rem;max-width:66ch}
+.rec{font-size:.6rem;letter-spacing:.1em;text-transform:uppercase;color:var(--cy);border:1px solid rgba(var(--cy-rgb),.45);padding:3px 8px;border-radius:999px;font-weight:700}
+.artifact{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid rgba(var(--ink-rgb),.1);border-radius:12px;background:rgba(var(--ink-rgb),.02);flex-wrap:wrap}
+.ficon{font:700 .65rem ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:7px 9px;border:1px solid rgba(var(--cy-rgb),.35);color:var(--cy);flex:none;letter-spacing:.02em}
+.artifact div{flex:1;min-width:150px;display:grid;gap:2px}
+.artifact b{font-size:.9rem;overflow-wrap:anywhere}
+.artifact small{font-size:.75rem;color:var(--mute)}
+.cmd{display:flex;align-items:stretch;border:1px solid rgba(var(--ink-rgb),.1);border-radius:12px;background:rgba(var(--ink-rgb),.025);overflow:hidden}
+.cmd pre{flex:1;min-width:0;margin:0;padding:14px 16px;overflow-x:auto;font:500 .82rem/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink)}
+.copy{align-self:stretch;flex:none;background:rgba(var(--cy-rgb),.1);border-left:1px solid rgba(var(--cy-rgb),.2);padding:0 16px;font-size:.78rem;font-weight:700;color:var(--cy);min-width:86px;transition:background-color .25s}
+.copy:hover{background:rgba(var(--cy-rgb),.18)}
+.ilinks{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;font-size:.85rem}
+.ilinks a:not(.btn){color:var(--mute);border-bottom:1px solid rgba(var(--cy-rgb),.25);transition:color .2s,border-color .2s}
+.ilinks a:not(.btn):hover{color:var(--ink);border-color:var(--cy)}
+.inote{font-size:.82rem!important;color:var(--mute);line-height:1.55}
+.inote code{padding:1px 5px;border:1px solid rgba(var(--cy-rgb),.18);background:rgba(var(--cy-rgb),.05);font:500 .85em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink)}
+.ireq{max-width:1000px;width:calc(100% - 10vw);margin:28px auto 0;display:grid;grid-template-columns:repeat(4,1fr);gap:16px;padding:0}
+.ireq li{border-top:1px solid rgba(var(--cy-rgb),.25);padding-top:12px;display:grid;gap:3px}
+.ireq b{font-size:.88rem;line-height:1.3}
+.ireq span{font-size:.75rem;color:var(--mute);line-height:1.4}
+/* faq */
+.faqbox{max-width:900px;margin:0 auto;padding:0 5vw 12vh}
+.faq-list{margin-top:4vh;border-bottom:1px solid rgba(var(--ink-rgb),.14)}
+.faq-item{position:relative;border-top:1px solid rgba(var(--ink-rgb),.14)}
+.faq-item::before{content:"";position:absolute;top:-1px;left:0;right:0;height:2px;background:var(--or);transform:scaleX(0);transform-origin:0 50%;transition:transform .55s cubic-bezier(.2,.8,.2,1);z-index:1}
+.faq-item.open::before{transform:scaleX(1)}
+.faq-q{width:100%;display:flex;justify-content:space-between;align-items:center;gap:20px;text-align:left;padding:20px 0;font-size:clamp(1.02rem,2vw,1.2rem);font-weight:700;letter-spacing:-.015em;line-height:1.3;color:var(--ink)}
+.faq-q .plus{font-size:1.45rem;font-weight:400;color:var(--cy);flex:none;transition:transform .4s cubic-bezier(.2,.8,.2,1);line-height:1}
+.faq-item.open .faq-q .plus{transform:rotate(45deg)}
+.faq-a{display:grid;grid-template-rows:0fr;transition:grid-template-rows .45s cubic-bezier(.2,.8,.2,1)}
+.faq-item.open .faq-a{grid-template-rows:1fr}
+.faq-a>div{overflow:hidden;visibility:hidden;transition:visibility .45s}
+.faq-item.open .faq-a>div{visibility:visible}
+.faq-a p{padding:0 40px 22px 0;font-size:.95rem;color:var(--mute);max-width:72ch;opacity:0;filter:blur(6px);transform:translateY(-4px);transition:opacity .45s .08s,filter .45s .08s,transform .45s cubic-bezier(.2,.8,.2,1) .08s}
+.faq-item.open .faq-a p{opacity:1;filter:none;transform:none}
+.faq-a code{padding:1px 5px;border:1px solid rgba(var(--cy-rgb),.18);background:rgba(var(--cy-rgb),.05);font:500 .85em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink)}
+@media(max-width:600px){.faq-a p{padding-right:0}}
+/* end + footer */
+.end{position:relative;min-height:90vh;display:grid;place-content:center;justify-items:center;text-align:center;gap:18px;padding:8vh 5vw;background:transparent;transition:background-color .45s ease}
+.end img{width:148px;height:148px}
+.end .endsub{font-size:1rem;max-width:48ch}
+.end .btns{margin-top:8px}
+footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px solid rgba(var(--ink-rgb),.1)}
+.fgrid{display:grid;grid-template-columns:1.6fr 1fr 1fr 1fr;gap:32px;max-width:1200px;margin:0 auto 34px}
+.fbrand{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.fbrand .fb{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:700;font-size:1rem}
+.fbrand img{width:40px;height:40px}
+.fbrand p{font-size:.8rem;max-width:34ch;line-height:1.5}
+.fgrid h4{font-size:.68rem;letter-spacing:.14em;text-transform:uppercase;color:var(--ink);margin-bottom:10px;font-weight:700}
+.fgrid a{display:block;padding:4px 0;color:var(--mute);font-size:.82rem;transition:color .2s}
+.fgrid a:hover{color:var(--cy)}
+.fbot{max-width:1200px;margin:0 auto;padding-top:20px;border-top:1px solid rgba(var(--ink-rgb),.1);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:.75rem;color:var(--mute)}
+/* mini cta */
+.mini{position:fixed;right:5vw;bottom:22px;z-index:8;display:flex;align-items:center;gap:12px;padding:8px 10px 8px 16px;border:1px solid rgba(var(--ink-rgb),.16);background:rgba(var(--bg-rgb),.82);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-radius:999px;font-size:.78rem;color:var(--mute);opacity:0;transform:translateY(16px);visibility:hidden;pointer-events:none;transition:opacity .45s ease,transform .45s cubic-bezier(.2,.8,.2,1),visibility .45s,background-color .45s}
+.mini.show{opacity:1;transform:none;visibility:visible;pointer-events:auto}
+.mini .btn{padding:7px 14px;font-size:.82rem}
+/* music */
+.music{position:fixed;left:5vw;bottom:22px;z-index:8;display:flex;align-items:stretch;height:46px;border:1px solid rgba(var(--ink-rgb),.16);background:rgba(var(--bg-rgb),.86);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-radius:14px;overflow:hidden;color:var(--ink);transition:background-color .45s ease,border-color .45s ease}
+.music button:focus-visible{outline:2px solid var(--cy);outline-offset:-3px}
+.mplay{position:relative;width:44px;height:44px;flex:none;display:grid;place-items:center;padding:0;background:#0a1216;border-right:1px solid rgba(var(--ink-rgb),.14);color:#fff}
+.mplay img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.mplay::after{content:"";position:absolute;inset:0;background:rgba(0,0,0,.32);transition:background-color .2s}
+.mplay:hover::after{background:rgba(0,0,0,.48)}
+.mic{position:relative;z-index:1;display:block;width:18px;height:18px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6))}
+.mic .ipause,.music.playing .mic .iplay{display:none}
+.music.playing .mic .ipause{display:block}
+.minfo{display:flex;flex-direction:column;justify-content:center;padding:0 10px 0 12px;min-width:0;line-height:1.25}
+.mtitle{display:inline-flex;align-items:center;gap:4px;padding:0;font-size:.76rem;font-weight:600;letter-spacing:-.005em;white-space:nowrap;color:var(--ink);line-height:1.25}
+.mtitle svg{flex:none;opacity:.45;transition:transform .2s ease,opacity .2s ease}
+.mtitle:hover svg{opacity:.85}
+.mtitle[aria-expanded="true"] svg{transform:rotate(180deg);opacity:.85}
+.mmeta{position:relative;display:block;margin-top:1px;font-size:.68rem;color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
+.martist,.mtimes{display:block;transition:opacity .15s ease}
+.mtimes{position:absolute;left:0;top:0;opacity:0}
+.music:hover .martist,.music:focus-within .martist{opacity:0}
+.music:hover .mtimes,.music:focus-within .mtimes{opacity:1}
+.mnext{width:26px;align-self:stretch;flex:none;display:grid;place-items:center;padding:0;margin-right:2px;color:var(--mute);transition:color .2s}
+.mnext:hover{color:var(--ink)}
+.mnext svg{display:block;width:14px;height:14px}
+.meq{display:flex;align-items:flex-end;gap:2px;width:18px;height:12px;align-self:center;margin-right:13px;flex:none}
+.meq i{display:block;width:3px;height:100%;background:var(--or);border-radius:1px;transform:scaleY(.18);transform-origin:50% 100%;transition:background-color .45s}
+.music.playing .meq i{animation:eq .72s ease-in-out infinite alternate}
+.music.playing .meq i:nth-child(2){animation-duration:.9s;animation-delay:-.35s}
+.music.playing .meq i:nth-child(3){animation-duration:.6s;animation-delay:-.18s}
+.music.playing .meq i:nth-child(4){animation-duration:.82s;animation-delay:-.5s}
+@keyframes eq{from{transform:scaleY(.2)}to{transform:scaleY(1)}}
+.mprog{position:absolute;left:45px;right:0;bottom:0;height:2px;background:rgba(var(--ink-rgb),.08);pointer-events:none;transition:height .15s ease}
+.mprog span{display:block;height:100%;width:100%;background:var(--or);transform:scaleX(0);transform-origin:0 50%;transition:background-color .45s}
+.music:hover .mprog,.music:focus-within .mprog{height:3px}
+.mseek{position:absolute;left:45px;right:0;bottom:0;width:calc(100% - 45px);height:16px;margin:0;padding:0;opacity:0;cursor:pointer;-webkit-appearance:none;appearance:none;background:transparent}
+.music.err .mtitle{color:var(--mute)}
+.mmenu{position:fixed;left:5vw;bottom:76px;z-index:10;width:250px;max-width:calc(100vw - 10vw);padding:6px;border:1px solid rgba(var(--ink-rgb),.16);border-radius:14px;background:rgba(var(--bg-rgb),.94);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:0 24px 60px -24px rgba(0,0,0,.65);transition:background-color .45s ease,border-color .45s ease}
+.mhead{padding:6px 9px 7px;font-size:.58rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
+.mtrack{display:flex;align-items:center;gap:8px;width:100%;padding:8px 9px;border-radius:9px;text-align:left;font-size:.76rem;color:var(--ink);transition:background-color .2s}
+.mtrack:hover{background:rgba(var(--ink-rgb),.07)}
+.mtrack:focus-visible{outline:2px solid var(--cy);outline-offset:-2px}
+.mtrack .midx{flex:none;width:15px;font-size:.62rem;font-weight:700;color:var(--mute);font-variant-numeric:tabular-nums}
+.mtrack b{flex:1;min-width:0;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mtrack .mdur{flex:none;font-size:.68rem;color:var(--mute);font-variant-numeric:tabular-nums}
+.mtrack[aria-current="true"]{background:rgba(var(--or-rgb),.1)}
+.mtrack[aria-current="true"] .midx{color:var(--or)}
+@media(max-width:1060px){nav .links{display:none}}
+@media(max-width:900px){.plex{grid-template-columns:1fr;gap:0;padding:4vh 5vw 0}.pvis{grid-area:1/1;position:sticky;top:64px;height:44vh;z-index:2;background:rgba(var(--bg-rgb),.9);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);padding-bottom:8px}.psteps{grid-area:1/1;align-self:start;padding-top:54vh;z-index:1}.pstep{min-height:76vh}.icards{grid-template-columns:1fr}.iformula{grid-template-columns:1fr}.themewrap{grid-template-columns:1fr;gap:28px}.ireq{grid-template-columns:1fr 1fr}.fgrid{grid-template-columns:1fr 1fr}.fbrand{grid-column:1/-1}}
+@media(max-width:760px){
+ .tour{display:grid;grid-template-columns:1fr;gap:0;padding:0 5vw}
+ .tour>.steps{grid-area:1/1;align-self:start;padding-top:54vh;z-index:1}
+ .screen{grid-area:1/1;align-self:start;top:64px;height:40vh;z-index:2;background:rgba(var(--bg-rgb),.9);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+ .step{min-height:76vh}
+ nav{gap:10px}.navr .gh{display:none}
+ .shead{padding:13vh 5vw 0}
+ .title h1{margin-top:16px}
+ .title .sub{font-size:.98rem}
+ .chip{font-size:.64rem;padding:3px 7px}
+ .quad b{font-size:.54rem;letter-spacing:.08em}
+ .tp-body{grid-template-columns:102px 1fr;min-height:220px}
+ .tp-nav{font-size:.7rem;padding:12px 8px}
+ .tp-main{padding:12px}
+ .ipane{padding:20px 16px 10px}
+ .fgrid{gap:24px}
+ .music .mmeta,.music .meq,.music .mnext{display:none}
+ .music .minfo{padding:0 12px 0 10px}
+ .music .mtitle{font-size:.72rem}
+}
+@media(max-width:600px){
+ .btns{flex-direction:column;align-items:stretch}
+ .btns .btn{width:100%}
+ .title .btns{padding:0 6vw}
+ .mini{left:5vw;right:5vw;bottom:14px;justify-content:center;padding:6px}
+ .mini span{display:none}
+ .mini .btn{flex:1}
+ .music{left:14px;bottom:14px}
+ .music.lift{bottom:76px}
+ .mmenu{left:14px;bottom:68px;width:min(250px,calc(100vw - 28px))}
+ .mmenu.lift{bottom:130px}
+ .eyebrow{font-size:.6rem;letter-spacing:.06em;padding:6px 11px}
+ .ireq{grid-template-columns:1fr 1fr}
+ .cmd{flex-direction:column}
+ .copy{border-left:0;border-top:1px solid rgba(var(--cy-rgb),.2);padding:10px 16px}
+ .stats{grid-template-columns:1fr 1fr}
+ html:not([data-theme]) body::after{width:96px;height:96px}
+}
+@media(prefers-reduced-motion:reduce){
+ html{scroll-behavior:auto}
+ .hero{height:auto}
+ .stick{position:static;height:auto;display:block;padding:120px 4vw 60px}
+ .title{opacity:1!important;transform:none;filter:none;margin-bottom:60px}
+ .win{clip-path:none;opacity:1;transform:none;margin:auto}
+ .say span{opacity:1!important}
+ .tour{display:block}
+ .step{min-height:auto;opacity:1;padding:24px 0}
+ .screen{position:static;height:auto;margin:0 0 40px}
+ .screen img{display:none}.screen img.on{display:block;opacity:1;transform:none}
+ .plex{display:block}
+ .pvis{position:static;height:auto}
+ .board{min-height:340px;height:62vh}
+ .psteps{padding-top:0}
+ .pstep{min-height:auto;opacity:1;padding:28px 0}
+ .reveal,.reveal-win{opacity:1!important;transform:none!important;clip-path:none!important}
+ .mini{display:none}
+ .faq-a,.faq-a>div{transition:none}.faq-a p{opacity:1;filter:none;transform:none}
+ *{transition:none!important;animation:none!important}
+}
+</style>
+<link rel="stylesheet" href="files/feedback.css">
+<script src="files/feedback.js" defer></script>
+</head><body>
+<nav aria-label="Main">
+ <a class="brand" href="#top"><img src="files/arise-icon-64.png" alt="" width="44" height="44">The System</a>
+ <div class="links">
+  <a href="#features">Features</a><a href="#priority">Priority</a><a href="#intel">Daily Intel</a><a href="#themes">Themes</a><a href="#install">Install</a><a href="wiki.html">Wiki</a><a href="#faq">FAQ</a>
+ </div>
+ <div class="navr">
+  <button class="fb-trigger" type="button" data-feedback-open aria-haspopup="dialog" aria-label="Send feedback"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 3.5V16A1.5 1.5 0 0 1 4 14.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>Feedback</span></button>
+  <a class="gh" href="https://github.com/sproutcake23/System-SL" target="_blank" rel="noopener">GitHub</a>
+  <a class="btn" href="https://github.com/sproutcake23/System-SL/releases/latest">Download</a>
+ </div>
+ <span class="bar" aria-hidden="true"></span>
+</nav>
+<header class="hero" id="top"><div class="stick">
+ <div class="title">
+  <div class="eyebrow">v1.9.0 · Free &amp; open source · Linux &amp; Windows</div>
+  <h1>Arise, Player.</h1>
+  <p class="sub">Your daily quests, run from your desktop. A quest log with an AI mentor, a priority engine that decides what comes next, and reminders you can't ignore.</p>
+  <div class="btns">
+   <a class="btn primary" id="heroDl" href="https://github.com/sproutcake23/System-SL/releases/latest">Download for Linux</a>
+   <a class="btn ghost" href="#tour">See it in action ↓</a>
+  </div>
+ </div>
+ <div class="win"><img src="main.gif" width="720" height="466" alt="The System main window"></div>
+</div></header>
+
+<section class="say" id="say">A to-do list waits for you. The System tells you what comes next, reminds you when you drift, talks it through with you — and keeps your data yours.</section>
+
+<section class="stats reveal" aria-label="At a glance">
+ <div><b data-count="6">6</b><span>AI providers</span></div>
+ <div><b data-count="4">4</b><span>themes</span></div>
+ <div><b data-count="0">0</b><span>accounts required</span></div>
+ <div><b>GPL-3.0</b><span>open source</span></div>
+ <div><b>v1.9.0</b><span>current release</span></div>
+</section>
+
+<section class="tour" id="tour">
+ <div class="steps">
+  <article class="step"><h2>Your quest log.</h2><p>Add quests with deadlines and drag them into order. The priority engine weighs what to work on next.</p></article>
+  <article class="step"><h2>A mentor that knows it.</h2><p>Ask what to do first. It reads your tasks and asks before adding a quest you didn't request.</p></article>
+  <article class="step"><h2>Hard to ignore.</h2><p>Styled desktop reminders with your own sounds, plus an hourly nudge you can switch off.</p></article>
+  <article class="step"><h2>Yours to tune.</h2><p>Light, dark or colors drawn from your wallpaper. Pick Gemini, Ollama, LM Studio and more.</p></article>
+ </div>
+ <div class="screen"><img src="tasks.gif" width="720" height="394" loading="lazy" alt="Task manager"><img src="chat.gif" width="720" height="466" loading="lazy" alt="Chat with the System"><img src="notification.gif" width="720" height="450" loading="lazy" alt="Reminder popup"><img src="settings.gif" width="720" height="526" loading="lazy" alt="Settings"></div>
+</section>
+
+<section class="engine" id="priority">
+ <div class="shead">
+  <span class="tag">Priority engine</span>
+  <h2>It decides what comes next.</h2>
+  <p>Every quest is scored on importance and urgency, then re-weighted by the context of your day — and placed in a quadrant. The System shows its reasoning, so you can trust the order.</p>
+ </div>
+ <div class="plex">
+  <div class="psteps">
+   <article class="pstep" data-mode="pressure"><span class="num">Context · 01</span><h3>Pressure</h3><p>Deadlines are close, so urgency leads. The quest due soonest is pulled into DO NOW.</p></article>
+   <article class="pstep" data-mode="recovery"><span class="num">Context · 02</span><h3>Recovery</h3><p>An overdue backlog or a stalled stretch flips the weighting. Clearing the debt comes first.</p></article>
+   <article class="pstep" data-mode="growth"><span class="num">Context · 03</span><h3>Growth</h3><p>When the day is calm, goal impact leads. The quest that moves a goal forward outranks busywork.</p></article>
+  </div>
+  <div class="pvis" aria-hidden="true">
+   <div class="board" id="board">
+    <div class="bhead"><span class="mode" id="modeName">PRESSURE</span><span class="scan">scanning quests…</span></div>
+    <div class="quad q0"><b>DO NOW</b></div>
+    <div class="quad q1"><b>SCHEDULE</b></div>
+    <div class="quad q2"><b>DEFER</b></div>
+    <div class="quad q3"><b>CONSIDER DROPPING</b></div>
+    <span class="chip" data-chip="ship">Ship release notes</span>
+    <span class="chip" data-chip="invoices">Reply to invoices</span>
+    <span class="chip" data-chip="roadmap">Plan Q3 roadmap</span>
+    <span class="chip" data-chip="bookmarks">Tidy bookmarks</span>
+   </div>
+   <div class="meters">
+    <div class="meter"><label>Urgency <i id="urgV">0%</i></label><span><b id="urgB"></b></span></div>
+    <div class="meter"><label>Importance <i id="impV">0%</i></label><span><b id="impB"></b></span></div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="intel" id="intel">
+ <div class="shead">
+  <span class="tag">Daily Intel</span>
+  <h2>The news that actually touches your quests.</h2>
+  <p>An optional daily briefing built from trusted tech, science, security and industry feeds. Stories are ranked by explainable relevance, clustered across publishers, and summarised by your model — or on-device when no provider is set.</p>
+ </div>
+ <div class="ibody">
+  <p class="isample">Sample briefing cards</p>
+  <div class="icards">
+   <article class="icard reveal" style="--d:.05s">
+    <div class="itop"><span>01 · Relevant to your journey</span><em>Profile match</em></div>
+    <h3>Smaller local models are getting better at tool use</h3>
+    <dl>
+     <div><dt>What happened</dt><dd>Open models that fit on a laptop are calling tools more reliably for local assistants.</dd></div>
+     <div><dt>Why it matters</dt><dd>Your mentor can run through Ollama or LM Studio without shipping quests to the cloud.</dd></div>
+     <div><dt>Potential action</dt><dd>Switch to a local model and compare the answers.</dd></div>
+    </dl>
+    <div class="ifoot">
+     <span class="ireason">Why: matches your Player Profile · local-first</span>
+     <div class="iacts"><span>Like</span><span>Dislike</span><span>Save</span><span class="add">+ Add quest</span></div>
+    </div>
+   </article>
+   <article class="icard reveal" style="--d:.13s">
+    <div class="itop"><span>02 · Relevant to your active quests</span><em>Quest match</em></div>
+    <h3>Time-boxing beats long blocks for shipping work</h3>
+    <dl>
+     <div><dt>What happened</dt><dd>A roundup of scheduling research points to short, protected focus blocks.</dd></div>
+     <div><dt>Why it matters</dt><dd>Ties to your active quest “Ship release notes” and its deadline today.</dd></div>
+     <div><dt>Potential action</dt><dd>Split the quest into a 45-minute block after lunch.</dd></div>
+    </dl>
+    <div class="ifoot">
+     <span class="ireason">Why: matches active quest “Ship release notes”</span>
+     <div class="iacts"><span>Like</span><span>Dislike</span><span>Save</span><span class="add">+ Add quest</span></div>
+    </div>
+   </article>
+   <article class="icard reveal" style="--d:.21s">
+    <div class="itop"><span>03 · Beyond your horizon</span><em>Discovery</em></div>
+    <h3>Desktop tools are shipping signed, verifiable updates</h3>
+    <dl>
+     <div><dt>What happened</dt><dd>Open-source teams are signing checksums so clients can refuse tampered releases.</dd></div>
+     <div><dt>Why it matters</dt><dd>Shows how supply-chain checks can be simple enough for a personal app.</dd></div>
+     <div><dt>Potential action</dt><dd>Turn on signed auto-updates in Settings and forget about it.</dd></div>
+    </dl>
+    <div class="ifoot">
+     <span class="ireason">Why: outside your immediate path · high novelty</span>
+     <div class="iacts"><span>Like</span><span>Dislike</span><span>Save</span><span class="add">+ Add quest</span></div>
+    </div>
+   </article>
+  </div>
+  <div class="iformula reveal">
+   <div>
+    <span class="tag">Explainable relevance</span>
+    <code>R = 0.40P + 0.30T + 0.15F + 0.10S + 0.05N</code>
+   </div>
+   <ul class="ilegend"><li><b>P</b>persona</li><li><b>T</b>quest match</li><li><b>F</b>freshness</li><li><b>S</b>source reliability</li><li><b>N</b>novelty</li></ul>
+   <p>Missing profile or quest data removes that term and renormalises the rest, so a new player never gets a penalised briefing. Each card shows why it was included — like, dislike, save, mute a topic, or turn a story into a quest with confirmation. Briefings are cached locally.</p>
+  </div>
+ </div>
+</section>
+
+<section class="themes" id="themes">
+ <div class="shead">
+  <span class="tag">Themes</span>
+  <h2>Your System, in your colours.</h2>
+  <p>Each theme restyles every window, icon, notification and dialog at once. Dynamic shuffles through six colourways — emerald green, violet, crimson, ocean, amber and rose — picking a random one every time you click it.</p>
+ </div>
+ <div class="themewrap">
+  <div class="tswitches" role="group" aria-label="Preview an app theme">
+   <button class="tsw on" type="button" data-theme="system" aria-pressed="true"><i style="--a:#bf6316;--b:#2e6c81"></i><b>System</b><small>Charcoal, ember orange, and steel blue. Follows your OS.</small></button>
+   <button class="tsw" type="button" data-theme="glass" aria-pressed="false"><i style="--a:#f5f5f7;--b:#050507"></i><b>Glass Black</b><small>The darker OLED-friendly palette with a white glow.</small></button>
+   <button class="tsw" type="button" data-theme="porcelain" aria-pressed="false"><i style="--a:#0369eb;--b:#f7f7f9"></i><b>Porcelain</b><small>Crisp daylight with a blue accent.</small></button>
+   <button class="tsw" type="button" data-theme="dynamic" aria-pressed="false"><i id="dynSwatch" style="--a:#34d97b;--b:#050806"></i><b>Dynamic</b><small id="dynDesc">Six colourways picked at random — click to shuffle.</small></button>
+  </div>
+  <div>
+   <div class="tpreview" aria-hidden="true">
+    <div class="tp-bar"><i></i><i></i><i></i><span>THE SYSTEM · theme preview</span></div>
+    <div class="tp-body">
+     <div class="tp-nav"><span class="tpi on">Tasks</span><span class="tpi">Daily Intel</span><span class="tpi">Goals</span><span class="tpi">Settings</span></div>
+     <div class="tp-main">
+      <div class="tp-row"><span class="tick">✓</span><span class="tt">Ship release notes</span><em>DO NOW</em></div>
+      <div class="tp-row"><span class="tick">✓</span><span class="tt">Plan Q3 roadmap</span><em>SCHEDULE</em></div>
+      <div class="tp-row"><span class="tick">✓</span><span class="tt">Reply to invoices</span><em>DEFER</em></div>
+      <div class="tp-foot"><span class="tchip primary">Primary</span><span class="tchip success">Success</span><span class="tchip alert">Alert</span><span class="tchip surface">Surface</span></div>
+     </div>
+    </div>
+   </div>
+   <p class="thint">Live preview — the same tokens applied across the app's windows, chat and notifications.</p>
+  </div>
+ </div>
+</section>
+<section class="more" id="features">
+ <div class="morehead">
+  <span class="tag">Beyond the tour</span>
+  <h2>More under the window.</h2>
+  <p class="moreintro">A few things you only notice once the System is running your week — diagrammed the way they actually work inside the app.</p>
+ </div>
+ <div class="exgrid">
+  <article class="fx fx-a reveal" style="--d:.04s">
+   <div class="fx-top"><span>Fig. 01</span><span class="fx-cat">Document import</span></div>
+   <h3>Drop in a document</h3>
+   <p class="fx-copy">Attach a PDF, DOCX, HTML or text file. The System finds the tasks inside — scanned pages included — then shows you what it found and waits for your approval before adding anything.</p>
+   <div class="docflow" aria-hidden="true">
+    <div class="paper">
+     <span class="paper-tab">week-03-notes.pdf</span>
+     <div class="pline w70"></div>
+     <div class="pline w90"></div>
+     <div class="pline w60"></div>
+     <div class="pline scan">lab report due Thu</div>
+     <div class="pline w80"></div>
+     <div class="pline w50"></div>
+     <div class="paper-meta"><span>14 pages</span><span>OCR · 3 found</span></div>
+    </div>
+    <div class="flowarrow"><span>parse + OCR</span><i></i></div>
+    <div class="reviewbox">
+     <div class="review-head"><b>3 quests found</b><span>review</span></div>
+     <div class="rq done"><span class="cb">✓</span><span>Lab report</span><em>Thu</em></div>
+     <div class="rq done"><span class="cb">✓</span><span>Read chapter 4</span><em>—</em></div>
+     <div class="rq"><span class="cb"></span><span>Email study group</span><em>Sat</em></div>
+     <div class="reviewbtns"><span class="mini-btn primary">Add selected (2)</span><span class="mini-btn">Dismiss</span></div>
+    </div>
+   </div>
+  </article>
+  <article class="fx fx-b reveal" style="--d:.1s">
+   <div class="fx-top"><span>Fig. 02</span><span class="fx-cat">ActivityWatch · sample day</span></div>
+   <h3>See where time went</h3>
+   <p class="fx-copy">ActivityWatch tracking keeps a private, local dashboard of your day: app shares, continuous focus sessions and quiet away time. It never reaches the AI model.</p>
+   <div class="aw" aria-hidden="true">
+    <div class="aw-head"><span>Example day · Wed</span><b>6h 23m focus</b></div>
+    <div class="aw-band">
+     <span class="seg s1" style="flex:24"></span>
+     <span class="seg s2" style="flex:9"></span>
+     <span class="seg away" style="flex:3"></span>
+     <span class="seg s3" style="flex:11"></span>
+     <span class="seg s1" style="flex:16"></span>
+     <span class="seg s4" style="flex:6"></span>
+     <span class="seg away" style="flex:2"></span>
+     <span class="seg s2" style="flex:10"></span>
+     <span class="seg s1" style="flex:8"></span>
+     <span class="seg s3" style="flex:6"></span>
+    </div>
+    <div class="aw-ticks"><span>09:00</span><span>12:00</span><span>15:00</span><span>18:00</span></div>
+    <div class="aw-apps">
+     <div class="aw-row"><span class="an">Code</span><i><b style="--w:42%"></b></i><em>2h 51m</em></div>
+     <div class="aw-row"><span class="an">Browser</span><i><b style="--w:26%"></b></i><em>1h 46m</em></div>
+     <div class="aw-row"><span class="an">Docs</span><i><b style="--w:18%"></b></i><em>1h 13m</em></div>
+     <div class="aw-row"><span class="an">Other</span><i><b style="--w:8%"></b></i><em>0h 33m</em></div>
+     <div class="aw-row away"><span class="an">Away</span><i><b style="--w:6%"></b></i><em>0h 24m</em></div>
+    </div>
+    <div class="aw-note">Focus includes short pauses · away gaps split at a 10 min break threshold</div>
+   </div>
+  </article>
+ </div>
+ <div class="list">
+  <div><span class="lnum">01</span><h3>Web search &amp; Deep Research</h3><p>Switch on live web search, or let the researcher crawl multiple pages when a question needs more than a snippet.</p></div>
+  <div><span class="lnum">02</span><h3>Keys kept safe</h3><p>API keys and Google tokens live in your system keyring, or in an encrypted file when no keyring is available.</p></div>
+  <div><span class="lnum">03</span><h3>Google Tasks sync</h3><p>Import your Google Tasks as quests. Opt-in from Settings, with your own OAuth client or the bundled one in release builds.</p></div>
+  <div><span class="lnum">04</span><h3>Tabs that work like a browser</h3><p>Open parallel Agent tabs, drag one into its own window, and restore what you had open next time you launch.</p></div>
+  <div><span class="lnum">05</span><h3>Your model, your provider</h3><p>Gemini, Ollama, LM Studio, OpenRouter, Groq, Together AI — or any OpenAI-compatible endpoint. Switch from the chat panel.</p></div>
+  <div><span class="lnum">06</span><h3>Tray &amp; autostart</h3><p>Close to the system tray, start the background notifier at login, and keep an hourly nudge you can switch off.</p></div>
+  <div><span class="lnum">07</span><h3>Signed auto-updates</h3><p>Auto Update only installs a release whose SHA-256 checksums carry a valid signature from the project's release key and match the download.</p></div>
+ </div>
+</section>
+
+<section class="install" id="install">
+ <div class="shead">
+  <span class="tag">Install</span>
+  <h2>Bring the System home.</h2>
+  <p>Free and open source under GPL-3.0 for Linux and Windows. Download, run, and it's yours — no account, no server, no subscription.</p>
+ </div>
+ <div class="ipanel reveal-win" id="ipanel">
+  <div class="itabs" role="tablist" aria-label="Choose your platform">
+   <button type="button" role="tab" id="tab-linux" aria-controls="p-linux" aria-selected="true" data-plat="linux">Linux</button>
+   <button type="button" role="tab" id="tab-windows" aria-controls="p-windows" aria-selected="false" data-plat="windows">Windows</button>
+   <button type="button" role="tab" id="tab-source" aria-controls="p-source" aria-selected="false" data-plat="source">From source</button>
+  </div>
+  <div class="ipane" id="p-linux" role="tabpanel" aria-labelledby="tab-linux">
+   <h3>AppImage <span class="rec">Recommended</span></h3>
+   <p>One file for Linux x86_64. Make it executable, run it, and optionally add a menu entry in the same step.</p>
+   <div class="artifact">
+    <span class="ficon">AppImage</span>
+    <div><b>system-sl-1.9.0-x86_64.AppImage</b><small>Latest release · Linux x86_64</small></div>
+    <a class="btn primary" href="https://github.com/sproutcake23/System-SL/releases/latest">Download</a>
+   </div>
+   <div class="cmd"><pre><code>chmod +x system-sl-*.AppImage
+./system-sl-*.AppImage --install-desktop</code></pre><button class="copy" type="button">Copy</button></div>
+   <div class="ilinks"><a href="https://github.com/sproutcake23/System-SL/releases/latest">Portable tar.xz</a><a href="https://github.com/sproutcake23/System-SL/releases/latest">SHA256SUMS.txt</a><a href="https://github.com/sproutcake23/System-SL/wiki/Installation">Install guide</a></div>
+   <p class="inote"><code>--install-desktop</code> moves the AppImage to <code>~/Applications</code> and adds a desktop entry. Without it, just run the file.</p>
+  </div>
+  <div class="ipane" id="p-windows" role="tabpanel" aria-labelledby="tab-windows" hidden>
+   <h3>Windows installer</h3>
+   <p>For Windows x86_64. Adds a Start Menu entry, a desktop shortcut, and an uninstaller under Settings → Apps.</p>
+   <div class="artifact">
+    <span class="ficon">EXE</span>
+    <div><b>system-sl-setup.exe</b><small>Latest release · Windows x86_64 · Installer</small></div>
+    <a class="btn primary" href="https://github.com/sproutcake23/System-SL/releases/latest">Download</a>
+   </div>
+   <div class="ilinks"><a href="https://github.com/sproutcake23/System-SL/releases/latest">Portable system-sl-windows.zip</a><a href="https://github.com/sproutcake23/System-SL/releases/latest">SHA256SUMS.txt</a><a href="https://github.com/sproutcake23/System-SL/wiki/Installation">Install guide</a></div>
+   <p class="inote">Prefer no installer? Download <code>system-sl-windows.zip</code>, extract it, and run <code>system-sl.exe</code>.</p>
+  </div>
+  <div class="ipane" id="p-source" role="tabpanel" aria-labelledby="tab-source" hidden>
+   <h3>From source</h3>
+   <p>Requires Python 3.11–3.13 and uv. Good for hacking on the System or running it on another Linux distro.</p>
+   <div class="cmd"><pre><code>git clone https://github.com/sproutcake23/System-SL.git
+cd System-SL
+uv sync
+uv run system-sl</code></pre><button class="copy" type="button">Copy</button></div>
+   <div class="ilinks"><a href="https://github.com/sproutcake23/System-SL">GitHub repository</a><a href="https://github.com/sproutcake23/System-SL/wiki/Installation">Install guide</a></div>
+   <p class="inote">Run the background notifier with <code>uv run system-sl --bg</code>. Scanned-PDF OCR from source needs <code>tesseract</code> and <code>poppler</code>; Dynamic theming needs <code>wallust</code> on your PATH.</p>
+  </div>
+ </div>
+ <ul class="ireq">
+  <li><b>v1.9.0</b><span>current release</span></li>
+  <li><b>GPL-3.0-or-later</b><span>free &amp; open source</span></li>
+  <li><b>Linux x86_64 · Windows x86_64</b><span>macOS not released yet</span></li>
+  <li><b>No account</b><span>local-first by default</span></li>
+ </ul>
+</section>
+
+<section id="faq">
+ <div class="shead">
+  <span class="tag">FAQ</span>
+  <h2>Questions, answered.</h2>
+ </div>
+ <div class="faqbox">
+  <div class="faq-list">
+   <div class="faq-item open">
+    <h3><button class="faq-q" type="button" aria-expanded="true" aria-controls="faq-a1">Is it really free?<span class="plus" aria-hidden="true">+</span></button></h3>
+    <div class="faq-a" id="faq-a1" role="region"><div><p>Yes. SL, The System is open source under GPL-3.0-or-later. There is no account, no subscription and no server to pay for. Optional cloud AI providers are billed by whichever provider you choose — local Ollama and LM Studio setups cost nothing.</p></div></div>
+   </div>
+   <div class="faq-item">
+    <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a2">Do I need an API key to use it?<span class="plus" aria-hidden="true">+</span></button></h3>
+    <div class="faq-a" id="faq-a2" role="region"><div><p>Only if you want cloud chat. The app works without any provider, and Daily Intel falls back to local summaries. For an AI mentor, point it at a local Ollama or LM Studio model, or add a key for Gemini, OpenRouter, Groq, Together AI or any OpenAI-compatible endpoint. Keys live in your system keyring or an encrypted file.</p></div></div>
+   </div>
+   <div class="faq-item">
+    <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a3">Can it work offline?<span class="plus" aria-hidden="true">+</span></button></h3>
+    <div class="faq-a" id="faq-a3" role="region"><div><p>Mostly. Quests, the priority engine, reminders, themes and the ActivityWatch dashboard are local. The goal-matching model (~91 MB, all-MiniLM-L6-v2) is downloaded once on first use; after that, matching runs offline. Cloud chat, web search and fresh Daily Intel feeds need internet access — local models keep chat offline.</p></div></div>
+   </div>
+   <div class="faq-item">
+    <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a4">Where does my data go?<span class="plus" aria-hidden="true">+</span></button></h3>
+    <div class="faq-a" id="faq-a4" role="region"><div><p>Your quests, conversations and activity data stay on your machine. Keys and Google tokens are stored in the system keyring or an encrypted file. ActivityWatch data is private to your user and never reaches the AI model — the chatbot has no tool for it.</p></div></div>
+   </div>
+   <div class="faq-item">
+    <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a5">Which platforms are supported?<span class="plus" aria-hidden="true">+</span></button></h3>
+    <div class="faq-a" id="faq-a5" role="region"><div><p>Linux x86_64 (AppImage and portable tar.xz) and Windows x86_64 (installer and portable zip). A macOS build isn't available yet. Release builds bundle OCR and wallust; running from source needs Python 3.11–3.13 and uv, plus <code>wallust</code> on your PATH for Dynamic theming.</p></div></div>
+   </div>
+   <div class="faq-item">
+    <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a6">Why does the first launch download something?<span class="plus" aria-hidden="true">+</span></button></h3>
+    <div class="faq-a" id="faq-a6" role="region"><div><p>The goal-matching model isn't bundled — it is pinned by HuggingFace revision and SHA-256 hash and fetched once into your local cache (~91 MB). That's what lets new quests line up with your goals. After that download, no network is needed for matching.</p></div></div>
+   </div>
+   <div class="faq-item">
+    <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a7">How do installation and updates work?<span class="plus" aria-hidden="true">+</span></button></h3>
+    <div class="faq-a" id="faq-a7" role="region"><div><p>The AppImage adds a desktop entry with <code>--install-desktop</code>, moving itself to <code>~/Applications</code>. On Windows, the installer creates Start Menu and desktop shortcuts plus an uninstaller. Optional Auto Update checks GitHub at launch and only installs a release whose SHA-256 checksums carry a valid signature from the project's release key and match the download — anything else is refused.</p></div></div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="end" id="download">
+ <img src="files/arise-icon-192.png" alt="The System logo" width="148" height="148">
+ <h2>Your first quest is waiting.</h2>
+ <p class="endsub">Free and open source. Linux and Windows. Your data stays on your machine.</p>
+ <div class="btns">
+  <a class="btn primary" id="endDl" href="https://github.com/sproutcake23/System-SL/releases/latest">Download for Linux</a>
+  <a class="btn ghost" href="https://github.com/sproutcake23/System-SL/releases/latest">All releases</a>
+ </div>
+</section>
+
+<footer>
+ <div class="fgrid">
+  <div class="fbrand">
+   <div class="fb"><img src="files/arise-icon-64.png" alt="" width="40" height="40">The System</div>
+   <p>A personal progression app inspired by Solo Leveling. Free and open source, built for your desktop.</p>
+  </div>
+  <div><h4>Explore</h4><a href="#features">Features</a><a href="#priority">Priority engine</a><a href="#intel">Daily Intel</a><a href="#themes">Themes</a><a href="#install">Install</a><a href="wiki.html">Wiki</a><a href="#faq">FAQ</a></div>
+  <div><h4>Project</h4><a href="https://github.com/sproutcake23/System-SL" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/sproutcake23/System-SL/issues" target="_blank" rel="noopener">Issues</a><button class="flink" type="button" data-feedback-open>Feedback</button><noscript><a href="mailto:team-arise@googlegroups.com">Email feedback</a></noscript><a href="https://github.com/sproutcake23/System-SL/releases" target="_blank" rel="noopener">Releases</a><a href="https://github.com/sproutcake23/System-SL/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a><a href="https://github.com/sproutcake23/System-SL/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0 license</a></div>
+  <div><h4>Docs</h4><a href="wiki.html">Wiki</a><a href="https://github.com/sproutcake23/System-SL/wiki/Installation" target="_blank" rel="noopener">Installation</a><a href="https://github.com/sproutcake23/System-SL/wiki/Daily-Intel" target="_blank" rel="noopener">Daily Intel</a><a href="https://github.com/sproutcake23/System-SL/wiki/Command-Line-Flags" target="_blank" rel="noopener">Command-line flags</a><a href="https://github.com/sproutcake23/System-SL/wiki/ActivityWatch" target="_blank" rel="noopener">ActivityWatch</a><a href="https://github.com/sproutcake23/System-SL/wiki" target="_blank" rel="noopener">GitHub Wiki</a></div>
+ </div>
+ <div class="fbot"><span>SL, The System · v1.9.0</span><span>GPL-3.0-or-later · Inspired by Solo Leveling</span></div>
+</footer>
+
+<audio id="musicAudio" src="files/midnight-forge.mp3" preload="metadata"></audio>
+<div class="music" id="music">
+ <button class="mplay" id="mPlay" type="button" aria-label="Play music" aria-pressed="false" title="Play Midnight Forge">
+  <img id="mCover" src="files/midnight-forge-cover.svg" alt="" width="44" height="44">
+  <span class="mic" aria-hidden="true"><svg class="iplay" viewBox="0 0 24 24" width="18" height="18"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg><svg class="ipause" viewBox="0 0 24 24" width="18" height="18"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/></svg></span>
+ </button>
+ <div class="minfo">
+  <button class="mtitle" id="mTitleBtn" type="button" aria-expanded="false" aria-controls="mMenu" title="Choose a track"><span id="mTitle">Midnight Forge</span><svg viewBox="0 0 12 12" width="9" height="9" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <span class="mmeta"><span class="martist">The System · Synthwave</span><span class="mtimes" id="mTime">0:00 / 0:40</span></span>
+ </div>
+ <button class="mnext" id="mNext" type="button" aria-label="Next track" title="Next track"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M5.5 5.5 14 12l-8.5 6.5zM16.5 5.5H19v13h-2.5z" fill="currentColor"/></svg></button>
+ <div class="meq" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+ <span class="mprog" aria-hidden="true"><span id="mProg"></span></span>
+ <input class="mseek" id="mSeek" type="range" min="0" max="1000" step="5" value="0" aria-label="Seek in Midnight Forge">
+</div>
+<div class="mmenu" id="mMenu" hidden>
+ <div class="mhead">Synthwave loops</div>
+ <div id="mList"></div>
+</div>
+
+<div class="mini" id="mini"><span>v1.9.0 · Free &amp; open source</span><a class="btn" id="miniDl" href="https://github.com/sproutcake23/System-SL/releases/latest">Download for Linux</a></div>
+
+<noscript><style>.reveal,.reveal-win{opacity:1!important;transform:none!important;clip-path:none!important}.mini,.music,.fb-trigger,.flink{display:none}.board .chip{opacity:1}</style></noscript>
+
+<script>
+(function(){
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>Array.from(r.querySelectorAll(s));
+const clamp=v=>Math.max(0,Math.min(1,v));
+const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const html=document.documentElement;
+
+/* theme switcher */
+const themeBtns=$$('.tsw');
+const THEME_BG={system:'#0a1216',glass:'#050507',porcelain:'#f7f7f9'};
+const DYNAMIC_PALETTES=[{"id":"emerald","name":"Emerald","accent":"#34d97b","bg":"#050806"},{"id":"violet","name":"Violet","accent":"#b69cff","bg":"#0b0814"},{"id":"crimson","name":"Crimson","accent":"#ff5d6c","bg":"#100607"},{"id":"ocean","name":"Ocean","accent":"#38bdf8","bg":"#040b10"},{"id":"amber","name":"Amber","accent":"#f5a524","bg":"#0f0a04"},{"id":"rose","name":"Rose","accent":"#f472b6","bg":"#0d0510"}];
+const DYN_KEY='sl-dynamic';
+function dynById(id){return DYNAMIC_PALETTES.find(p=>p.id===id)||null}
+function setDyn(id){
+ const p=dynById(id)||DYNAMIC_PALETTES[0];
+ html.dataset.dyn=p.id;
+ try{localStorage.setItem(DYN_KEY,p.id)}catch(e){}
+ const sw=$('#dynSwatch');if(sw){sw.style.setProperty('--a',p.accent);sw.style.setProperty('--b',p.bg)}
+ const desc=$('#dynDesc');if(desc)desc.textContent='Random colourway · now '+p.name+'. Click to shuffle.';
+ return p;
+}
+function pickDyn(avoid){
+ const pool=DYNAMIC_PALETTES.filter(p=>p.id!==avoid);
+ return pool[Math.floor(Math.random()*pool.length)]||DYNAMIC_PALETTES[0];
+}
+function applyTheme(name,save,restore){
+ const valid=themeBtns.some(b=>b.dataset.theme===name);
+ if(!valid)name='system';
+ themeBtns.forEach(b=>{const on=b.dataset.theme===name;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on))});
+ let bg=THEME_BG[name]||'#0a1216';
+ if(name==='system')delete html.dataset.theme;else html.dataset.theme=name;
+ if(name==='dynamic'){
+  let cur=html.dataset.dyn;if(!cur){try{cur=localStorage.getItem(DYN_KEY)}catch(e){}}
+  const p=(!restore&&save)?pickDyn(cur):(dynById(cur)||DYNAMIC_PALETTES[0]);
+  bg=setDyn(p.id).bg;
+ }else{
+  html.removeAttribute('data-dyn');
+ }
+ const mt=$('meta[name="theme-color"]');if(mt)mt.setAttribute('content',bg);
+ if(save){try{localStorage.setItem('sl-theme',name)}catch(e){}}
+}
+let savedTheme=null,savedDyn=null;try{savedTheme=localStorage.getItem('sl-theme');savedDyn=localStorage.getItem(DYN_KEY)}catch(e){}
+if(savedTheme==='dynamic'&&savedDyn&&dynById(savedDyn))html.dataset.dyn=savedDyn;
+applyTheme(savedTheme||'system',false,true);
+themeBtns.forEach(b=>b.addEventListener('click',()=>applyTheme(b.dataset.theme,true,false)));
+
+/* platform-aware buttons */
+const ua=navigator.userAgent||'';
+const isWin=/Windows/i.test(ua);
+const platform=isWin?'Windows':'Linux';
+$$('#heroDl,#endDl,#miniDl').forEach(a=>{a.textContent='Download for '+platform});
+
+/* split the statement into words */
+const say=$('#say');
+if(say){say.innerHTML=say.textContent.trim().split(/\s+/).map(w=>'<span>'+w+'</span>').join(' ')}
+const words=$$('.say span');
+const hero=$('.hero'),bar=$('.bar'),mini=$('#mini'),end=$('.end');
+const steps=$$('.tour .step'),shots=$$('.screen img');
+const psteps=$$('.pstep'),board=$('#board'),modeName=$('#modeName');
+const urgB=$('#urgB'),impB=$('#impB'),urgV=$('#urgV'),impV=$('#impV');
+
+/* priority engine animation */
+const chipIds=['ship','invoices','roadmap','bookmarks'];
+const MODES={
+ pressure:{name:'PRESSURE',urg:65,imp:35,color:'var(--alert)',place:{ship:0,invoices:2,roadmap:1,bookmarks:3}},
+ recovery:{name:'RECOVERY',urg:70,imp:30,color:'var(--ok)',place:{invoices:0,ship:1,roadmap:1,bookmarks:3}},
+ growth:{name:'GROWTH',urg:30,imp:70,color:'var(--cy)',place:{roadmap:0,ship:1,invoices:2,bookmarks:3}}
+};
+let engineMode=null;
+const chipEls={};chipIds.forEach(id=>{chipEls[id]=board?board.querySelector('[data-chip="'+id+'"]'):null});
+const quadEls=board?Array.from(board.querySelectorAll('.quad')):[];
+function layoutChips(){
+ if(!board)return;
+ const mode=MODES[engineMode||'pressure'];if(!mode)return;
+ const br=board.getBoundingClientRect();if(!br.width)return;
+ const slots=[0,0,0,0];
+ chipIds.forEach(id=>{
+  const chip=chipEls[id];if(!chip)return;
+  const qi=mode.place[id]==null?3:mode.place[id];
+  const quad=quadEls[qi];if(!quad)return;
+  const qr=quad.getBoundingClientRect();
+  const label=quad.querySelector('b');
+  const lb=label?label.getBoundingClientRect().bottom:qr.top+18;
+  const ch=chip.offsetHeight||22;
+  const x=Math.round(qr.left-br.left+9);
+  const y=Math.round(lb-br.top+5+slots[qi]*(ch+4));
+  slots[qi]++;
+  chip.style.transform='translate('+x+'px,'+y+'px)';
+ });
+ board.classList.add('ready');
+}
+function setEngineMode(key){
+ if(!MODES[key]||!board)return;
+ engineMode=key;
+ const m=MODES[key];
+ board.style.setProperty('--mc',m.color);
+ if(modeName){
+  modeName.textContent=m.name;
+  modeName.classList.remove('swap');void modeName.offsetWidth;modeName.classList.add('swap');
+ }
+ if(urgB)urgB.style.width=m.urg+'%';if(impB)impB.style.width=m.imp+'%';
+ if(urgV)urgV.textContent=m.urg+'%';if(impV)impV.textContent=m.imp+'%';
+ layoutChips();
+}
+if(board)setEngineMode('pressure');
+
+/* reveal on scroll */
+const revealEls=$$('.reveal'),winEls=$$('.reveal-win');
+if('IntersectionObserver' in window&&!reduce){
+ const io=new IntersectionObserver((entries,obs)=>{entries.forEach(en=>{if(en.isIntersecting){en.target.classList.add('in');obs.unobserve(en.target)}})},{threshold:.12,rootMargin:'0px 0px -6% 0px'});
+ revealEls.forEach(el=>io.observe(el));
+ /* the clip-path start state shrinks the target's own visible area, so use a zero threshold */
+ const ioWin=new IntersectionObserver((entries,obs)=>{entries.forEach(en=>{if(en.isIntersecting){en.target.classList.add('in');obs.unobserve(en.target)}})},{threshold:0});
+ winEls.forEach(el=>ioWin.observe(el));
+}else{revealEls.concat(winEls).forEach(el=>el.classList.add('in'))}
+
+/* counters */
+const stats=$('.stats');
+if(stats){
+ const nums=$$('[data-count]',stats);let counted=false;
+ const run=()=>{if(counted)return;counted=true;nums.forEach(el=>{
+  const target=Number(el.dataset.count)||0;
+  if(reduce){el.textContent=String(target);return}
+  const t0=performance.now(),dur=900;
+  const tick=now=>{const p=clamp((now-t0)/dur);const e=1-Math.pow(1-p,3);el.textContent=String(Math.round(target*e));if(p<1)requestAnimationFrame(tick)};
+  requestAnimationFrame(tick);
+ })};
+ if('IntersectionObserver' in window){const io=new IntersectionObserver((en,obs)=>{if(en[0].isIntersecting){run();obs.disconnect()}},{threshold:.35});io.observe(stats)}else run();
+}
+
+/* install tabs */
+const platBtns=$$('.itabs [data-plat]'),panes=$$('.ipane');
+function setPlat(name){
+ platBtns.forEach(b=>{const on=b.dataset.plat===name;b.setAttribute('aria-selected',String(on));b.tabIndex=on?0:-1});
+ panes.forEach(p=>{p.hidden=p.id!=='p-'+name});
+}
+platBtns.forEach((b,i)=>{
+ b.addEventListener('click',()=>setPlat(b.dataset.plat));
+ b.addEventListener('keydown',e=>{
+  if(e.key!=='ArrowRight'&&e.key!=='ArrowLeft')return;
+  e.preventDefault();
+  const n=platBtns[(i+(e.key==='ArrowRight'?1:-1)+platBtns.length)%platBtns.length];
+  n.focus();setPlat(n.dataset.plat);
+ });
+});
+if(platBtns.length)setPlat(isWin?'windows':'linux');
+
+/* copy commands */
+$$('.copy').forEach(btn=>{
+ btn.addEventListener('click',async()=>{
+  const pre=btn.closest('.cmd')&&btn.closest('.cmd').querySelector('pre');if(!pre)return;
+  const text=pre.textContent.trim();let ok=false;
+  try{await navigator.clipboard.writeText(text);ok=true}catch(err){
+   try{const ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();ok=document.execCommand('copy');ta.remove()}catch(_){}
+  }
+  btn.textContent=ok?'Copied ✓':'Select & copy';
+  if(!ok){const r=document.createRange();r.selectNodeContents(pre);const s=window.getSelection();s.removeAllRanges();s.addRange(r)}
+  setTimeout(()=>{btn.textContent='Copy'},1700);
+ });
+});
+
+/* faq */
+$$('.faq-item').forEach(item=>{
+ const btn=item.querySelector('.faq-q');if(!btn)return;
+ btn.addEventListener('click',()=>{
+  const open=item.classList.toggle('open');
+  btn.setAttribute('aria-expanded',String(open));
+ });
+});
+
+/* music player */
+const music=$('#music'),audio=$('#musicAudio'),mPlay=$('#mPlay'),mProg=$('#mProg'),mSeek=$('#mSeek'),mTime=$('#mTime'),mTitle=$('#mTitle'),mCover=$('#mCover'),mTitleBtn=$('#mTitleBtn'),mNext=$('#mNext'),mMenu=$('#mMenu'),mList=$('#mList');
+if(music&&audio&&mPlay){
+ const TRACKS=[
+  {title:'Midnight Forge',artist:'The System · Synthwave',src:'files/midnight-forge.mp3',art:'files/midnight-forge-cover.svg',d:40,dur:'0:40'},
+  {title:'Neon Meridian',artist:'The System · Synthwave',src:'files/neon-meridian.mp3',art:'files/neon-meridian-cover.svg',d:38.4,dur:'0:38'},
+  {title:'Night Drive',artist:'The System · Synthwave',src:'files/night-drive.mp3',art:'files/night-drive-cover.svg',d:34.286,dur:'0:34'}
+ ];
+ let idx=0,dragging=false,raf=0;
+ const fmt=t=>{t=Math.max(0,Math.floor(t||0));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
+ const dur=()=>audio.readyState>=1&&isFinite(audio.duration)&&audio.duration>0?audio.duration:TRACKS[idx].d;
+ const paint=()=>{
+  const d=dur(),t=Math.min(d,Math.max(0,audio.currentTime||0)),p=d?t/d:0;
+  mProg.style.transform='scaleX('+p+')';
+  mTime.textContent=fmt(t)+' / '+fmt(d);
+  if(!dragging)mSeek.value=String(Math.round(p*1000));
+  mSeek.setAttribute('aria-valuetext',fmt(t)+' of '+fmt(d));
+ };
+ const tick=()=>{paint();if(!audio.paused)raf=requestAnimationFrame(tick)};
+ const setPlaying=on=>{
+  music.classList.toggle('playing',on);
+  if(on){music.classList.remove('err');mTitle.textContent=TRACKS[idx].title}
+  mPlay.setAttribute('aria-pressed',String(on));
+  mPlay.setAttribute('aria-label',on?'Pause music':'Play music');
+  mPlay.title=(on?'Pause ':'Play ')+TRACKS[idx].title;
+  cancelAnimationFrame(raf);raf=0;
+  if(on)raf=requestAnimationFrame(tick);else paint();
+ };
+ const closeMenu=()=>{if(!mMenu||mMenu.hidden)return;mMenu.hidden=true;if(mTitleBtn)mTitleBtn.setAttribute('aria-expanded','false')};
+ const markList=()=>{
+  if(!mList)return;
+  Array.from(mList.querySelectorAll('.mtrack')).forEach((b,i)=>{
+   if(i===idx)b.setAttribute('aria-current','true');else b.removeAttribute('aria-current');
+  });
+ };
+ const renderList=()=>{
+  if(!mList)return;
+  mList.innerHTML=TRACKS.map((t,i)=>'<button class="mtrack" type="button" data-track="'+i+'"'+(i===idx?' aria-current="true"':'')+'><span class="midx">'+String(i+1).padStart(2,'0')+'</span><b>'+t.title+'</b><span class="mdur">'+t.dur+'</span></button>').join('');
+ };
+ const showErr=()=>{music.classList.add('err');mTitle.textContent='Sound unavailable'};
+ const playTrack=async()=>{
+  try{await audio.play()}catch(err){showErr()}
+ };
+ const setTrack=(i,autoplay)=>{
+  idx=(i+TRACKS.length)%TRACKS.length;
+  const track=TRACKS[idx];
+  audio.pause();
+  if(audio.getAttribute('src')!==track.src){
+   audio.setAttribute('src',track.src);
+   audio.load();
+  }
+  music.classList.remove('err');
+  mTitle.textContent=track.title;
+  if(mCover)mCover.setAttribute('src',track.art);
+  mPlay.title='Play '+track.title;
+  mSeek.setAttribute('aria-label','Seek in '+track.title);
+  mTime.textContent='0:00 / '+track.dur;
+  mProg.style.transform='scaleX(0)';mSeek.value='0';mSeek.setAttribute('aria-valuetext','0:00 of '+track.dur);
+  markList();
+  if(autoplay){
+   playTrack();
+  }else{
+   music.classList.remove('playing');
+   mPlay.setAttribute('aria-pressed','false');
+   mPlay.setAttribute('aria-label','Play music');
+   cancelAnimationFrame(raf);raf=0;
+  }
+ };
+ const selectTrack=i=>{
+  closeMenu();
+  if(i===idx){
+   if(audio.paused)playTrack();
+   else{try{audio.currentTime=0}catch(err){}paint()}
+   return;
+  }
+  setTrack(i,true);
+ };
+ renderList();
+ if(mTitleBtn&&mMenu){
+  mTitleBtn.addEventListener('click',()=>{
+   const open=mMenu.hidden;
+   mMenu.hidden=!open;
+   mTitleBtn.setAttribute('aria-expanded',String(open));
+  });
+  mMenu.addEventListener('click',e=>{
+   const b=e.target.closest('[data-track]');if(!b)return;
+   selectTrack(Number(b.dataset.track));
+  });
+  document.addEventListener('click',e=>{
+   if(!mMenu.hidden&&!music.contains(e.target)&&!mMenu.contains(e.target))closeMenu();
+  });
+  document.addEventListener('keydown',e=>{
+   if(e.key==='Escape'&&!mMenu.hidden){closeMenu();mTitleBtn.focus()}
+  });
+ }
+ mPlay.addEventListener('click',()=>{
+  closeMenu();
+  if(audio.paused)playTrack();else audio.pause();
+ });
+ if(mNext)mNext.addEventListener('click',()=>{
+  closeMenu();
+  const wasPlaying=!audio.paused;
+  setTrack(idx+1,wasPlaying);
+ });
+ audio.addEventListener('play',()=>setPlaying(true));
+ audio.addEventListener('pause',()=>setPlaying(false));
+ audio.addEventListener('loadedmetadata',paint);
+ audio.addEventListener('timeupdate',()=>{if(!raf)paint()});
+ audio.addEventListener('ended',()=>setTrack(idx+1,true));
+ audio.addEventListener('error',showErr);
+ mSeek.addEventListener('pointerdown',()=>{dragging=true});
+ const release=()=>{dragging=false;paint()};
+ mSeek.addEventListener('pointerup',release);
+ mSeek.addEventListener('pointercancel',release);
+ mSeek.addEventListener('input',()=>{
+  const d=dur(),v=Math.max(0,Math.min(1000,Number(mSeek.value)||0)),t=Math.max(0,Math.min(d-.05,v/1000*d));
+  if(audio.readyState>=1){try{audio.currentTime=t}catch(err){}}
+  mProg.style.transform='scaleX('+(t/d)+')';
+  mTime.textContent=fmt(t)+' / '+fmt(d);
+  mSeek.setAttribute('aria-valuetext',fmt(t)+' of '+fmt(d));
+ });
+ paint();
+}
+
+/* scroll-driven states */
+function draw(){
+ const h=window.innerHeight||1;
+ const hr=hero.getBoundingClientRect();
+ const range=hero.offsetHeight-h;
+ const hp=range>0?clamp(-hr.top/range):0;
+ hero.style.setProperty('--p',hp);
+ hero.classList.toggle('gone',range>0&&hp>.34);
+ if(bar)bar.style.setProperty('--sp',String(clamp(window.scrollY/Math.max(1,html.scrollHeight-h))));
+ if(say){
+  const r=say.getBoundingClientRect();
+  const n=clamp((h*.8-r.top)/(r.height*.75))*words.length;
+  words.forEach((w,i)=>w.classList.toggle('on',i<n||reduce));
+ }
+ let a=0;steps.forEach((s,i)=>{if(s.getBoundingClientRect().top<h*.55)a=i});
+ steps.forEach((s,i)=>s.classList.toggle('on',i===a));
+ shots.forEach((s,i)=>s.classList.toggle('on',i===a));
+ if(psteps.length){
+  let e=0;psteps.forEach((s,i)=>{if(s.getBoundingClientRect().top<h*.55)e=i});
+  psteps.forEach((s,i)=>s.classList.toggle('on',i===e));
+  const key=psteps[e].dataset.mode||'growth';
+  if(key!==engineMode)setEngineMode(key);
+ }
+ if(mini){
+  const nearEnd=end?end.getBoundingClientRect().top<h*.92:false;
+  const showMini=range>0&&hp>.34&&!nearEnd&&!reduce;
+  mini.classList.toggle('show',showMini);
+  if(music)music.classList.toggle('lift',showMini);
+  if(mMenu)mMenu.classList.toggle('lift',showMini);
+ }
+}
+let ticking=false;
+function requestDraw(){if(ticking)return;ticking=true;requestAnimationFrame(()=>{ticking=false;draw()})}
+addEventListener('scroll',requestDraw,{passive:true});
+addEventListener('resize',()=>{draw();layoutChips()});
+draw();
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(()=>{layoutChips()});
+addEventListener('load',()=>layoutChips());
+})();
+</script>
+</body></html>

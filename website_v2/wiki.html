@@ -1,0 +1,557 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Wiki — SL, The System</title>
+<meta name="description" content="Documentation for SL, The System — installation, features, Daily Intel, Google Tasks Sync, command-line flags, ActivityWatch and more. Pulled live from the project wiki.">
+<meta name="theme-color" content="#0a1216">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="SL, The System">
+<meta property="og:title" content="Wiki — SL, The System">
+<meta property="og:description" content="Installation, features, Daily Intel, ActivityWatch and more — pulled live from the project wiki.">
+<meta property="og:image" content="https://raw.githubusercontent.com/sproutcake23/System-SL/main/src/system_sl/assets/main.gif">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Wiki — SL, The System">
+<meta name="twitter:description" content="Installation, features, Daily Intel, ActivityWatch and more — pulled live from the project wiki.">
+<meta name="twitter:image" content="https://raw.githubusercontent.com/sproutcake23/System-SL/main/src/system_sl/assets/main.gif">
+<link rel="icon" type="image/png" href="files/arise-icon-64.png"><link rel="apple-touch-icon" href="files/arise-icon-192.png"><link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<script>try{var t=localStorage.getItem('sl-theme');if(t&&t!=='system'){document.documentElement.dataset.theme=t;var d=null;if(t==='dynamic'){d=localStorage.getItem('sl-dynamic');if(d)document.documentElement.dataset.dyn=d}var bgs={glass:'#050507',porcelain:'#f7f7f9',violet:"#0b0814",crimson:"#100607",ocean:"#040b10",amber:"#0f0a04",rose:"#0d0510"},bg=t==='dynamic'?(bgs[d]||'#050806'):bgs[t],m=document.querySelector('meta[name="theme-color"]');if(bg&&m)m.setAttribute('content',bg)}}catch(e){}</script>
+<style>
+:root{color-scheme:dark;--bg:#0a1216;--bg-rgb:10,18,22;--ink:#f5f5f7;--ink-rgb:245,245,247;--mute:#9aa6ab;--cy:#67afc7;--cy-rgb:103,175,199;--or:#bf6316;--or-rgb:191,99,22;--on-or:#0b0e12;--blue:#2e6c81;--blue-rgb:46,108,129;--panel:#111c21;--ok:#30d158;--ok-rgb:48,209,88;--alert:#ff453a;--alert-rgb:255,69,58}
+html[data-theme="glass"]{color-scheme:dark;--bg:#050507;--bg-rgb:5,5,7;--ink:#f5f5f7;--ink-rgb:245,245,247;--mute:#a1a1aa;--cy:#f5f5f7;--cy-rgb:245,245,247;--or:#f5f5f7;--or-rgb:245,245,247;--on-or:#0b0e12;--blue:#f5f5f7;--blue-rgb:245,245,247;--panel:#0d0d10;--ok:#30d158;--ok-rgb:48,209,88;--alert:#ff453a;--alert-rgb:255,69,58}
+html[data-theme="porcelain"]{color-scheme:light;--bg:#f7f7f9;--bg-rgb:247,247,249;--ink:#0b1320;--ink-rgb:11,19,32;--mute:#5c7c87;--cy:#0369eb;--cy-rgb:3,105,235;--or:#0369eb;--or-rgb:3,105,235;--on-or:#ffffff;--blue:#0369eb;--blue-rgb:3,105,235;--panel:#ffffff;--ok:#059669;--ok-rgb:5,150,105;--alert:#dc2626;--alert-rgb:220,38,38}
+html[data-theme="dynamic"]{color-scheme:dark;--bg:#050806;--bg-rgb:5,8,6;--ink:#f1fff5;--ink-rgb:241,255,245;--mute:#8fa898;--cy:#34d97b;--cy-rgb:52,217,123;--or:#34d97b;--or-rgb:52,217,123;--on-or:#050806;--blue:#22c56e;--blue-rgb:34,197,110;--panel:#0b120e;--ok:#34d97b;--ok-rgb:52,217,123;--alert:#ff6b6b;--alert-rgb:255,107,107}
+html[data-theme="dynamic"][data-dyn="violet"]{color-scheme:dark;--bg:#0b0814;--bg-rgb:11,8,20;--ink:#f6efff;--ink-rgb:246,239,255;--mute:#b0a3cb;--cy:#b69cff;--cy-rgb:182,156,255;--or:#b69cff;--or-rgb:182,156,255;--on-or:#0b0814;--blue:#9d84ff;--blue-rgb:157,132,255;--panel:#150f24;--ok:#5ee6a8;--ok-rgb:94,230,168;--alert:#ff6b7a;--alert-rgb:255,107,122}
+html[data-theme="dynamic"][data-dyn="crimson"]{color-scheme:dark;--bg:#100607;--bg-rgb:16,6,7;--ink:#fff2f3;--ink-rgb:255,242,243;--mute:#c6a0a5;--cy:#ff5d6c;--cy-rgb:255,93,108;--or:#ff5d6c;--or-rgb:255,93,108;--on-or:#100607;--blue:#e5485a;--blue-rgb:229,72,90;--panel:#1c0b0e;--ok:#45d483;--ok-rgb:69,212,131;--alert:#ffb020;--alert-rgb:255,176,32}
+html[data-theme="dynamic"][data-dyn="ocean"]{color-scheme:dark;--bg:#040b10;--bg-rgb:4,11,16;--ink:#eefaff;--ink-rgb:238,250,255;--mute:#8ea9b8;--cy:#38bdf8;--cy-rgb:56,189,248;--or:#38bdf8;--or-rgb:56,189,248;--on-or:#041018;--blue:#0ea5e9;--blue-rgb:14,165,233;--panel:#0a1720;--ok:#34d399;--ok-rgb:52,211,153;--alert:#ff6b7a;--alert-rgb:255,107,122}
+html[data-theme="dynamic"][data-dyn="amber"]{color-scheme:dark;--bg:#0f0a04;--bg-rgb:15,10,4;--ink:#fff6e8;--ink-rgb:255,246,232;--mute:#b8a58c;--cy:#f5a524;--cy-rgb:245,165,36;--or:#f5a524;--or-rgb:245,165,36;--on-or:#0f0a04;--blue:#e08a1e;--blue-rgb:224,138,30;--panel:#1c1308;--ok:#4ade80;--ok-rgb:74,222,128;--alert:#ff6b6b;--alert-rgb:255,107,107}
+html[data-theme="dynamic"][data-dyn="rose"]{color-scheme:dark;--bg:#0d0510;--bg-rgb:13,5,16;--ink:#fff0f9;--ink-rgb:255,240,249;--mute:#bfa0b4;--cy:#f472b6;--cy-rgb:244,114,182;--or:#f472b6;--or-rgb:244,114,182;--on-or:#0d0510;--blue:#ec4899;--blue-rgb:236,72,153;--panel:#190a1d;--ok:#4ade80;--ok-rgb:74,222,128;--alert:#ff7a6b;--alert-rgb:255,122,107}
+html{scroll-behavior:smooth;background-color:var(--bg);transition:background-color .45s ease}
+*{box-sizing:border-box;margin:0}
+body{background:transparent;color:var(--ink);font:18px/1.55 "Instrument Sans",-apple-system,system-ui,sans-serif;overflow-x:hidden;transition:color .45s ease}
+html:not([data-theme]) body::after{content:"";position:fixed;right:0;bottom:0;z-index:-1;width:clamp(140px,12vw,176px);height:clamp(140px,12vw,176px);background:var(--or);border-top-left-radius:100%;pointer-events:none}
+img{display:block;max-width:100%}
+a{color:inherit;text-decoration:none}
+a:focus-visible,button:focus-visible{outline:2px solid var(--cy);outline-offset:4px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+[hidden]{display:none!important}
+.tag{display:inline-flex;align-items:center;gap:10px;color:var(--or);font-size:.68rem;font-weight:600;letter-spacing:.16em;text-transform:uppercase}
+.tag::before{content:"";width:18px;height:1px;background:var(--cy)}
+/* nav */
+nav{position:fixed;z-index:9;top:env(safe-area-inset-top,0);left:0;right:0;display:flex;justify-content:space-between;align-items:center;gap:18px;padding:10px 5vw;background:rgba(var(--bg-rgb),.78);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-bottom:1px solid rgba(var(--ink-rgb),.08);transition:background-color .45s ease}
+.brand{display:flex;gap:10px;align-items:center;font-weight:700;white-space:nowrap}.brand img{width:44px;height:44px}
+.links{display:flex;gap:22px;font-size:.88rem;color:var(--mute)}
+.links a{transition:color .2s}.links a:hover,.links a[aria-current="page"]{color:var(--ink)}
+.navr{display:flex;gap:16px;align-items:center;font-size:.88rem}
+.navr .gh{color:var(--mute);transition:color .2s}.navr .gh:hover{color:var(--ink)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--or);color:var(--on-or);padding:11px 22px;border-radius:980px;font-weight:600;font-size:.95rem;line-height:1.2;letter-spacing:-.01em;white-space:nowrap;transition:opacity .25s ease,background-color .3s,color .3s}
+.btn:hover{opacity:.84}.btn:active{opacity:.7}
+/* page */
+.wrap{width:calc(100% - 10vw);max-width:1200px;margin:0 auto}
+.wiki-hero{padding:calc(66px + 6vh) 0 0}
+.back{display:inline-flex;align-items:center;gap:6px;margin-bottom:20px;font-size:.78rem;font-weight:500;color:var(--mute);transition:color .2s}
+.back:hover{color:var(--ink)}
+.wiki-hero h1{margin:14px 0 16px;font-size:clamp(2.6rem,5.6vw,4.6rem);line-height:1;letter-spacing:-.045em;text-wrap:balance}
+.wiki-hero p{max-width:62ch;color:var(--mute);font-size:1rem;line-height:1.55}
+.wiki-layout{display:grid;grid-template-columns:232px minmax(0,1fr);gap:18px;align-items:start;margin-top:36px;margin-bottom:10vh;scroll-margin-top:86px}
+/* wiki reader */
+.wikiside{position:sticky;top:84px;max-height:calc(100vh - 108px);overflow-y:auto;border:1px solid rgba(var(--ink-rgb),.12);border-radius:18px;background:var(--panel);box-shadow:0 26px 70px -40px rgba(0,0,0,.75);padding:14px 10px;min-width:0;transition:background-color .45s,border-color .45s}
+.wshead{padding:4px 10px 10px;font-size:.6rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
+.wlist{display:flex;flex-direction:column;gap:2px}
+.wpage{display:flex;align-items:center;gap:8px;width:100%;padding:9px 10px;border-radius:9px;text-align:left;font-size:.82rem;font-weight:500;color:var(--mute);line-height:1.25;transition:color .2s,background-color .2s}
+.wpage:hover{color:var(--ink);background:rgba(var(--ink-rgb),.05)}
+.wpage:focus-visible{outline:2px solid var(--cy);outline-offset:-2px}
+.wpage[aria-current="true"]{color:var(--ink);background:rgba(var(--cy-rgb),.1);font-weight:700;box-shadow:inset 2px 0 0 var(--or)}
+.wpage .wi{flex:none;font:700 .58rem/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--mute);font-variant-numeric:tabular-nums}
+.wpage[aria-current="true"] .wi{color:var(--or)}
+.wpage span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wiki-main{min-width:0;display:flex;flex-direction:column;border:1px solid rgba(var(--ink-rgb),.12);border-radius:22px;background:var(--panel);box-shadow:0 34px 90px -40px rgba(0,0,0,.75);overflow:hidden;transition:background-color .45s,border-color .45s}
+.wbar{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;padding:12px 22px;border-bottom:1px solid rgba(var(--ink-rgb),.1);font-size:.7rem;color:var(--mute)}
+.wstatus{display:inline-flex;align-items:center;gap:7px;min-width:0;line-height:1.3}
+.wstatus i{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none;transition:background-color .3s}
+.wstatus.loading i{background:var(--mute);opacity:.6}
+.wstatus.offline i{background:var(--or)}
+.wbar-r{display:flex;align-items:center;gap:12px;margin-left:auto}
+.wedit{color:var(--mute);white-space:nowrap;transition:color .2s}
+.wedit:hover{color:var(--cy)}
+.wrefresh{padding:6px 12px;border:1px solid rgba(var(--ink-rgb),.16);border-radius:999px;background:transparent;font-size:.72rem;font-weight:600;line-height:1.2;color:var(--ink);transition:border-color .2s,color .2s,background-color .2s}
+.wrefresh:hover{border-color:rgba(var(--cy-rgb),.6);color:var(--cy)}
+.wrefresh[disabled]{opacity:.45;cursor:default}
+.wiki-art{padding:28px 32px 38px;min-height:520px;min-width:0;overflow-wrap:anywhere;transition:opacity .3s ease}
+.wiki-art[aria-busy="true"]{opacity:.55}
+.wiki-art>*:first-child{margin-top:0}
+.wiki-art h1,.wiki-art h2,.wiki-art h3,.wiki-art h4,.wiki-art h5,.wiki-art h6{color:var(--ink);letter-spacing:-.03em;line-height:1.14;scroll-margin-top:96px}
+.wiki-art h1{font-size:clamp(1.9rem,3.2vw,2.5rem);margin:0 0 18px}
+.wiki-art h2{font-size:clamp(1.35rem,2.2vw,1.7rem);margin:34px 0 12px;padding-top:20px;border-top:1px solid rgba(var(--ink-rgb),.1)}
+.wiki-art h3{font-size:1.15rem;margin:24px 0 8px}
+.wiki-art h4{font-size:.98rem;margin:18px 0 6px}
+.wiki-art p{color:var(--mute);font-size:.95rem;line-height:1.65;margin:12px 0;max-width:76ch}
+.wiki-art strong{color:var(--ink);font-weight:700}
+.wiki-art a{color:var(--cy);text-decoration:underline;text-decoration-color:rgba(var(--cy-rgb),.35);text-underline-offset:3px;transition:text-decoration-color .2s}
+.wiki-art a:hover{text-decoration-color:var(--cy)}
+.wiki-art ul,.wiki-art ol{margin:12px 0;padding-left:22px;display:grid;gap:6px;color:var(--mute);font-size:.94rem;line-height:1.58}
+.wiki-art ul{list-style:disc}
+.wiki-art ol{list-style:decimal}
+.wiki-art li{padding-left:2px;max-width:74ch}
+.wiki-art li::marker{color:var(--cy)}
+.wiki-art li>p{margin:4px 0}
+.wiki-art li>ul,.wiki-art li>ol{margin:6px 0}
+.wiki-art blockquote{margin:16px 0;padding:2px 0 2px 16px;border-left:2px solid var(--or);color:var(--mute)}
+.wiki-art blockquote p{font-style:italic;font-size:1.02rem;margin:8px 0}
+.wiki-art code{padding:1px 5px;border:1px solid rgba(var(--cy-rgb),.18);background:rgba(var(--cy-rgb),.05);border-radius:4px;font:500 .84em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink);overflow-wrap:anywhere}
+.wiki-art pre{position:relative;margin:14px 0;padding:15px 17px;border:1px solid rgba(var(--ink-rgb),.1);border-radius:12px;background:rgba(var(--bg-rgb),.55);overflow-x:auto}
+.wiki-art pre code{padding:0;border:0;background:transparent;border-radius:0;font-size:.8rem;line-height:1.65;color:var(--ink);white-space:pre;overflow-wrap:normal}
+.wcopy{position:absolute;top:7px;right:7px;padding:4px 9px;border:1px solid rgba(var(--cy-rgb),.28);border-radius:999px;background:var(--panel);color:var(--cy);font-size:.62rem;font-weight:700;letter-spacing:.02em;opacity:.55;transition:opacity .2s,background-color .2s}
+.wiki-art pre:hover .wcopy,.wcopy:focus-visible{opacity:1}
+.wiki-art img{width:auto;max-width:100%;height:auto;margin:12px 0;border:1px solid rgba(var(--ink-rgb),.12);border-radius:12px;background:var(--bg);box-shadow:0 22px 54px -28px rgba(0,0,0,.65)}
+.wiki-art p>img:only-child{margin:10px 0}
+.wtable{margin:16px 0;overflow-x:auto;border:1px solid rgba(var(--ink-rgb),.1);border-radius:12px}
+.wiki-art table{width:100%;min-width:480px;border-collapse:collapse;font-size:.84rem;line-height:1.45}
+.wiki-art th{text-align:left;padding:10px 12px;border-bottom:1px solid rgba(var(--ink-rgb),.12);background:rgba(var(--cy-rgb),.05);color:var(--ink);font-size:.62rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;white-space:nowrap}
+.wiki-art td{padding:10px 12px;border-bottom:1px solid rgba(var(--ink-rgb),.08);color:var(--mute);vertical-align:top}
+.wiki-art tr:last-child td{border-bottom:0}
+.wiki-art td code{white-space:nowrap;overflow-wrap:normal}
+.wskel{display:grid;gap:14px;max-width:660px;padding-top:4px}
+.wskel i{display:block;height:12px;border-radius:6px;background:rgba(var(--ink-rgb),.08);animation:wpulse 1.3s ease-in-out infinite alternate}
+.wskel i:nth-child(1){height:32px;width:52%;margin-bottom:8px}
+.wskel i:nth-child(2){width:92%}
+.wskel i:nth-child(3){width:84%}
+.wskel i:nth-child(4){width:70%}
+.wskel i:nth-child(5){width:88%}
+.wskel i:nth-child(6){width:46%}
+@keyframes wpulse{from{opacity:.4}to{opacity:.95}}
+.werr{max-width:58ch}
+.werr h3{font-size:1.3rem;margin:0 0 8px}
+.werr p{font-size:.92rem;line-height:1.6}
+.wactions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.wact{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border:1px solid rgba(var(--ink-rgb),.18);border-radius:999px;background:transparent;font-size:.76rem;font-weight:600;line-height:1.2;color:var(--ink);transition:border-color .2s,color .2s}
+.wact:hover{border-color:rgba(var(--cy-rgb),.6);color:var(--cy)}
+/* footer */
+.wfoot{display:flex;justify-content:space-between;align-items:center;gap:12px 24px;flex-wrap:wrap;padding:22px 0 28px;border-top:1px solid rgba(var(--ink-rgb),.1);font-size:.78rem;color:var(--mute)}
+.wfoot-links{display:flex;gap:8px 18px;flex-wrap:wrap}
+.wfoot a{transition:color .2s}
+.wfoot a:hover{color:var(--cy)}
+@media(max-width:1060px){nav .links{display:none}}
+@media(max-width:900px){
+ .wiki-layout{grid-template-columns:1fr;gap:12px;margin-top:28px}
+ .wikiside{position:static;max-height:none;overflow:visible;padding:12px 14px;border-radius:16px}
+ .wshead{display:none}
+ .wlist{flex-direction:row;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
+ .wlist::-webkit-scrollbar{display:none}
+ .wpage{width:auto;flex:none;white-space:nowrap;padding:7px 12px;border:1px solid rgba(var(--ink-rgb),.12);border-radius:999px;font-size:.76rem}
+ .wpage[aria-current="true"]{box-shadow:none;border-color:rgba(var(--cy-rgb),.55);background:rgba(var(--cy-rgb),.12)}
+ .wpage .wi{display:none}
+ .wbar{padding:11px 16px}
+ .wiki-art{padding:22px 18px 28px;min-height:360px}
+}
+@media(max-width:760px){
+ nav{gap:10px}.navr .gh{display:none}
+ .wiki-hero{padding-top:calc(58px + 5vh)}
+ .wiki-hero h1{font-size:clamp(2.2rem,10vw,3.2rem)}
+ .wiki-hero p{font-size:.92rem}
+}
+@media(max-width:600px){
+ .wiki-art{padding:20px 16px 26px}
+ .wiki-art h1{font-size:1.75rem}
+ .wiki-art h2{font-size:1.3rem}
+ .wiki-art p,.wiki-art ul,.wiki-art ol,.wiki-art li{font-size:.9rem}
+ .wbar{padding:10px 14px;gap:6px 10px}
+ .wbar-r{gap:8px}
+ .wedit{font-size:.66rem}
+ .wlong{display:none}
+ .wiki-art pre{padding:13px 14px}
+ .wiki-art pre code{font-size:.74rem}
+ html:not([data-theme]) body::after{width:96px;height:96px}
+ .wfoot{padding-bottom:24px}
+}
+@media(prefers-reduced-motion:reduce){
+ html{scroll-behavior:auto}
+ *{transition:none!important;animation:none!important}
+}
+</style>
+<link rel="stylesheet" href="files/feedback.css">
+<script src="files/feedback.js" defer></script>
+</head><body>
+<nav aria-label="Main">
+ <a class="brand" href="index.html"><img src="files/arise-icon-64.png" alt="" width="44" height="44">The System</a>
+ <div class="links">
+  <a href="index.html#features">Features</a><a href="index.html#priority">Priority</a><a href="index.html#intel">Daily Intel</a><a href="index.html#themes">Themes</a><a href="index.html#install">Install</a><a href="wiki.html" aria-current="page">Wiki</a><a href="index.html#faq">FAQ</a>
+ </div>
+ <div class="navr">
+  <button class="fb-trigger" type="button" data-feedback-open aria-haspopup="dialog" aria-label="Send feedback"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 3.5V16A1.5 1.5 0 0 1 4 14.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>Feedback</span></button>
+  <a class="gh" href="https://github.com/sproutcake23/System-SL" target="_blank" rel="noopener">GitHub</a>
+  <a class="btn" href="https://github.com/sproutcake23/System-SL/releases/latest">Download</a>
+ </div>
+</nav>
+<main>
+ <header class="wrap wiki-hero">
+  <a class="back" href="index.html">← Back to The System</a>
+  <span class="tag">Wiki</span>
+  <h1>The manual, always current.</h1>
+  <p>Every page is pulled live from the project wiki, so a change on GitHub shows up here without a redeploy. Browse the docs below, or open a page on GitHub to edit it.</p>
+ </header>
+ <div class="wrap wiki-layout" id="wikiLayout">
+  <aside class="wikiside" aria-label="Wiki pages">
+   <div class="wshead">Documentation</div>
+   <div class="wlist" id="wList" role="navigation" aria-label="Wiki pages"></div>
+  </aside>
+  <div class="wiki-main">
+   <div class="wbar">
+    <span class="wstatus loading" id="wStatus"><i></i><span id="wStatusTxt">Loading live wiki…</span></span>
+    <span class="wbar-r">
+     <a class="wedit" id="wEdit" href="https://github.com/sproutcake23/System-SL/edit/main/docs/wiki/Home.md" target="_blank" rel="noopener">Edit<span class="wlong"> on GitHub</span> ↗</a>
+     <button class="wrefresh" id="wRefresh" type="button">Refresh</button>
+    </span>
+   </div>
+   <article class="wiki-art" id="wArt" aria-busy="true">
+    <div class="wskel" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <noscript><p>JavaScript is needed to render the live wiki here. <a href="https://github.com/sproutcake23/System-SL/wiki">Open the wiki on GitHub</a>.</p></noscript>
+   </article>
+  </div>
+ </div>
+</main>
+<footer class="wrap wfoot">
+ <span>SL, The System · Wiki</span>
+ <span class="wfoot-links"><a href="index.html">Home</a><a href="index.html#features">Features</a><a href="index.html#install">Install</a><button class="flink" type="button" data-feedback-open>Feedback</button><noscript><a href="mailto:team-arise@googlegroups.com">Email feedback</a></noscript><a href="https://github.com/sproutcake23/System-SL/wiki" target="_blank" rel="noopener">GitHub Wiki</a></span>
+</footer>
+<noscript><style>.wiki-layout .wskel,.wiki-layout .wikiside,.wiki-layout .wbar-r,.fb-trigger,.flink{display:none}.wiki-art{opacity:1!important;min-height:0}</style></noscript>
+<script src="files/marked.min.js"></script>
+<script>
+(function(){
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>Array.from(r.querySelectorAll(s));
+const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const wList=$('#wList'),wArt=$('#wArt'),wStatus=$('#wStatus'),wStatusTxt=$('#wStatusTxt'),wRefresh=$('#wRefresh'),wEdit=$('#wEdit'),wikiLayout=$('#wikiLayout');
+if(wList&&wArt){
+ const WREPO='sproutcake23/System-SL';
+ const WWEB='https://github.com/'+WREPO+'/wiki';
+ const WRAW='https://raw.githubusercontent.com/wiki/'+WREPO+'/';
+ const WDOCS='https://raw.githubusercontent.com/'+WREPO+'/main/docs/wiki/';
+ const WLOCAL='files/wiki/';
+ const WFALLBACK={Home:'Home',Installation:'Installation',Features:'Features','Daily-Intel':'Daily Intel','Google-Tasks-Sync':'Google Tasks Sync','Command-Line-Flags':'Command-Line Flags','Background-Service':'Background Service',ActivityWatch:'ActivityWatch Tracking','Building-and-Releasing':'Building and Releasing'};
+ const wstate={pages:[],current:'Home',cache:{},req:0,lastLoad:0,busy:false};
+ const SKEL='<div class="wskel" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>';
+ const timeTxt=()=>new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+ const bust=u=>u+(u.indexOf('?')<0?'?':'&')+'v='+Date.now();
+ const hashSlug=()=>{let h='';try{h=decodeURIComponent((location.hash||'').slice(1))}catch(e){}return h.trim()};
+ const matchSlug=s=>{
+  if(!s)return null;
+  const k=s.toLowerCase();
+  for(let i=0;i<wstate.pages.length;i++){
+   const p=wstate.pages[i],pk=p.slug.toLowerCase();
+   if(pk===k||pk.replace(/[\s_]+/g,'-')===k||p.label.toLowerCase()===k)return p.slug;
+  }
+  return null;
+ };
+ const setHash=slug=>{
+  try{
+   const want=slug==='Home'?'':'#'+slug;
+   const cur=(location.hash||'')==='#'?'':(location.hash||'');
+   if(cur.toLowerCase()!==want.toLowerCase())history.replaceState(null,'',location.pathname+location.search+want);
+  }catch(e){}
+ };
+ async function getText(url){
+  let timer=0;
+  const ctl=typeof AbortController!=='undefined'?new AbortController():null;
+  if(ctl)timer=setTimeout(()=>{try{ctl.abort()}catch(e){}},9000);
+  try{
+   const res=await fetch(url,{cache:'no-store',signal:ctl?ctl.signal:undefined});
+   if(!res.ok)return null;
+   return await res.text();
+  }catch(err){return null}
+  finally{if(timer)clearTimeout(timer)}
+ }
+ function parsePages(md){
+  const out=[],seen=new Set();
+  const re=/^\s*[-*]\s+\[([^\]]+)\]\(([^)\s]+)\)/gm;
+  let m;
+  while((m=re.exec(md||''))){
+   const target=m[2].trim();
+   if(!target||/^[a-z][a-z0-9+.-]*:/i.test(target)||target.charAt(0)==='#')continue;
+   const slug=target.split('#')[0].replace(/^\.?\//,'').replace(/\.md$/i,'');
+   if(!slug)continue;
+   const k=slug.toLowerCase();
+   if(seen.has(k))continue;
+   seen.add(k);
+   out.push({slug:slug,label:(m[1]||slug).trim()});
+  }
+  return out;
+ }
+ async function fetchPage(slug){
+  const enc=encodeURIComponent(slug)+'.md';
+  const d=await getText(bust(WDOCS+enc));
+  if(d!=null)return {md:d,source:'docs'};
+  const w=await getText(bust(WRAW+enc));
+  if(w!=null)return {md:w,source:'wiki'};
+  const l=await getText(WLOCAL+enc);
+  if(l!=null)return {md:l,source:'local'};
+  return null;
+ }
+ async function loadPages(){
+  const [docsHome,wikiHome]=await Promise.all([
+   getText(bust(WDOCS+'Home.md')),
+   getText(bust(WRAW+'Home.md'))
+  ]);
+  const pages=[],seen=new Set(['home']);
+  const add=list=>list.forEach(p=>{
+   const k=p.slug.toLowerCase();
+   if(seen.has(k))return;
+   seen.add(k);pages.push(p);
+  });
+  if(docsHome)add(parsePages(docsHome));
+  if(wikiHome)add(parsePages(wikiHome));
+  if(!pages.length){
+   const localHome=await getText(WLOCAL+'Home.md');
+   if(localHome)add(parsePages(localHome));
+  }
+  if(!pages.length)Object.keys(WFALLBACK).forEach(k=>{if(k!=='Home')pages.push({slug:k,label:WFALLBACK[k]})});
+  return [{slug:'Home',label:'Home'}].concat(pages);
+ }
+ function slugHeading(s){
+  return (s||'').trim().toLowerCase().replace(/[^a-z0-9\s-]/g,'').trim().replace(/\s+/g,'-')||'section';
+ }
+ function findPage(path){
+  const key=(path||'').replace(/^\.?\//,'').replace(/\.md$/i,'').split('#')[0].trim().toLowerCase().replace(/[\s_]+/g,'-');
+  for(let i=0;i<wstate.pages.length;i++){
+   const s=wstate.pages[i].slug.toLowerCase().replace(/[\s_]+/g,'-');
+   if(s===key)return wstate.pages[i].slug;
+  }
+  return null;
+ }
+ function renderMD(md){
+  if(!window.marked||typeof window.marked.parse!=='function'){
+   const pre=document.createElement('pre');pre.textContent=md;return pre;
+  }
+  const tpl=document.createElement('template');
+  tpl.innerHTML=window.marked.parse(md);
+  const frag=tpl.content;
+  frag.querySelectorAll('script,style,iframe,object,embed,link,meta,base,form,input,button,textarea,select,video,audio,canvas,svg,math').forEach(n=>n.remove());
+  frag.querySelectorAll('*').forEach(el=>{
+   Array.from(el.attributes).forEach(a=>{
+    const n=a.name.toLowerCase(),v=a.value.trim();
+    if(n.indexOf('on')===0||n==='style'){el.removeAttribute(a.name);return}
+    if(n==='href'||n==='src'||n==='xlink:href'){
+     if(/^(javascript|vbscript):/i.test(v)||(/^data:/i.test(v)&&!(n==='src'&&/^data:image\//i.test(v))))el.removeAttribute(a.name);
+    }
+   });
+  });
+  const used={};
+  frag.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach(h=>{
+   const base=slugHeading(h.textContent||'');
+   let id=base;
+   if(used[id]!=null){used[id]++;id=base+'-'+used[id]}else used[id]=0;
+   h.id=id;
+  });
+  frag.querySelectorAll('table').forEach(t=>{
+   const w=document.createElement('div');w.className='wtable';
+   t.replaceWith(w);w.appendChild(t);
+  });
+  frag.querySelectorAll('img').forEach(img=>{
+   img.loading='lazy';img.decoding='async';img.removeAttribute('width');img.removeAttribute('height');
+   let src=img.getAttribute('src')||'';
+   const gh=src.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/(.+?)(?:\?raw=true)?$/);
+   if(gh){src='https://raw.githubusercontent.com/'+gh[1]+'/'+gh[2]+'/'+gh[3]}
+   else if(src&&!/^(https?:|data:)/i.test(src)){src=WRAW+src.replace(/^\.?\//,'')}
+   if(src)img.setAttribute('src',src);
+   if(!img.hasAttribute('alt'))img.setAttribute('alt','');
+  });
+  frag.querySelectorAll('a').forEach(a=>{
+   const raw=(a.getAttribute('href')||'').trim();
+   if(!raw||raw.charAt(0)==='#')return;
+   if(/^[a-z][a-z0-9+.-]*:/i.test(raw)){
+    if(/^https?:/i.test(raw)){a.target='_blank';a.rel='noopener noreferrer'}
+    return;
+   }
+   const parts=raw.split('#');
+   const slug=findPage(parts[0]);
+   if(slug){
+    a.setAttribute('href','#wiki');
+    a.dataset.wpage=slug;
+    if(parts[1])a.dataset.wanchor=parts[1];
+   }else{
+    let url=WWEB+'/'+encodeURIComponent(parts[0].replace(/\.md$/i,''));
+    if(parts[1])url+='#'+parts[1];
+    a.setAttribute('href',url);
+    a.target='_blank';a.rel='noopener noreferrer';
+   }
+  });
+  frag.querySelectorAll('pre').forEach(pre=>{
+   const code=pre.querySelector('code');
+   const text=((code||pre).textContent||'').replace(/\n$/,'');
+   const btn=document.createElement('button');
+   btn.type='button';btn.className='wcopy';btn.textContent='Copy';btn.setAttribute('aria-label','Copy code');
+   btn.addEventListener('click',async()=>{
+    let ok=false;
+    try{await navigator.clipboard.writeText(text);ok=true}catch(err){
+     try{const ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();ok=document.execCommand('copy');ta.remove()}catch(_){}
+    }
+    btn.textContent=ok?'Copied ✓':'Copy failed';
+    setTimeout(()=>{btn.textContent='Copy'},1600);
+   });
+   pre.appendChild(btn);
+  });
+  return frag;
+ }
+ function markActive(){
+  Array.from(wList.querySelectorAll('.wpage')).forEach(b=>{
+   if(b.dataset.page===wstate.current)b.setAttribute('aria-current','true');else b.removeAttribute('aria-current');
+  });
+ }
+ function renderList(){
+  wList.textContent='';
+  wstate.pages.forEach((p,i)=>{
+   const b=document.createElement('button');
+   b.type='button';b.className='wpage';b.dataset.page=p.slug;
+   const n=document.createElement('span');n.className='wi';n.textContent=String(i+1).padStart(2,'0');
+   const t=document.createElement('span');t.textContent=p.label;
+   b.appendChild(n);b.appendChild(t);
+   b.addEventListener('click',()=>openPage(p.slug));
+   wList.appendChild(b);
+  });
+  markActive();
+ }
+ function setStatus(txt,state){
+  if(wStatusTxt)wStatusTxt.textContent=txt;
+  if(wStatus){
+   wStatus.classList.remove('loading','offline');
+   if(state==='loading'||state==='offline')wStatus.classList.add(state);
+  }
+ }
+ function statusFor(res){
+  if(res.source==='local')setStatus('Offline copy · '+timeTxt(),'offline');
+  else setStatus('Live from GitHub · '+timeTxt(),'live');
+ }
+ function scrollToAnchor(id){
+  if(!id)return false;
+  let key=id;try{key=decodeURIComponent(id)}catch(err){}
+  let el=null;
+  try{if(window.CSS&&CSS.escape)el=wArt.querySelector('#'+CSS.escape(key))}catch(err){}
+  if(!el)el=document.getElementById(key);
+  if(!el)return false;
+  el.scrollIntoView({behavior:reduce?'auto':'smooth',block:'start'});
+  return true;
+ }
+ function renderError(page){
+  wArt.setAttribute('aria-busy','false');
+  wArt.dataset.rendered='';
+  wArt.textContent='';
+  const box=document.createElement('div');box.className='werr';
+  const h=document.createElement('h3');h.textContent='Couldn’t load the wiki';
+  const p=document.createElement('p');p.textContent='The GitHub wiki and the bundled offline copy couldn’t be reached. Check your connection and try again.';
+  const acts=document.createElement('div');acts.className='wactions';
+  const retry=document.createElement('button');retry.type='button';retry.className='wact';retry.textContent='Try again';
+  retry.addEventListener('click',()=>openPage(page.slug,{force:true}));
+  const gh=document.createElement('a');gh.className='wact';gh.href=WWEB+'/'+encodeURIComponent(page.slug);gh.target='_blank';gh.rel='noopener';gh.textContent='Open on GitHub ↗';
+  acts.appendChild(retry);acts.appendChild(gh);box.appendChild(h);box.appendChild(p);box.appendChild(acts);
+  wArt.appendChild(box);
+  setStatus('Wiki unavailable','offline');
+ }
+ async function openPage(slug,opts){
+  opts=opts||{};
+  const page=wstate.pages.find(p=>p.slug===slug)||wstate.pages.find(p=>p.slug.toLowerCase()===(slug||'').toLowerCase())||wstate.pages[0]||{slug:'Home',label:'Home'};
+  wstate.current=page.slug;
+  setHash(page.slug);
+  markActive();
+  if(wEdit){
+   wEdit.href='https://github.com/'+WREPO+'/edit/main/docs/wiki/'+encodeURIComponent(page.slug)+'.md';
+   wEdit.setAttribute('aria-label','Edit '+page.label+' on GitHub');
+  }
+  const req=++wstate.req;
+  const cached=wstate.cache[page.slug];
+  if(!opts.silent){
+   wArt.setAttribute('aria-busy','true');
+   if(opts.force)setStatus('Refreshing…','loading');
+   else setStatus('Loading '+page.label+'…','loading');
+  }
+  if(cached){
+   if(wArt.dataset.rendered!==page.slug){
+    wArt.textContent='';
+    wArt.dataset.rendered=page.slug;
+    wArt.appendChild(renderMD(cached.md));
+   }
+  }else{
+   wArt.innerHTML=SKEL;
+   wArt.dataset.rendered='';
+  }
+  let res=null;
+  try{res=await fetchPage(page.slug)}catch(err){res=null}
+  if(req!==wstate.req)return;
+  if(!res){
+   if(cached){
+    wArt.setAttribute('aria-busy','false');
+    setStatus('Couldn’t refresh · showing cached copy','offline');
+    return;
+   }
+   renderError(page);return;
+  }
+  const same=cached&&cached.md===res.md;
+  wstate.cache[page.slug]=res;
+  wstate.lastLoad=Date.now();
+  if(!same||wArt.dataset.rendered!==page.slug){
+   wArt.textContent='';
+   wArt.dataset.rendered=page.slug;
+   wArt.appendChild(renderMD(res.md));
+  }
+  wArt.setAttribute('aria-busy','false');
+  statusFor(res);
+  if(opts.anchor&&opts.anchor!==''){
+   requestAnimationFrame(()=>{scrollToAnchor(opts.anchor)});
+  }else if(opts.scroll&&wikiLayout){
+   const r=wikiLayout.getBoundingClientRect();
+   if(r.top<70||r.top>window.innerHeight*.4)wikiLayout.scrollIntoView({behavior:reduce?'auto':'smooth',block:'start'});
+  }
+ }
+ async function refreshWiki(silent){
+  if(wstate.busy)return;
+  wstate.busy=true;
+  if(wRefresh)wRefresh.disabled=true;
+  if(!silent)setStatus(wstate.lastLoad?'Refreshing…':'Loading live wiki…','loading');
+  try{
+   const pages=await loadPages();
+   if(pages&&pages.length){
+    const changed=pages.length!==wstate.pages.length||pages.some((p,i)=>!wstate.pages[i]||wstate.pages[i].slug!==p.slug||wstate.pages[i].label!==p.label);
+    wstate.pages=pages;
+    if(!wstate.pages.some(p=>p.slug===wstate.current))wstate.current='Home';
+    if(changed)renderList();
+   }
+   if(!wstate.pages.length)wstate.pages=[{slug:'Home',label:'Home'}];
+   if(!wstate.lastLoad){
+    const wanted=matchSlug(hashSlug());
+    if(wanted)wstate.current=wanted;
+   }
+   await openPage(wstate.current,{force:true,silent:!!silent});
+  }finally{
+   wstate.busy=false;
+   if(wRefresh)wRefresh.disabled=false;
+  }
+ }
+ if(wRefresh)wRefresh.addEventListener('click',()=>refreshWiki(false));
+ wArt.addEventListener('click',e=>{
+  const a=e.target.closest('a');if(!a)return;
+  if(a.dataset.wpage){
+   e.preventDefault();
+   const target=a.dataset.wpage,anchor=a.dataset.wanchor||'';
+   if(target===wstate.current&&anchor){scrollToAnchor(anchor);return}
+   openPage(target,{anchor:anchor,scroll:true});
+   return;
+  }
+  const href=a.getAttribute('href')||'';
+  if(href.charAt(0)==='#'){
+   e.preventDefault();
+   scrollToAnchor(href.slice(1));
+  }
+ });
+ window.addEventListener('hashchange',()=>{
+  const slug=matchSlug(hashSlug());
+  if(slug&&slug!==wstate.current)openPage(slug);
+ });
+ document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden&&Date.now()-wstate.lastLoad>60000)refreshWiki(true);
+ });
+ window.addEventListener('online',()=>{
+  if(Date.now()-wstate.lastLoad>15000)refreshWiki(true);
+ });
+ setInterval(()=>{
+  if(!document.hidden&&Date.now()-wstate.lastLoad>120000)refreshWiki(true);
+ },30000);
+ refreshWiki(false);
+}
+})();
+</script>
+</body></html>
