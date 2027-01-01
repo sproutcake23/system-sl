@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QAbstractItemView,
     QProgressBar,
+    QProgressDialog,
     QFrame,
     QFileDialog,
     QSizePolicy,
@@ -64,6 +65,7 @@ core_remove_goal = None
 core_update_goal = None
 load_goals = None
 
+from system_sl.frontend.gui.motion import show_toast
 from system_sl.frontend.gui.theme import (
     get_chip_stylesheet,
     get_current_theme_tokens,
@@ -71,9 +73,7 @@ from system_sl.frontend.gui.theme import (
     get_usage_label_stylesheet,
 )
 from system_sl.frontend.gui.icons import get_icon
-from system_sl.services.background_tasks import get_background_task_manager
 from system_sl.utils.i18n import tr
-from system_sl.utils.worker_threads import new_worker_thread, run_in_background
 
 # Lazy-loaded chatbot imports (moved to functions to avoid startup cost)
 # from system_sl.chatbot import ...
@@ -837,15 +837,15 @@ class LLMSettingsPage(QWidget):
         base_url = self.base_url_edit.text().strip()
 
         if fetch_provider not in ("openrouter", "ollama", "lm_studio"):
-            show_toast(self, f"Model fetching not supported for {fetch_provider}", level="warning", title="Not Supported")
+            QMessageBox.warning(self, "Not Supported", f"Model fetching not supported for {fetch_provider}")
             return
 
         if not api_key:
-            show_toast(self, "Please enter an API key first", level="warning", title="Missing API Key")
+            QMessageBox.warning(self, "Missing API Key", "Please enter an API key first")
             return
 
         if not base_url:
-            show_toast(self, "Please enter a base URL first", level="warning", title="Missing Base URL")
+            QMessageBox.warning(self, "Missing Base URL", "Please enter a base URL first")
             return
 
         # Disable UI during fetch
@@ -895,7 +895,7 @@ class LLMSettingsPage(QWidget):
         """Handle fetch failure."""
         if self.sender() is not self._fetch_worker:
             return
-        show_toast(self, f"Could not fetch models: {error}", level="error", title="Fetch Failed")
+        QMessageBox.critical(self, "Fetch Failed", f"Could not fetch models:\n{error}")
 
     def _cleanup_fetch_thread(self, thread: "QThread | None" = None) -> None:
         if thread is not None and thread is not self._fetch_thread:
@@ -1066,7 +1066,7 @@ class LLMSettingsPage(QWidget):
 
         errors = validate_config(config)
         if errors:
-            show_toast(self, "\n".join(errors), level="warning", title="Invalid Config")
+            QMessageBox.warning(self, "Invalid Config", "\n".join(errors))
             return
 
         if self._test_thread is not None:
@@ -1095,12 +1095,12 @@ class LLMSettingsPage(QWidget):
     def _on_test_succeeded(self, response: str) -> None:
         if self.sender() is not self._test_worker:
             return  # a test abandoned when the dialog closed
-        show_toast(self, f"Connection OK! Response: {response}", level="success", title="LLM Test")
+        QMessageBox.information(self, "Success", f"Connection OK!\nResponse: {response}")
 
     def _on_test_failed(self, error: str) -> None:
         if self.sender() is not self._test_worker:
             return
-        show_toast(self, error, level="error", title="Connection Failed")
+        QMessageBox.critical(self, "Connection Failed", error)
 
     def _cleanup_test_thread(self, thread: "QThread | None" = None) -> None:
         if thread is not None and thread is not self._test_thread:
@@ -1121,7 +1121,7 @@ class LLMSettingsPage(QWidget):
         config = self._collect_config()
         errors = validate_config(config)
         if errors:
-            show_toast(self, "\n".join(errors), level="warning", title="Invalid Config")
+            QMessageBox.warning(self, "Invalid Config", "\n".join(errors))
             return False
         preset_key = self.preset_combo.currentData() or "custom"
         save_config(config, preset_key=preset_key)
@@ -1374,30 +1374,6 @@ class _ChatWorker(QObject):
 # CHAT PANEL
 # =============================================================================
 
-class _TaskEnrichWorker(QObject):
-    """Write an AI description for a newly created task off the GUI thread."""
-
-    finished = Signal(str, str, str)
-
-    def __init__(self, task_id: str, title: str, goal_text: str = ""):
-        super().__init__()
-        self._task_id = task_id
-        self._title = title
-        self._goal_text = goal_text
-
-    def run(self) -> None:
-        from system_sl.chatbot.task_enrichment import enrich_task_description
-
-        try:
-            outcome = enrich_task_description(
-                self._task_id, self._title, goal_text=self._goal_text
-            )
-        except Exception:
-            return
-        if outcome.status == "enriched" and outcome.description:
-            self.finished.emit(self._task_id, self._title, outcome.description)
-
-
 class _GoalWriteWorker(QObject):
     """Run goal writes off the GUI thread.
 
@@ -1619,7 +1595,6 @@ class ChatPanel(QWidget):
         # so they are flushed from _cleanup_thread().
         self._pending_confirmations: list[tuple] = []
         self._pending_goal_confirmations: list[tuple] = []
-        self._pending_knowledge_confirmations: list[tuple] = []
         # Goal writes run on their own thread so MiniLM loading cannot freeze
         # the confirmation bar. One write batch at a time on the thread;
         # further confirmed batches wait in this FIFO queue instead of being
@@ -1887,8 +1862,10 @@ class ChatPanel(QWidget):
         # worker binary, downloaded on first enable in frozen builds.
         self._research_thread: QThread | None = None
         self._research_worker: _ResearchWorkerInstallWorker | None = None
+        self._research_dialog: QProgressDialog | None = None
         self._browser_worker: _ResearchBrowserInstallWorker | None = None
         self._browser_thread: QThread | None = None
+        self._browser_dialog: QProgressDialog | None = None
         self.research_btn = QPushButton()
         self.research_btn.setObjectName("composerToggle")
         self.research_btn.setIcon(get_icon("research"))
@@ -2251,11 +2228,11 @@ class ChatPanel(QWidget):
             choice, config, active_override=self._provider_override
         )
         if effective is None:
-            show_toast(
+            QMessageBox.information(
                 self,
-                f"An API key is required for {choice.preset}. Add one in Settings → LLM to use this model.",
-                level="warning",
-                title="API key needed",
+                "API key needed",
+                f"An API key is required for {choice.preset}.\n"
+                "Add one in Settings → LLM to use this model.",
             )
             self._select_model_in_combo(self._current_model or config.system_model)
             self.settings_preset_requested.emit(choice.preset)
@@ -2528,23 +2505,18 @@ class ChatPanel(QWidget):
         # Settle anything still tied to this conversation before it goes.
         self._clear_proposals()
         self._session = None
-        doomed_id = self._thread_id
-
-        def _delete_and_list():
-            delete_conversation(doomed_id)
-            return list_conversations()
-
-        def _done(remaining: list) -> None:
-            if remaining:
-                self._open_conversation(remaining[0]["id"])
-            else:
-                self._on_new_chat()
-
-        def _fail(error: str) -> None:
-            logger.warning("could not delete conversation %s: %s", doomed_id, error)
+        try:
+            delete_conversation(self._thread_id)
+        except Exception:
+            logger.warning("could not delete conversation %s", self._thread_id, exc_info=True)
             self._append_alert("could not delete this conversation")
+            return
 
-        run_in_background(_delete_and_list, on_result=_done, on_error=_fail)
+        remaining = list_conversations()
+        if remaining:
+            self._open_conversation(remaining[0]["id"])
+        else:
+            self._on_new_chat()
 
     def _on_history_changed(self, index: int) -> None:
         """Reopen the conversation picked in the dropdown."""
@@ -2886,35 +2858,18 @@ class ChatPanel(QWidget):
         self._update_research_button_tooltip()
 
     def _update_research_button_tooltip(self) -> None:
+        from system_sl.chatbot.deep_research import worker_status
+
         state = "ON" if self.research_btn.isChecked() else "OFF"
+        status = worker_status()
+        worker_note = "worker installed" if status["installed"] else "worker downloads on first enable"
+        if not getattr(sys, "frozen", False) and not status["installed"]:
+            worker_note = "source-checkout worker"
         self.research_btn.setToolTip(
             f"Deep Research: {state}\n"
-            "Click to toggle. Recursively crawls websites (minutes, many pages)."
+            "Click to toggle. Recursively crawls websites (minutes, many pages).\n"
+            f"Browser: {status['browser']}\n{worker_note.capitalize()}"
         )
-
-        def _probe():
-            from system_sl.chatbot.deep_research import worker_status
-
-            return worker_status()
-
-        def _apply(status: dict) -> None:
-            if not status:
-                return
-            current_state = "ON" if self.research_btn.isChecked() else "OFF"
-            worker_note = (
-                "worker installed"
-                if status.get("installed")
-                else "worker downloads on first enable"
-            )
-            if not getattr(sys, "frozen", False) and not status.get("installed"):
-                worker_note = "source-checkout worker"
-            self.research_btn.setToolTip(
-                f"Deep Research: {current_state}\n"
-                "Click to toggle. Recursively crawls websites (minutes, many pages).\n"
-                f"Browser: {status.get('browser', 'unknown')}\n{worker_note.capitalize()}"
-            )
-
-        run_in_background(_probe, on_result=_apply)
 
     def _on_deep_research_toggled(self, checked: bool) -> None:
         """Persist the Deep Research toggle, downloading the worker first if needed."""
@@ -2971,62 +2926,76 @@ class ChatPanel(QWidget):
             self._start_research_browser_download()
 
     def _start_research_browser_download(self) -> None:
-        manager = get_background_task_manager()
-        job_id = "research-browser-install"
-        if manager.is_running(job_id):
-            show_toast(self, "Browser download is already running.", level="info", title="Deep Research")
+        self._browser_worker = _ResearchBrowserInstallWorker()
+        self._browser_thread = QThread(self)
+        self._browser_worker.moveToThread(self._browser_thread)
+        self._browser_thread.started.connect(self._browser_worker.run)
+        self._browser_worker.finished.connect(self._on_research_browser_ready)
+        self._browser_worker.failed.connect(self._on_research_browser_failed)
+        self._browser_worker.progress.connect(self._on_research_browser_progress)
+        self._browser_worker.finished.connect(self._browser_thread.quit)
+        self._browser_worker.failed.connect(self._browser_thread.quit)
+        thread = self._browser_thread
+        thread.finished.connect(lambda: self._cleanup_research_browser_thread(thread))
+        dialog = QProgressDialog(
+            "Downloading Chrome Headless Shell...", "Cancel", 0, 0, self
+        )
+        dialog.setWindowTitle("Deep Research browser")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._browser_worker.cancel)
+        dialog.show()
+        self._browser_dialog = dialog
+        self._browser_thread.start()
+
+    def _on_research_browser_progress(self, done: int, total: int) -> None:
+        if self.sender() is not self._browser_worker or self._browser_dialog is None:
             return
-        host = self.window() or self
+        if total > 0:
+            self._browser_dialog.setMaximum(total)
+            self._browser_dialog.setValue(done)
+        else:
+            self._browser_dialog.setMaximum(0)
 
-        def _job(ctx):
-            from system_sl.research.browser_install import (
-                BrowserInstallError,
-                ensure_installed,
-            )
+    def _close_research_browser_dialog(self) -> None:
+        if self._browser_dialog is not None:
+            self._browser_dialog.close()
+            self._browser_dialog.deleteLater()
+            self._browser_dialog = None
 
-            try:
-                return str(
-                    ensure_installed(
-                        progress_cb=lambda done, total: ctx.report_bytes(
-                            done, total, prefix="Downloading "
-                        ),
-                        cancel_event=ctx.cancel_event,
-                    )
-                )
-            except BrowserInstallError as exc:
-                raise RuntimeError(str(exc)) from exc
-
-        def _done(_path: str) -> None:
-            self._update_research_button_tooltip()
-            show_toast(
-                host,
-                "Chrome Headless Shell is installed. Deep Research can now render JS-heavy pages.",
-                level="success",
-                title="Optional browser ready",
-            )
-
-        def _failed(error: str, cancelled: bool) -> None:
-            if cancelled or "cancel" in error.lower():
-                show_toast(host, "Browser download cancelled.", level="info", title="Deep Research browser")
-            else:
-                show_toast(host, error, level="warning", title="Optional browser download failed")
-
-        manager.start_job(
-            job_id,
-            "Downloading Deep Research browser",
-            _job,
-            kind="download",
-            status_text="Downloading Chrome Headless Shell…",
-            cancellable=True,
-            on_done=_done,
-            on_error=_failed,
+    def _on_research_browser_ready(self, _path: str) -> None:
+        if self.sender() is not self._browser_worker:
+            return
+        self._close_research_browser_dialog()
+        self._update_research_button_tooltip()
+        QMessageBox.information(
+            self,
+            "Optional browser ready",
+            "Chrome Headless Shell is installed. Deep Research can now render "
+            "JavaScript-heavy pages.",
         )
-        show_toast(
-            host,
-            "Downloading Chrome Headless Shell in the background. You can keep using the app.",
-            level="info",
-            title="Deep Research browser",
-        )
+
+    def _on_research_browser_failed(self, error: str) -> None:
+        if self.sender() is not self._browser_worker:
+            return
+        self._close_research_browser_dialog()
+        if "cancel" in error.lower():
+            QMessageBox.information(
+                self, "Deep Research browser", "Browser download cancelled."
+            )
+        else:
+            QMessageBox.warning(self, "Optional browser download failed", error)
+
+    def _cleanup_research_browser_thread(self, thread: QThread | None = None) -> None:
+        if thread is not None and thread is not self._browser_thread:
+            return
+        self._close_research_browser_dialog()
+        if self._browser_worker is not None:
+            self._browser_worker.deleteLater()
+            self._browser_worker = None
+        if self._browser_thread is not None:
+            self._browser_thread.deleteLater()
+            self._browser_thread = None
 
     def _ensure_research_worker_prompt(self) -> bool:
         """True if a worker is runnable now; otherwise prompt/download and False."""
@@ -3036,21 +3005,13 @@ class ChatPanel(QWidget):
         status = worker_status()
         if status["runnable"]:
             return True
-        if get_background_task_manager().is_running("research-worker-install"):
-            show_toast(
-                self,
-                "Deep Research worker is already downloading in the background.",
-                level="info",
-                title="Deep Research",
-            )
-            return False
         info = installer_status()
         if not info["configured"]:
-            show_toast(
+            QMessageBox.warning(
                 self,
-                "The research worker download has not been published for this build yet.",
-                level="warning",
-                title="Deep Research unavailable",
+                "Deep Research unavailable",
+                "The research worker download has not been published for this "
+                "build yet. Deep Research will become available in a later release.",
             )
             return False
         size = info.get("download_size")
@@ -3069,76 +3030,87 @@ class ChatPanel(QWidget):
         return False
 
     def _start_research_worker_download(self) -> None:
-        manager = get_background_task_manager()
-        job_id = "research-worker-install"
-        if manager.is_running(job_id):
-            show_toast(self, "Research worker is already downloading.", level="info", title="Deep Research")
-            return
         self.research_btn.setEnabled(False)
-        host = self.window() or self
+        self._research_worker = _ResearchWorkerInstallWorker()
+        self._research_thread = QThread(self)
+        self._research_worker.moveToThread(self._research_thread)
+        self._research_thread.started.connect(self._research_worker.run)
+        self._research_worker.finished.connect(self._on_research_worker_ready)
+        self._research_worker.failed.connect(self._on_research_worker_failed)
+        self._research_worker.progress.connect(self._on_research_worker_progress)
+        self._research_worker.finished.connect(self._research_thread.quit)
+        self._research_worker.failed.connect(self._research_thread.quit)
+        thread = self._research_thread
+        thread.finished.connect(lambda: self._cleanup_research_thread(thread))
 
-        def _job(ctx):
-            from system_sl.services.research_installer import (
-                ResearchInstallError,
-                ensure_installed,
-            )
-
-            try:
-                return str(
-                    ensure_installed(
-                        progress_cb=lambda done, total: ctx.report_bytes(
-                            done, total, prefix="Downloading "
-                        ),
-                        cancel_event=ctx.cancel_event,
-                    )
-                )
-            except ResearchInstallError as exc:
-                raise RuntimeError(str(exc)) from exc
-
-        def _done(_path: str) -> None:
-            from system_sl.chatbot import load_config, reload_agent, save_config
-
-            self.research_btn.setEnabled(True)
-            config = load_config()
-            config.deep_research_enabled = True
-            save_config(config)
-            run_in_background(reload_agent)
-            self._session = None
-            self.research_btn.setChecked(True)
-            self._update_research_button_tooltip()
-            self._maybe_offer_browser_download()
-            show_toast(
-                host,
-                "The research worker is installed and Deep Research is now on.",
-                level="success",
-                title="Deep Research ready",
-            )
-
-        def _failed(error: str, cancelled: bool) -> None:
-            self.research_btn.setEnabled(True)
-            self.research_btn.setChecked(False)
-            self._update_research_button_tooltip()
-            if cancelled or "cancel" in error.lower():
-                show_toast(host, "Research worker download cancelled.", level="info", title="Deep Research")
-            else:
-                show_toast(host, error, level="error", title="Research worker download failed")
-
-        manager.start_job(
-            job_id,
-            "Downloading Deep Research worker",
-            _job,
-            kind="download",
-            status_text="Downloading Deep Research worker…",
-            cancellable=True,
-            on_done=_done,
-            on_error=_failed,
+        dialog = QProgressDialog(
+            "Downloading the Deep Research worker...", "Cancel", 0, 0, self
         )
+        dialog.setWindowTitle("Deep Research")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._research_worker.cancel)
+        dialog.show()
+        self._research_dialog = dialog
+        self._research_thread.start()
+
+    def _on_research_worker_progress(self, done: int, total: int) -> None:
+        if self.sender() is not self._research_worker or self._research_dialog is None:
+            return
+        if total > 0:
+            self._research_dialog.setMaximum(total)
+            self._research_dialog.setValue(done)
+        else:
+            self._research_dialog.setMaximum(0)
+
+    def _close_research_dialog(self) -> None:
+        if self._research_dialog is not None:
+            self._research_dialog.close()
+            self._research_dialog.deleteLater()
+            self._research_dialog = None
+
+    def _on_research_worker_ready(self, _path: str) -> None:
+        if self.sender() is not self._research_worker:
+            return
+        self._close_research_dialog()
+        from system_sl.chatbot import load_config, reload_agent, save_config
+
+        config = load_config()
+        config.deep_research_enabled = True
+        save_config(config)
+        reload_agent()
+        self._session = None
+        self.research_btn.setChecked(True)
+        self._update_research_button_tooltip()
+        self._maybe_offer_browser_download()
         show_toast(
-            host,
-            "Downloading the Deep Research worker in the background. You can keep using the app.",
-            level="info",
-            title="Deep Research",
+            self,
+            "Research worker installed — Deep Research is on",
+            duration_ms=3000,
         )
+
+    def _on_research_worker_failed(self, error: str) -> None:
+        if self.sender() is not self._research_worker:
+            return
+        self._close_research_dialog()
+        self.research_btn.setChecked(False)
+        self._update_research_button_tooltip()
+        if "cancel" in error.lower():
+            show_toast(self, "Research worker download cancelled")
+        else:
+            QMessageBox.critical(self, "Research worker download failed", error)
+
+    def _cleanup_research_thread(self, thread: QThread | None = None) -> None:
+        if thread is not None and thread is not self._research_thread:
+            return  # a retired download thread finishing late
+        self._close_research_dialog()
+        if self._research_worker is not None:
+            self._research_worker.deleteLater()
+            self._research_worker = None
+        if self._research_thread is not None:
+            self._research_thread.deleteLater()
+            self._research_thread = None
+        self.research_btn.setEnabled(True)
 
     def eventFilter(self, obj: QObject, event) -> bool:
         """Handle Enter/Shift+Enter and composer focus styling in the input box."""
@@ -4549,15 +4521,6 @@ class ChatPanel(QWidget):
             self.confirm_bar.setVisible(True)
             return
 
-        if proposal.get("type") == "knowledge_file":
-            self.confirm_deadline_check.setVisible(False)
-            self.confirm_deadline_edit.setVisible(False)
-            self.confirm_label.setText(self._knowledge_proposal_label(proposal) + suffix)
-            self.confirm_yes.setEnabled(True)
-            self.confirm_no.setEnabled(True)
-            self.confirm_bar.setVisible(True)
-            return
-
         title = str(proposal.get("title") or "(untitled)")
         category = str(proposal.get("category") or "none")
         raw_deadline = proposal.get("deadline")
@@ -4580,20 +4543,6 @@ class ChatPanel(QWidget):
         self.confirm_deadline_check.setVisible(True)
         self.confirm_deadline_edit.setVisible(True)
         self.confirm_bar.setVisible(True)
-
-    @staticmethod
-    def _knowledge_proposal_label(proposal: dict) -> str:
-        """One-line description of a proposed knowledge-folder write/edit."""
-        action = proposal.get("action")
-        path = str(proposal.get("path") or "(note)")
-        if action == "write":
-            return f'Write knowledge note "{path}"?'
-        if action == "edit":
-            old = str(proposal.get("old_text") or "").strip().splitlines()
-            preview = old[0][:60] if old else ""
-            suffix = f' ("{preview}…")' if preview else ""
-            return f'Edit knowledge note "{path}"{suffix}?'
-        return f"Update knowledge note \"{path}\"?"
 
     @staticmethod
     def _goal_proposal_label(proposal: dict) -> str:
@@ -4641,10 +4590,6 @@ class ChatPanel(QWidget):
             self._confirm_goal_proposal(proposal)
             return
 
-        if proposal is not None and proposal.get("type") == "knowledge_file":
-            self._confirm_knowledge_proposal(proposal)
-            return
-
         if proposal is not None:
             session = proposal.get("_session")
             title = str(proposal.get("title") or "").strip()
@@ -4683,44 +4628,6 @@ class ChatPanel(QWidget):
                         self._append_confirmation, f'Added "{title}" to {category}.'
                     )
                     self._record_task_confirmation(added=[(title, category)], session=session)
-                    self._maybe_enrich_added_tasks([title])
-
-    def _maybe_enrich_added_tasks(self, titles: list[str]) -> None:
-        """Start background AI descriptions for new tasks when enabled."""
-        if not titles:
-            return
-        try:
-            from system_sl.chatbot.config import load_config
-
-            if not load_config().task_enrichment_enabled:
-                return
-            from system_sl.core import load_tasks as _load_tasks
-            from system_sl.core.goals import load_goals as _load_goals
-
-            goals = {g.id: g.text for g in _load_goals()}
-        except Exception:
-            return
-        lookup = {
-            str(t.get("title", "")): t
-            for t in _load_tasks()
-            if isinstance(t, dict)
-        }
-        for title in titles:
-            task = lookup.get(title)
-            if not task or str(task.get("description") or "").strip():
-                continue
-            worker = _TaskEnrichWorker(
-                str(task["id"]), title, goals.get(task.get("goal_id"), "")
-            )
-            worker.finished.connect(self._on_task_enriched_from_chat)
-            new_worker_thread(worker).start()
-
-    def _on_task_enriched_from_chat(
-        self, task_id: str, title: str, description: str
-    ) -> None:
-        self._show_after_turn(
-            self._append_confirmation, f'AI added a description for "{title}".'
-        )
 
         self._show_next_proposal()
 
@@ -4823,71 +4730,8 @@ class ChatPanel(QWidget):
 
         self._show_next_proposal()
 
-    def _confirm_knowledge_proposal(self, proposal: dict) -> None:
-        """Apply a confirmed knowledge-folder write/edit and record the outcome."""
-        session = proposal.get("_session")
-        path = str(proposal.get("path") or "(note)")
-        self._current_proposal = None
-        try:
-            from system_sl.knowledge.files import apply_knowledge_proposal
-
-            summary = apply_knowledge_proposal(proposal)
-        except Exception as exc:  # KnowledgePathError, OSError, ...
-            self._show_after_turn(
-                self._append_alert, f"could not update knowledge note: {exc}"
-            )
-            self._record_knowledge_confirmation(failed=[path], session=session)
-        else:
-            self._show_after_turn(
-                self._append_confirmation,
-                f'Knowledge note updated: "{path}" ({summary}).',
-            )
-            self._record_knowledge_confirmation(applied=[path], session=session)
-        self._show_next_proposal()
-
-    def _record_knowledge_confirmation(
-        self, *, applied=(), declined=(), failed=(), session=None
-    ) -> None:
-        """Tell the conversation what happened to a proposed knowledge change."""
-        applied = list(applied or [])
-        declined = list(declined or [])
-        failed = list(failed or [])
-        if not (applied or declined or failed):
-            return
-        session = session if session is not None else self._session
-        if session is None:
-            logger.warning("knowledge outcome dropped: no conversation to record it in")
-            return
-        payload = (session, applied, declined, failed)
-        if self.is_busy():
-            self._pending_knowledge_confirmations.append(payload)
-            return
-        session.record_knowledge_confirmation(
-            applied=applied, declined=declined, failed=failed
-        )
-
-    def _flush_pending_knowledge_confirmations(self) -> None:
-        """Write the knowledge outcomes queued while the reply was streaming."""
-        pending, self._pending_knowledge_confirmations = (
-            self._pending_knowledge_confirmations,
-            [],
-        )
-        for session, applied, declined, failed in pending:
-            session.record_knowledge_confirmation(
-                applied=applied, declined=declined, failed=failed
-            )
-
     def _on_confirm_no(self) -> None:
         proposal = self._current_proposal
-        if proposal is not None and proposal.get("type") == "knowledge_file":
-            path = str(proposal.get("path") or "").strip()
-            self._record_knowledge_confirmation(
-                declined=[path] if path else [],
-                session=proposal.get("_session"),
-            )
-            self._current_proposal = None
-            self._show_next_proposal()
-            return
         if proposal is not None and proposal.get("type") == "goal":
             text = str(proposal.get("text") or "").strip()
             self._record_goal_confirmation(
@@ -5029,14 +4873,8 @@ class ChatPanel(QWidget):
         # One note per conversation that proposed something, split by kind.
         by_session: dict[int, tuple[object, list[tuple[str, str]]]] = {}
         goals_by_session: dict[int, tuple[object, list[str]]] = {}
-        knowledge_by_session: dict[int, tuple[object, list[str]]] = {}
         for proposal in queue:
             session = proposal.get("_session") or self._session
-            if proposal.get("type") == "knowledge_file":
-                path = str(proposal.get("path") or "").strip()
-                if path:
-                    knowledge_by_session.setdefault(id(session), (session, []))[1].append(path)
-                continue
             if proposal.get("type") == "goal":
                 text = str(proposal.get("text") or "").strip()
                 if text:
@@ -5050,8 +4888,6 @@ class ChatPanel(QWidget):
             self._record_task_confirmation(declined=declined, session=session)
         for session, declined in goals_by_session.values():
             self._record_goal_confirmation(declined=declined, session=session)
-        for session, declined in knowledge_by_session.values():
-            self._record_knowledge_confirmation(declined=declined, session=session)
 
         self._pending_proposals.clear()
         self._current_proposal = None
@@ -5099,7 +4935,6 @@ class ChatPanel(QWidget):
             self._show_after_turn(
                 self._append_confirmation, f"Added {added} task(s) from document."
             )
-            self._maybe_enrich_added_tasks([title for title, _ in added_tasks])
         # One summarizing note for the whole batch: which were added, which
         # were skipped in the dialog, and which failed (duplicates, save errors).
         self._record_task_confirmation(
@@ -6012,7 +5847,6 @@ class ChatPanel(QWidget):
             append(text)
         self._flush_pending_confirmations()
         self._flush_pending_goal_confirmations()
-        self._flush_pending_knowledge_confirmations()
         if self._theme_redraw_pending:
             self._redraw_for_theme()
         self.stop_button.setToolTip("Interrupt the reply")
@@ -6066,6 +5900,7 @@ class ChatPanel(QWidget):
                 research_worker.cancel()
             except Exception:
                 logger.debug("could not cancel the research worker download", exc_info=True)
+        self._close_research_dialog()
         if research_thread is not None:
             _retire_thread(research_thread, research_worker)
         else:
@@ -6109,7 +5944,6 @@ class ChatPanel(QWidget):
         else:
             self._flush_pending_confirmations()
             self._flush_pending_goal_confirmations()
-            self._flush_pending_knowledge_confirmations()
 
     def worker_stopped(self) -> bool:
         """False when a reply worker is still running after ``shutdown``.
