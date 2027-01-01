@@ -739,6 +739,28 @@ def test_tasks_window_has_only_one_add_bar(main_win):
     assert tasks_page.title_input is not None
 
 
+def test_window_transparency_slider_applies_and_persists(main_win):
+    """The Appearance slider adjusts and saves the main window opacity."""
+    from system_sl.frontend.gui.transparency import WINDOW_TRANSPARENCY_KEY
+
+    slider = main_win.transparency_slider
+    try:
+        assert slider.minimum() == 0
+        assert slider.maximum() == 70
+        assert slider.value() == 0
+        assert main_win.transparency_value_label.text() == "0%"
+        assert main_win.windowOpacity() == pytest.approx(1.0)
+
+        slider.setValue(35)
+        assert main_win.transparency_value_label.text() == "35%"
+        # Qt may quantize window opacity to 8 bits (165/255 ~= 0.647).
+        assert main_win.windowOpacity() == pytest.approx(0.65, abs=0.01)
+        assert main_win.property("systemSlTransparency") == 35
+        assert int(main_win.settings.value(WINDOW_TRANSPARENCY_KEY)) == 35
+    finally:
+        slider.setValue(0)
+
+
 def test_tasks_energy_and_agent_toggles_align_vertically(main_win):
     workspace = _workspace(main_win)
     main_win.resize(1400, 800)

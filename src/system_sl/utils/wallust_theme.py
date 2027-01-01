@@ -113,7 +113,49 @@ def find_wallust() -> Optional[str]:
             if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
                 return str(candidate)
 
-    return shutil.which("wallust")
+    system = shutil.which("wallust")
+    if system:
+        return system
+
+    try:
+        from system_sl.services import wallust_installer
+
+        managed = wallust_installer.find_installed_executable()
+    except Exception:
+        managed = None
+    if managed and os.path.isfile(managed):
+        return managed
+
+    return None
+
+
+def ensure_wallust(cancel_event: threading.Event | None = None) -> Optional[str]:
+    """Return wallust, downloading the pinned managed copy if it is missing.
+
+    Run this off the GUI thread: a first run on Windows without a bundled
+    binary downloads a small archive from the pinned release.
+    """
+    binary = find_wallust()
+    if binary:
+        return binary
+    try:
+        from system_sl.services import wallust_installer
+
+        if not wallust_installer.manifest_configured():
+            return None
+        return wallust_installer.ensure_installed(cancel_event=cancel_event)
+    except Exception as exc:
+        LOG.debug("Could not install wallust automatically: %s", exc)
+        return None
+
+
+def wallust_installable() -> bool:
+    try:
+        from system_sl.services import wallust_installer
+
+        return wallust_installer.manifest_configured()
+    except Exception:
+        return False
 
 
 def wallust_available() -> bool:

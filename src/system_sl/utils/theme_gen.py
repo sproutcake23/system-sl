@@ -56,7 +56,14 @@ def resolve_wallpaper_path(path):
         # Check the target too: Omarchy's `current/background` is a symlink
         # with no extension. Video backgrounds (.mp4/.webm etc.) are not
         # images wallust can read, so they must not be treated as one.
-        return path if os.path.realpath(path).lower().endswith(IMAGE_EXTS) else None
+        if os.path.realpath(path).lower().endswith(IMAGE_EXTS):
+            return path
+        # Windows' TranscodedWallpaper (and the symlinked Omarchy background)
+        # have no extension. Accept an extensionless regular file only when
+        # Pillow can actually decode it as an image.
+        if not os.path.splitext(path)[1] and _is_extensionless_image(path):
+            return path
+        return None
     if not os.path.isdir(path):
         return None
     # KDE wallpaper package layout: contents/images or contents/images_dark
@@ -73,6 +80,14 @@ def resolve_wallpaper_path(path):
             if n.lower().endswith(IMAGE_EXTS):
                 candidates.append(os.path.join(root, n))
     return _pick_largest(candidates) if candidates else None
+
+
+def _is_extensionless_image(path):
+    try:
+        with open_image(path) as image:
+            return bool(image.format)
+    except Exception:
+        return False
 
 
 def open_image(path):
