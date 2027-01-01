@@ -44,8 +44,8 @@ log = logging.getLogger(__name__)
 mark_task_completed = None
 
 
-_CARD_WIDTH = 360
-_MAX_CARD_HEIGHT = 360
+_CARD_WIDTH = 640
+_MAX_CARD_HEIGHT = 380
 
 _FLOATING_FLAGS = (
     Qt.WindowType.FramelessWindowHint
@@ -190,14 +190,15 @@ class SystemNotification(QWidget):
         self.container = QFrame()
         self.container.setObjectName("systemWindow")
         self.container_layout = QVBoxLayout(self.container)
-        self.container_layout.setContentsMargins(12, 10, 12, 10)
-        self.container_layout.setSpacing(6)
+        # Generous inner padding: 24px all around
+        self.container_layout.setContentsMargins(24, 20, 24, 20)
+        self.container_layout.setSpacing(12)
 
         self.header_frame = QFrame()
         self.header_frame.setObjectName("header")
         header_layout = QHBoxLayout(self.header_frame)
-        header_layout.setContentsMargins(8, 3, 4, 3)
-        header_layout.setSpacing(6)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(8)
         self.header_text = QLabel(tr("NOTIFICATION"))
         self.header_text.setObjectName("headerText")
         header_layout.addWidget(self.header_text)
@@ -206,6 +207,7 @@ class SystemNotification(QWidget):
         self.dismiss_btn = QPushButton(tr("DISMISS"))
         self.dismiss_btn.setObjectName("dismissButton")
         self.dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dismiss_btn.setFixedHeight(32)
         self.dismiss_btn.clicked.connect(self.hide)
         header_layout.addWidget(self.dismiss_btn)
 
@@ -221,7 +223,7 @@ class SystemNotification(QWidget):
         self.content_area = QFrame()
         self.content_layout = QVBoxLayout(self.content_area)
         self.content_layout.setContentsMargins(0, 0, 0, 0)
-        self.content_layout.setSpacing(5)
+        self.content_layout.setSpacing(8)
 
         self._task_group = QButtonGroup(self)
         self._task_group.setExclusive(True)
@@ -248,16 +250,17 @@ class SystemNotification(QWidget):
 
         self.container_layout.addWidget(self.header_frame)
         self.container_layout.addWidget(self.context_strip)
-        self.container_layout.addWidget(self.content_area)
+        self.container_layout.addWidget(self.content_area, stretch=1)
         self.container_layout.addWidget(self.reason_label)
         self.container_layout.addWidget(self.hint_label)
 
         button_layout = QHBoxLayout()
-        button_layout.setContentsMargins(0, 2, 0, 0)
-        button_layout.setSpacing(4)
+        button_layout.setContentsMargins(0, 8, 0, 0)
+        button_layout.setSpacing(8)
         self.snooze_1h_btn = QPushButton(tr("SNOOZE 1H"))
         self.snooze_1h_btn.setObjectName("snoozeButton")
         self.snooze_1h_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.snooze_1h_btn.setFixedHeight(36)
         self.snooze_1h_btn.setToolTip(tr("Stop reminding about the selected task for 1 hour"))
         self.snooze_1h_btn.clicked.connect(lambda: self._snooze_selected(hours=1))
         button_layout.addWidget(self.snooze_1h_btn)
@@ -265,6 +268,7 @@ class SystemNotification(QWidget):
         self.snooze_tomorrow_btn = QPushButton(tr("SNOOZE TOMORROW"))
         self.snooze_tomorrow_btn.setObjectName("snoozeButton")
         self.snooze_tomorrow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.snooze_tomorrow_btn.setFixedHeight(36)
         self.snooze_tomorrow_btn.setToolTip(tr("Stop reminding about the selected task until tomorrow"))
         self.snooze_tomorrow_btn.clicked.connect(lambda: self._snooze_selected(tomorrow=True))
         button_layout.addWidget(self.snooze_tomorrow_btn)
@@ -272,6 +276,7 @@ class SystemNotification(QWidget):
         self.mute_btn = QPushButton(tr("MUTE TASK"))
         self.mute_btn.setObjectName("snoozeButton")
         self.mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mute_btn.setFixedHeight(36)
         self.mute_btn.setToolTip(tr("Never remind about the selected task again (until you unmute it)"))
         self.mute_btn.clicked.connect(lambda: self._snooze_selected(indefinite=True))
         button_layout.addWidget(self.mute_btn)
@@ -297,7 +302,7 @@ class SystemNotification(QWidget):
         # Clicking a task lets the user focus the card and press C.
 
     def refresh_theme(self, tokens=None) -> None:
-        """Re-apply the compact stylesheet using the current theme tokens."""
+        """Re-apply the generous card stylesheet using the current theme tokens."""
         if tokens is None:
             tokens = get_current_theme_tokens()
 
@@ -308,49 +313,52 @@ class SystemNotification(QWidget):
         text_secondary = tokens.get("sys_color_text_secondary", "#8fa3bf")
         surface = tokens.get("sys_color_surface", "#0b0f1a")
         border = tokens.get("sys_color_border", "#243247")
+        # Use a subtle hairline border instead of primary color
+        hairline = tokens.get("sys_color_border_hairline", "rgba(255,255,255,0.10)")
 
         self.setStyleSheet(f"""
             QWidget {{
                 background: transparent;
-                font-family: 'Montserrat', sans-serif;
+                font-family: 'Inter', 'Segoe UI', 'Noto Sans', 'DejaVu Sans', sans-serif;
             }}
             #systemWindow {{
                 background-color: {bg};
-                border: 1px solid {primary};
-                border-radius: 9px;
+                border: 1px solid {hairline};
+                border-radius: 14px;
             }}
             #header {{
                 border: none;
-                border-bottom: 1px solid {border};
                 background: transparent;
             }}
             #headerText {{
                 color: {primary};
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 2px;
+                font-size: 12px;
+                font-weight: 600;
+                letter-spacing: 1px;
             }}
             #notifContext {{
-                font-size: 10px;
-                font-weight: 700;
+                font-size: 11px;
+                font-weight: 600;
                 color: {text_secondary};
             }}
             #notifReason {{
-                font-size: 10px;
+                font-size: 11px;
                 color: {text_secondary};
+                padding: 0 4px;
             }}
             #notifHint {{
-                font-size: 10px;
+                font-size: 11px;
                 color: {text_secondary};
             }}
             #snoozeButton {{
-                border: 1px solid {border};
+                border: 1px solid {hairline};
                 color: {text_secondary};
                 background: {surface};
-                padding: 4px 6px;
-                font-size: 9px;
-                font-weight: 700;
-                border-radius: 4px;
+                padding: 8px 16px;
+                font-size: 12px;
+                font-weight: 500;
+                border-radius: 8px;
+                min-width: 120px;
             }}
             #snoozeButton:hover {{
                 border-color: {primary};
@@ -360,10 +368,11 @@ class SystemNotification(QWidget):
                 border: 1px solid {primary};
                 color: {primary};
                 background: {surface};
-                padding: 2px 8px;
-                font-size: 9px;
-                font-weight: 700;
-                border-radius: 4px;
+                padding: 8px 16px;
+                font-size: 12px;
+                font-weight: 500;
+                border-radius: 8px;
+                min-width: 80px;
             }}
             #dismissButton:hover {{
                 background: {primary};
@@ -372,12 +381,12 @@ class SystemNotification(QWidget):
             #taskRow {{
                 background: {surface};
                 color: {text_main};
-                border: 1px solid {border};
-                border-radius: 4px;
-                padding: 6px 10px;
+                border: 1px solid {hairline};
+                border-radius: 8px;
+                padding: 10px 14px;
                 text-align: left;
-                font-size: 11px;
-                font-weight: 600;
+                font-size: 13px;
+                font-weight: 500;
             }}
             #taskRow:hover {{
                 border-color: {primary};
