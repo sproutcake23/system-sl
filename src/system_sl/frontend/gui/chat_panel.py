@@ -2688,17 +2688,15 @@ class ChatPanel(QWidget):
             'border-radius:999px; padding:6px 12px;'
             f'color:{t["sys_color_text_highlight"]};'
             'text-decoration:none; font-size:12px; font-weight:500;'
+            'margin-right:8px;'
         )
-        chips = "".join(
-            f'<a href="starter:{html.escape(prompt)}" style="{pill_style}">'
-            f"{html.escape(prompt)}</a>"
-            for prompt in starters
-        )
-        # Join with 8px gap using inline-block and margin
-        chips_html = '<span style="display:inline-block; margin-right:8px;">' + '</span><span style="display:inline-block; margin-right:8px;">'.join(
+        # Pills spaced 8px apart (the last pill's trailing margin is invisible
+        # inside the centered block).
+        pills = [
             f'<a href="starter:{html.escape(prompt)}" style="{pill_style}">{html.escape(prompt)}</a>'
             for prompt in starters
-        ) + '</span>'
+        ]
+        chips_html = "".join(pills)
         self.transcript.setHtml(
             '<div style="text-align:center; margin-top:48px;">'
             f'<div style="font-size:15px; font-weight:400; letter-spacing:0.3px; '
