@@ -1,22 +1,15 @@
-"""Settings preview of the Dynamic palette, with its wallpaper controls.
+"""Settings preview of the Dynamic palette, with its wallpaper control.
 
 Shown only in Dynamic mode: a caption, a row of colour swatches for the
-palette on screen so the player can see what was picked up, and:
-
-* Refresh from wallpaper: look at the wallpaper again now;
-* Choose wallpaper…: take colours from a picked image instead of the
-  detected wallpaper (for desktops where detection fails);
-* Use detected wallpaper: drop that choice.
+palette on screen so the player can see what was picked up, and
+Refresh from wallpaper to look at the wallpaper's colours again now.
 """
 
 from __future__ import annotations
 
-import os
-
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -45,7 +38,6 @@ SWATCHES = (
     ("sys_color_accent_data", "Data accent"),
 )
 
-IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.jxl *.avif *.heic *.heif)"
 SWATCH_SIZE = 22
 
 # Mini palette previews for the 4 mode cards (Dynamic uses live tokens).
@@ -173,25 +165,10 @@ class ThemePreview(QWidget):
         self.refresh_button.setIcon(get_icon("refresh"))
         self.refresh_button.setToolTip("Read the wallpaper's colours again now.")
         self.refresh_button.clicked.connect(self._manager.refresh_wallpaper)
-
-        self.choose_button = QPushButton("Choose wallpaper…")
-        self.choose_button.setToolTip(
-            "Take the colours from an image you pick instead of the detected "
-            "wallpaper. Useful when your desktop's wallpaper can't be detected."
-        )
-        self.choose_button.clicked.connect(self._choose_wallpaper)
-
-        self.detected_button = QPushButton("Use detected wallpaper")
-        self.detected_button.setToolTip("Go back to following your desktop wallpaper.")
-        self.detected_button.clicked.connect(
-            lambda: self._manager.set_wallpaper_override(None)
-        )
-
-        for button in (self.refresh_button, self.choose_button, self.detected_button):
-            button.setCursor(Qt.PointingHandCursor)
-            if button_height:
-                button.setFixedHeight(button_height)
-            root.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.refresh_button.setCursor(Qt.PointingHandCursor)
+        if button_height:
+            self.refresh_button.setFixedHeight(button_height)
+        root.addWidget(self.refresh_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
         manager.themeChanged.connect(self._paint)
         manager.modeChanged.connect(self._update_controls)
@@ -216,7 +193,6 @@ class ThemePreview(QWidget):
 
     def _update_controls(self, *_args) -> None:
         self.setVisible(self._manager.mode == "dynamic")
-        self.detected_button.setVisible(bool(self._manager.wallpaper_override))
         self._update_caption()
 
     def _update_caption(self) -> None:
@@ -226,12 +202,3 @@ class ThemePreview(QWidget):
             self.caption.setText("Colours from your wallpaper")
         # The full path is still available, just not shouting in red.
         self.caption.setToolTip(self._manager.palette_source)
-
-    def _choose_wallpaper(self) -> None:
-        current = self._manager.wallpaper_override
-        start = os.path.dirname(current) if current else os.path.expanduser("~/Pictures")
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Choose a wallpaper for Dynamic colours", start, IMAGE_FILTER
-        )
-        if path:
-            self._manager.set_wallpaper_override(path)

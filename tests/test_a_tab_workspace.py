@@ -289,7 +289,11 @@ def _check_test_activity_tab_survives_session_round_trip(main_win):
 
 
 def _check_test_settings_has_no_daily_intel_section(main_win):
-    """Daily Intel lives in its own tab; Settings does not duplicate it."""
+    """Daily Intel lives in its own tab; General settings does not duplicate it.
+
+    News preferences now have a dedicated Settings -> News tab, separate from
+    both the General page and the Daily Intel tab.
+    """
     page = main_win._general_settings_page
     headings = [
         label.text()
@@ -304,6 +308,12 @@ def _check_test_settings_has_no_daily_intel_section(main_win):
         "intel_reset_button",
     ):
         assert not hasattr(main_win, attr)
+    from system_sl.frontend.gui.settings_window import SettingsPane
+
+    main_win.open_settings(SettingsPane.NEWS_TAB)
+    pane = main_win.tab_workspace.get_page(SETTINGS)
+    assert pane.current_tab() == SettingsPane.NEWS_TAB
+    assert pane.tabs.tabText(SettingsPane.NEWS_TAB) == "News"
 
 
 def _check_test_context_menu_offers_reopen(main_win):
@@ -397,8 +407,9 @@ def _check_test_settings_tabs_are_scrollable(main_win):
     main_win.settings_button.click()
     pane = workspace.get_page(SETTINGS)
     areas = pane.findChildren(QScrollArea)
-    # General, LLM, Goals, Knowledge, Local Model, Notifications
-    assert len(areas) == 6
+    # General, LLM, Goals, Knowledge, Local Model, Notifications, News
+    # plus News' bounded source-list scroll
+    assert len(areas) == 8
     assert all(area.widgetResizable() for area in areas)
 
 

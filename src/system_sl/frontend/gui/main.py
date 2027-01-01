@@ -930,6 +930,9 @@ class MainWindow(QMainWindow):
             intel_page.tasks_requested.connect(self.open_tasks_window)
             intel_page.goals_requested.connect(self.open_goals_window)
             intel_page.settings_requested.connect(lambda: self.open_settings())
+            intel_page.news_settings_requested.connect(
+                lambda: self.open_settings(SettingsPane.NEWS_TAB)
+            )
             return intel_page
 
         if kind == ACTIVITY:
@@ -948,6 +951,7 @@ class MainWindow(QMainWindow):
             pane.engine_saved.connect(self._on_goals_changed)
             pane.knowledge_saved.connect(self._on_knowledge_saved)
             pane.notification_saved.connect(self._on_notification_saved)
+            pane.news_saved.connect(self._on_news_saved)
             pane.knowledge_run_requested.connect(self._on_knowledge_run_requested)
             pane.close_requested.connect(self._close_settings_tab)
             pane.set_llm_available(
@@ -990,6 +994,12 @@ class MainWindow(QMainWindow):
                     controller.timer.setInterval(desired_ms)
         elif controller is not None:
             self._stop_notifier()
+
+    def _on_news_saved(self) -> None:
+        """News preferences saved in Settings: refresh the Intel tab if open."""
+        intel = self.intel_window
+        if intel is not None:
+            intel.on_preferences_applied()
 
     def _on_chat_busy_changed(self, _busy: bool) -> None:
         busy = any(p.is_busy() for p in self._all_chat_panels())

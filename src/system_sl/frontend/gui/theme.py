@@ -772,7 +772,6 @@ QTabWidget#mainTabs > QTabBar::tab:selected {{
        no double hairline; the tab's -1px bottom margin tucks its background
        over the join. */
     border-bottom: none;
-    border-top: 1px solid {t['sys_color_accent_cta']}; /* clean 1px hairline */
     color: {t['sys_color_text_main']};
     font-weight: 600;
 }}
@@ -1684,18 +1683,18 @@ QPushButton#sidebarNav:hover {{
     background-color: {t['sys_color_surface_hover']};
     color: {t['sys_color_text_main']};
 }}
-/* Active nav pill: uniform 8px radius on every corner with a uniform 1px
-   accent outline. A squared-off 3px border-left combined with an asymmetric
-   "0px 8px 8px 0px" radius made the left corners collide with the border arc
-   (and clipped against the rail's own 14px corners) — a uniform radius and
-   border width render a clean pill in both rail states. */
+/* Active nav pill: uniform radius and a transparent 1px border so the
+   translucent fill reads as a clean pill with no outline (and no geometry
+   shift). A squared-off 3px border-left combined with an asymmetric
+   "0px 8px 8px 0px" radius previously made the left corners collide with
+   the border arc. */
 QPushButton#sidebarNav:checked {{
     background-color: {t['sys_color_primary_soft']};
-    border: 1px solid {t['sys_color_accent_cta']};
+    border: 1px solid transparent;
     border-radius: {t['radius_sm']};
     color: {t['sys_color_text_main']};
 }}
-QPushButton#sidebarNav:focus {{
+QPushButton#sidebarNav:focus:unchecked {{
     border: 1px solid {t['sys_color_accent_data']};
 }}
 QPushButton#themeQuick {{

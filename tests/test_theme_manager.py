@@ -338,7 +338,9 @@ def test_preview_follows_the_palette_and_mode(manager):
     manager.modeChanged.emit("dynamic")
     assert not preview.isHidden()
     assert preview.caption.text() == "Colours from your wallpaper"
-    assert preview.detected_button.isHidden()  # no chosen wallpaper yet
+    assert not hasattr(preview, "choose_button")
+    assert not hasattr(preview, "detected_button")
+    assert preview.refresh_button.text() == "Refresh from wallpaper"
     preview.deleteLater()
 
 

@@ -1,8 +1,8 @@
 """Daily Intel window for THE SYSTEM.
 
-Aether-styled, card-based briefing with three sections, feedback controls and
-a preferences dialog. All external article text is rendered as plain text and
-never interpreted as HTML.
+Aether-styled, card-based briefing with sections, feedback controls and an
+embeddable News preferences page. All external article text is rendered as
+plain text and never interpreted as HTML.
 """
 
 from __future__ import annotations
@@ -421,19 +421,20 @@ class SourceEditorDialog(QDialog):
         )
 
 
-class IntelPreferencesDialog(QDialog):
-    """Enable/disable, topics, sources and reset for Daily Intel."""
+class IntelPreferencesPage(QWidget):
+    """Embeddable News settings page: enable/disable, topics, sources and reset."""
 
-    def __init__(self, service: BriefingService, parent=None) -> None:
+    preferences_changed = Signal()
+
+    def __init__(self, service: BriefingService | None = None, parent=None) -> None:
         super().__init__(parent)
-        self.service = service
-        self.setWindowTitle("Daily Intel Preferences")
-        self.setMinimumSize(680, 600)
+        self.service = service or get_intel_service()
         self._topic_checks: dict[str, QCheckBox] = {}
         self._source_checks: dict[str, QCheckBox] = {}
-        self._closed = False
+        self._shutdown = False
 
         root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
 
         intro = _label(
@@ -535,24 +536,30 @@ class IntelPreferencesDialog(QDialog):
         source_scroll = QScrollArea()
         source_scroll.setWidgetResizable(True)
         source_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        source_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Bounded so the Settings scroll area owns page-level scrolling.
+        source_scroll.setMinimumHeight(140)
+        source_scroll.setMaximumHeight(280)
         source_widget = QWidget()
         self._source_layout = QVBoxLayout(source_widget)
         self._source_layout.setContentsMargins(0, 0, 0, 0)
         self._source_layout.setSpacing(4)
         self._rebuild_sources()
         source_scroll.setWidget(source_widget)
-        root.addWidget(source_scroll, stretch=1)
+        root.addWidget(source_scroll)
 
+        actions = QHBoxLayout()
+        self.save_button = QPushButton("Save")
+        self.save_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_button.clicked.connect(self._save)
+        actions.addWidget(self.save_button)
         reset_button = QPushButton("Reset News Preferences")
         reset_button.clicked.connect(self._reset_preferences)
-        root.addWidget(reset_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        actions.addWidget(reset_button)
+        actions.addStretch(1)
+        root.addLayout(actions)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
-
-        self._reload()
+        self.reload()
 
     def _rebuild_sources(self) -> None:
         """Repaint the source rows from the current registry and health data."""
@@ -630,16 +637,21 @@ class IntelPreferencesDialog(QDialog):
             self._rebuild_sources()
             self._reload()
 
-    def done(self, result: int) -> None:
-        self._closed = True
-        super().done(result)
+    def shutdown(self) -> None:
+        """Ignore late results from background Suggest/Pick callbacks."""
+        self._shutdown = True
+
+    def reload(self) -> None:
+        """Refresh controls and the source list from current config/registry."""
+        self._reload()
+        self._rebuild_sources()
 
     def _pick_goal_sources(self) -> None:
         self._pick_button.setEnabled(False)
         self._pick_button.setText("Picking…")
 
         def _done(plan) -> None:
-            if self._closed:
+            if self._shutdown:
                 return
             self._pick_button.setEnabled(True)
             self._pick_button.setText("Pick sources from goals")
@@ -656,7 +668,7 @@ class IntelPreferencesDialog(QDialog):
             self._reload()
 
         def _fail(error: str) -> None:
-            if self._closed:
+            if self._shutdown:
                 return
             self._pick_button.setEnabled(True)
             self._pick_button.setText("Pick sources from goals")
@@ -683,7 +695,7 @@ class IntelPreferencesDialog(QDialog):
             return result["payload"]
 
         def _done(payload) -> None:
-            if self._closed:
+            if self._shutdown:
                 return
             self._suggest_button.setEnabled(True)
             self._suggest_button.setText("Suggest")
@@ -700,7 +712,7 @@ class IntelPreferencesDialog(QDialog):
             self._reload()
 
         def _fail(error: str) -> None:
-            if self._closed:
+            if self._shutdown:
                 return
             self._suggest_button.setEnabled(True)
             self._suggest_button.setText("Suggest")
@@ -769,7 +781,13 @@ class IntelPreferencesDialog(QDialog):
         )
         for source_id, check in self._source_checks.items():
             self.service.set_source_enabled(source_id, check.isChecked())
-        self.accept()
+        show_toast(
+            self.window() or self,
+            "News preferences saved.",
+            level="success",
+            title="News",
+        )
+        self.preferences_changed.emit()
 
     def _reset_preferences(self) -> None:
         answer = QMessageBox.question(
@@ -782,7 +800,7 @@ class IntelPreferencesDialog(QDialog):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.service.reset_preferences()
-            self._reload()
+            self.reload()
 
 
 class DailyIntelWindow(QWidget):
@@ -791,6 +809,7 @@ class DailyIntelWindow(QWidget):
     tasks_requested = Signal()
     goals_requested = Signal()
     settings_requested = Signal()
+    news_settings_requested = Signal()
     enabled_changed = Signal(bool)
 
     def __init__(self, service: BriefingService | None = None, parent=None) -> None:
@@ -916,7 +935,6 @@ class DailyIntelWindow(QWidget):
         self.enable_button.setObjectName("intelEnablePrimary")
         self.enable_button.setIcon(get_icon("success"))
         self.enable_button.setCursor(Qt.PointingHandCursor)
-        self.enable_button.setIcon(get_icon("success"))
         self.enable_button.clicked.connect(self._enable_daily_intel)
         self.state_preferences_button = QPushButton(_button_text("Sources & Topics"))
         self.state_preferences_button.setObjectName("intelAction")
@@ -974,6 +992,7 @@ class DailyIntelWindow(QWidget):
 
     def _show_loading(self) -> None:
         self.warning_label.setVisible(False)
+        self.state_card.setVisible(True)
         self.state_label.setText("Consulting trusted sources and preparing your briefing…")
         self.state_label.setVisible(True)
         self.progress.setVisible(True)
@@ -985,6 +1004,7 @@ class DailyIntelWindow(QWidget):
         self._clear_content()
         self.progress.setVisible(False)
         self.warning_label.setVisible(False)
+        self.state_card.setVisible(True)
         self.state_label.setText(
             "Daily Intel is turned off. Enable it to receive a daily briefing from trusted sources."
         )
@@ -997,6 +1017,7 @@ class DailyIntelWindow(QWidget):
     def _show_empty(self, message: str) -> None:
         self._clear_content()
         self.progress.setVisible(False)
+        self.state_card.setVisible(True)
         self.state_label.setText(message)
         self.state_label.setVisible(True)
         self._set_state_buttons(retry=True, enable=False, preferences=True)
@@ -1004,6 +1025,7 @@ class DailyIntelWindow(QWidget):
 
     def _show_error(self, message: str) -> None:
         self.progress.setVisible(False)
+        self.state_card.setVisible(True)
         self.state_label.setText(f"Daily Intel could not be prepared. {message}")
         self.state_label.setVisible(True)
         self._set_state_buttons(retry=True, enable=False, preferences=True)
@@ -1062,6 +1084,7 @@ class DailyIntelWindow(QWidget):
 
         self._clear_content()
         self.progress.setVisible(False)
+        self.state_card.setVisible(False)
         self.state_label.setVisible(False)
         self.state_actions.setVisible(False)
         self.scroll.setVisible(True)
@@ -1270,17 +1293,18 @@ class DailyIntelWindow(QWidget):
             self._render(self._briefing)
 
     def _open_preferences(self) -> None:
-        # Parent to the top-level window: when embedded in a tab, a dialog
-        # owned by the page could be hidden behind another tab.
-        dialog = IntelPreferencesDialog(self.service, self.window() or self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._refresh_topic_chips()
-            if not self.service.get_config().get("enabled", False):
-                self._show_disabled()
-                self.enabled_changed.emit(False)
-                return
-            self.enabled_changed.emit(True)
-            self._start_refresh(force=True, allow_network=True)
+        """Navigate to Settings → News instead of opening a modal dialog."""
+        self.news_settings_requested.emit()
+
+    def on_preferences_applied(self) -> None:
+        """React to a save in the News settings tab."""
+        self._refresh_topic_chips()
+        if not self.service.get_config().get("enabled", False):
+            self._show_disabled()
+            self.enabled_changed.emit(False)
+            return
+        self.enabled_changed.emit(True)
+        self._start_refresh(force=True, allow_network=True)
 
     def _on_add_quest(self, title: str) -> None:
         """Add an article as a quest, only after explicit confirmation."""

@@ -44,12 +44,14 @@ class SettingsPane(QWidget):
     KNOWLEDGE_TAB = 3
     LOCAL_MODEL_TAB = 4
     NOTIFICATION_TAB = 5
+    NEWS_TAB = 6
 
     llm_saved = Signal()
     engine_saved = Signal()
     knowledge_saved = Signal()
     local_model_saved = Signal()
     notification_saved = Signal()
+    news_saved = Signal()
     knowledge_run_requested = Signal()
     close_requested = Signal()
 
@@ -78,6 +80,13 @@ class SettingsPane(QWidget):
         self.notification_page = NotificationSettingsPage()
         self.notification_page.saved.connect(self.notification_saved)
 
+        # Imported lazily: intel_window pulls the whole intel/feed stack, which
+        # main.py deliberately avoids at startup.
+        from system_sl.frontend.gui.intel_window import IntelPreferencesPage
+
+        self.news_page = IntelPreferencesPage()
+        self.news_page.preferences_changed.connect(self.news_saved)
+
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)
         self.tabs.addTab(general_tab, "General")
@@ -86,6 +95,7 @@ class SettingsPane(QWidget):
         self.tabs.addTab(_scrollable(self.knowledge_page), "Knowledge")
         self.tabs.addTab(_scrollable(self.local_model_page), "Local Model")
         self.tabs.addTab(_scrollable(self.notification_page), "Notifications")
+        self.tabs.addTab(_scrollable(self.news_page), "News")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -105,6 +115,7 @@ class SettingsPane(QWidget):
         self.engine_page.reload()
         self.knowledge_page.reload()
         self.local_model_page.reload()
+        self.news_page.reload()
         self.tabs.setCurrentIndex(index)
 
     def select_llm_preset(self, preset_key: str) -> None:
@@ -126,6 +137,7 @@ class SettingsPane(QWidget):
     def shutdown_threads(self) -> None:
         """Abandon any background model fetch when the pane is closed."""
         self.llm_page.shutdown_threads()
+        self.news_page.shutdown()
 
 
 class AppSettingsDialog(QDialog):
@@ -137,12 +149,14 @@ class AppSettingsDialog(QDialog):
     KNOWLEDGE_TAB = SettingsPane.KNOWLEDGE_TAB
     LOCAL_MODEL_TAB = SettingsPane.LOCAL_MODEL_TAB
     NOTIFICATION_TAB = SettingsPane.NOTIFICATION_TAB
+    NEWS_TAB = SettingsPane.NEWS_TAB
 
     llm_saved = Signal()
     engine_saved = Signal()
     knowledge_saved = Signal()
     local_model_saved = Signal()
     notification_saved = Signal()
+    news_saved = Signal()
     knowledge_run_requested = Signal()
 
     def __init__(self, general_page: QWidget, parent: Optional[QWidget] = None):
@@ -156,6 +170,7 @@ class AppSettingsDialog(QDialog):
         self.pane.knowledge_saved.connect(self.knowledge_saved)
         self.pane.local_model_saved.connect(self.local_model_saved)
         self.pane.notification_saved.connect(self.notification_saved)
+        self.pane.news_saved.connect(self.news_saved)
         self.pane.knowledge_run_requested.connect(self.knowledge_run_requested)
 
         close_box = QDialogButtonBox(QDialogButtonBox.Close)

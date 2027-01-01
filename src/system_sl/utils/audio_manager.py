@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QUrl, QEventLoop, QTimer, QtMsgType, qInstallMessageHandler
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from system_sl.utils.json_client import load_data, save_data
-from system_sl.utils.paths import get_tasks_file_path, get_sounds_dir
+from system_sl.utils.paths import get_system_data_path, get_tasks_file_path, get_sounds_dir
 
 def _silent_qt_message_handler(mode, context, message):
     if mode in (QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
@@ -101,45 +101,50 @@ def check_audio_duration(file_path: str) -> int:
 
     return player.duration()
 
-def set_sound_setting(file_path: str):
-    """Save notification sound setting with portable path.
-    
-    If the sound is from the bundled assets, save just the filename.
-    If it's a custom sound, copy it to user sounds dir and save the filename.
-    """
-    data = load_data(_settings_file())
-    user_sounds_dir = get_sounds_dir()
-    os.makedirs(user_sounds_dir, exist_ok=True)
-    
-    # Get the bundled sounds directory for comparison
-    bundled_sounds_dirs = []
+def _known_sounds_dirs() -> list[Path]:
+    """All directories that can legitimately hold a selectable sound."""
+    dirs: list[Path] = [Path(get_tasks_file_path("sounds")), Path(get_sounds_dir())]
+    system_data = get_system_data_path()
+    if system_data:
+        dirs.append(system_data / "sounds")
     if getattr(sys, "frozen", False):
         bundle_dir = Path(sys._MEIPASS)
-        for pkg_sounds in (
+        dirs.extend((
+            bundle_dir / "_internal" / "assets" / "sounds",
             bundle_dir / "assets" / "sounds",
             bundle_dir / "system_sl" / "assets" / "sounds",
-        ):
-            if pkg_sounds.exists():
-                bundled_sounds_dirs.append(pkg_sounds)
+        ))
     else:
-        pkg_dir = Path(__file__).parent.parent
-        pkg_sounds = pkg_dir / "assets" / "sounds"
-        if pkg_sounds.exists():
-            bundled_sounds_dirs.append(pkg_sounds)
-    
-    file_path = Path(file_path).resolve()
-    filename = file_path.name
-    
-    # Check if the file is from a bundled sounds directory
-    is_bundled = any(file_path.is_relative_to(b) for b in bundled_sounds_dirs)
-    
-    if is_bundled:
-        # Save just the filename for bundled sounds
+        dirs.append(Path(__file__).parent.parent / "assets" / "sounds")
+    # Deduplicate while preserving order.
+    return list(dict.fromkeys(dirs))
+
+
+def set_sound_setting(file_path: str):
+    """Save a notification sound using a portable filename.
+
+    Sounds already living in a known sounds directory (active, user, system or
+    bundled) are stored by filename without copying or renaming. External files
+    are copied into the writable user sounds directory first.
+    """
+    data = load_data(_settings_file())
+    user_sounds_dir = Path(get_tasks_file_path("sounds"))
+    user_sounds_dir.mkdir(parents=True, exist_ok=True)
+
+    source = Path(file_path)
+    if not source.is_absolute() and not source.parent.name:
+        # Bare filename: resolve against the active sounds directory.
+        source = Path(get_sounds_dir()) / source
+    source = source.resolve()
+    filename = source.name
+
+    known_dirs = [d.resolve() for d in _known_sounds_dirs()]
+    if any(source.is_relative_to(d) for d in known_dirs):
+        # Already installed in a known sounds directory; keep its name as-is.
         data["notification_sound"] = filename
     else:
-        # Copy custom sound to user directory and save filename
+        # External custom sound: copy into the writable user sounds directory.
         dest = user_sounds_dir / filename
-        # Handle filename collisions
         counter = 1
         stem = dest.stem
         suffix = dest.suffix
@@ -147,9 +152,9 @@ def set_sound_setting(file_path: str):
             dest = user_sounds_dir / f"{stem}_{counter}{suffix}"
             counter += 1
             filename = dest.name
-        shutil.copy2(file_path, dest)
+        shutil.copy2(source, dest)
         data["notification_sound"] = filename
-    
+
     save_data(_settings_file(), data)
 
 def list_available_sounds() -> list[str]:

@@ -141,7 +141,7 @@ class NotificationSettingsPage(QWidget):
         # Connect signals
         self.enabled_check.toggled.connect(self._on_enabled_changed)
         self.interval_spin.valueChanged.connect(self._on_interval_changed)
-        self.sound_combo.currentTextChanged.connect(self._on_sound_changed)
+        self.sound_combo.currentIndexChanged.connect(self._on_sound_changed)
         self.autostart_check.toggled.connect(self._on_autostart_changed)
         self.default_snooze_combo.currentIndexChanged.connect(self._on_default_snooze_changed)
 
@@ -176,8 +176,11 @@ class NotificationSettingsPage(QWidget):
         save_notification_interval_minutes(minutes)
         self.saved.emit()
 
-    def _on_sound_changed(self, sound_name: str):
-        set_sound_setting(sound_name)
+    def _on_sound_changed(self, index: int):
+        sound_path = self.sound_combo.itemData(index)
+        if not sound_path:
+            return
+        set_sound_setting(sound_path)
         self.saved.emit()
 
     def _on_autostart_changed(self, enabled: bool):
