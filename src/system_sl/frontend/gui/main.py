@@ -464,24 +464,50 @@ class MainWindow(QMainWindow):
         self.tab_workspace = TabWorkspace(self._create_tab_page, self)
         self.tab_workspace.tabs.currentChanged.connect(self._sync_sidebar_active)
         self._sync_sidebar_active()
-        # Persistent Hide/Show Agent toggle: a real corner widget on the tab
-        # widget, so it stays visible at the true top-right of the window even
-        # when the dock itself is hidden or the window is at its 700px minimum.
-        self.dock_corner_toggle = QPushButton("Hide Agent")
-        self.dock_corner_toggle.setObjectName("dockToggle")
-        self.dock_corner_toggle.setIcon(get_icon("agent"))
-        self.dock_corner_toggle.setFixedHeight(28)
+        # Single persistent Hide/Show Agent toggle: a square icon-only corner
+        # widget styled like the left sidebar toggle, pinned to the true
+        # top-right of the tab bar even when the dock itself is hidden.
+        self.dock_corner_toggle = QPushButton()
+        self.dock_corner_toggle.setObjectName("sidebarToggle")
+        self.dock_corner_toggle.setFixedSize(SIDEBAR_BUTTON_SIZE, SIDEBAR_BUTTON_SIZE)
         self.dock_corner_toggle.setCursor(Qt.PointingHandCursor)
-        self.dock_corner_toggle.setToolTip("Hide Agent")
-        self.dock_corner_toggle.setAccessibleName("Hide Agent")
         self.dock_corner_toggle.clicked.connect(self._on_dock_toggle_clicked)
+        # The Tasks page's Low-Energy toggle lives in the same corner row as
+        # the Agent toggle so the two controls share one vertical center.
+        self.low_energy_corner_button = QPushButton()
+        self.low_energy_corner_button.setIcon(get_icon("energy"))
+        self.low_energy_corner_button.setCheckable(True)
+        self.low_energy_corner_button.setCursor(Qt.PointingHandCursor)
+        self.low_energy_corner_button.setStyleSheet(
+            "QPushButton { background: transparent; border: 1px solid #333333; "
+            "color: #aaaaaa; padding: 2px 8px; font-size: 11px; }"
+            "QPushButton:checked { border-color: #ffd700; color: #ffd700; }"
+        )
+        self.low_energy_corner_button.setVisible(False)
+        self.dock_corner_container = QWidget()
+        self.dock_corner_container.setMinimumHeight(SIDEBAR_BUTTON_SIZE)
+        self.dock_corner_layout = QHBoxLayout(self.dock_corner_container)
+        self.dock_corner_layout.setContentsMargins(0, 0, 12, 0)
+        self.dock_corner_layout.setSpacing(8)
+        self.dock_corner_layout.addWidget(
+            self.low_energy_corner_button, 0, Qt.AlignmentFlag.AlignVCenter
+        )
+        self.dock_corner_layout.addWidget(
+            self.dock_corner_toggle, 0, Qt.AlignmentFlag.AlignVCenter
+        )
+        self.tab_workspace.tabs.tabBar().setMinimumHeight(SIDEBAR_BUTTON_SIZE)
         self.tab_workspace.tabs.setCornerWidget(
-            self.dock_corner_toggle, Qt.Corner.TopRightCorner
+            self.dock_corner_container, Qt.Corner.TopRightCorner
         )
         # setCornerWidget reparents into the tab widget's layout, which hides
-        # the widget — show it again right after mounting so it is always
+        # the container — show it again right after mounting so it is always
         # visible, dock collapsed or not.
+        self.dock_corner_container.show()
         self.dock_corner_toggle.show()
+        self.tab_workspace.tabs.currentChanged.connect(self._sync_corner_controls)
+        self.tab_workspace.tab_created.connect(self._sync_corner_controls)
+        self.tab_workspace.tab_closed.connect(self._sync_corner_controls)
+        self._sync_corner_controls()
         self.agent_dock_panel = self._create_tab_page(AGENT)
         self.agent_dock_panel.setObjectName("agentDockPanel")
         self.agent_dock_panel.set_docked(True)
@@ -496,33 +522,15 @@ class MainWindow(QMainWindow):
 
         self.agent_dock = QFrame()
         self.agent_dock.setObjectName("agentDock")
-        self.agent_dock.setMinimumWidth(280)
-        self.agent_dock.setMaximumWidth(440)
+        self.agent_dock.setMinimumWidth(240)
         dock_layout = QVBoxLayout(self.agent_dock)
         dock_layout.setContentsMargins(0, 0, 0, 0)
         dock_layout.setSpacing(0)
-
-        # Minimal dock header: only the in-dock toggle button
-        dock_header = QFrame()
-        dock_header.setObjectName("chatCommandBar")
-        dock_header_layout = QHBoxLayout(dock_header)
-        dock_header_layout.setContentsMargins(10, 4, 10, 4)
-        dock_header_layout.setSpacing(6)
-        dock_header_layout.addStretch(1)
-        self.dock_toggle = QPushButton("Hide Agent")
-        self.dock_toggle.setObjectName("dockToggle")
-        self.dock_toggle.setIcon(get_icon("agent"))
-        self.dock_toggle.setFixedHeight(28)
-        self.dock_toggle.setToolTip("Hide Agent")
-        self.dock_toggle.setAccessibleName("Hide Agent")
-        self.dock_toggle.clicked.connect(self._on_dock_toggle_clicked)
-        dock_header_layout.addWidget(self.dock_toggle)
-        dock_layout.addWidget(dock_header)
         dock_layout.addWidget(self.agent_dock_panel, stretch=1)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, main_container)
         self.splitter.setObjectName("mainSplitter")
-        self.splitter.setHandleWidth(5)
+        self.splitter.setHandleWidth(8)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self.tab_workspace)
         self.splitter.addWidget(self.agent_dock)
@@ -900,7 +908,10 @@ class MainWindow(QMainWindow):
         if kind == TASKS:
             from system_sl.frontend.gui.popup_windows import TasksWindow
 
-            tasks_page = TasksWindow(parent=self)
+            tasks_page = TasksWindow(
+                parent=self,
+                low_energy_button=self.low_energy_corner_button,
+            )
             tasks_page.tasks_changed.connect(self._focus_tasks_tab)
             tasks_page.goals_changed.connect(self._on_goals_changed)
             return tasks_page
@@ -1054,36 +1065,39 @@ class MainWindow(QMainWindow):
 
     # ----- Agent dock visibility -----
 
-    def _dock_toggle_buttons(self) -> list[QPushButton]:
-        """Both Hide/Show Agent buttons: the persistent corner widget and the
-        button inside the dock itself. Tolerates being called while the window
-        is still being built."""
-        buttons = []
-        for attr in ("dock_corner_toggle", "dock_toggle"):
-            button = getattr(self, attr, None)
-            if isinstance(button, QPushButton):
-                buttons.append(button)
-        return buttons
-
     def _sync_dock_toggle_chrome(self, visible: bool) -> None:
-        """Match both toggle buttons to the dock's visibility."""
+        """Match the single corner toggle to the dock's visibility."""
+        button = getattr(self, "dock_corner_toggle", None)
+        if not isinstance(button, QPushButton):
+            return
         label = "Hide Agent" if visible else "Show Agent"
-        icon = get_icon("agent")
-        for button in self._dock_toggle_buttons():
-            button.setText(label)
-            button.setIcon(icon)
-            button.setToolTip(label)
-            button.setAccessibleName(label)
-            # The corner widget must stay pinned in the chrome even while the
-            # dock itself is hidden; never let a reparent/layout change hide it.
-            if button is getattr(self, "dock_corner_toggle", None):
-                button.show()
+        # Mirror the left sidebar's chevrons: » collapses the right-hand dock,
+        # « expands it back into the window.
+        icon_name = "sidebar_expand" if visible else "sidebar_collapse"
+        button.setText("")
+        button.setIcon(get_icon(icon_name))
+        button.setToolTip(label)
+        button.setAccessibleName(label)
+        # The corner widget must stay pinned in the chrome even while the
+        # dock itself is hidden; never let a reparent/layout change hide it.
+        button.show()
 
     def _on_dock_toggle_clicked(self, *_args) -> None:
-        """Flip the dock from either the corner button or the in-dock button."""
+        """Flip the dock from the single top-right toggle."""
         if not hasattr(self, "agent_dock"):
             return
         self._set_dock_visible(self.agent_dock.isHidden(), user_action=True)
+
+    def _sync_corner_controls(self, *_args) -> None:
+        """Show the Low-Energy pill in the corner row only on the Tasks tab."""
+        page = self.tab_workspace.tabs.currentWidget()
+        is_tasks = (
+            page is not None
+            and not getattr(page, "is_placeholder", False)
+            and getattr(page, "low_energy_button", None)
+            is self.low_energy_corner_button
+        )
+        self.low_energy_corner_button.setVisible(is_tasks)
 
     def _set_dock_visible(self, visible: bool, *, user_action: bool) -> None:
         """The single place that mutates Agent-dock visibility.

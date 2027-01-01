@@ -129,8 +129,14 @@ class ActivityWindow(QWidget):
         super().__init__(parent)
         self.setObjectName("activityRoot")
         self.setWindowTitle("Activity")
-        self.setMinimumSize(960, 640)
-        self.resize(1120, 780)
+        if parent is None:
+            # A standalone window keeps its comfortable size; an embedded tab
+            # must not force the whole main window (and the Agent dock's
+            # splitter share) to be this wide.
+            self.setMinimumSize(960, 640)
+            self.resize(1120, 780)
+        else:
+            self.setMinimumSize(560, 420)
 
         self._tokens = get_current_theme_tokens()
         self._dark = (

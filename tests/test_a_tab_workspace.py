@@ -169,21 +169,25 @@ def _check_test_main_window_new_tab_shortcuts_and_shutdown(main_win):
     first = main_win.agent_dock_panel
     corner = workspace.tabs.cornerWidget(Qt.Corner.TopRightCorner)
     assert corner is not None
+    assert corner is main_win.dock_corner_container
+    toggle = main_win.dock_corner_toggle
     # No recently closed tabs: + focuses the Agent dock
     workspace._recently_closed.clear()
     main_win._new_agent_tab()
     assert not main_win.agent_dock.isHidden()
     assert main_win.agent_dock_panel.input_box.isEnabled()
     assert main_win.agent_dock_panel is first
-    # Both toggles read "Hide Agent" while the dock is visible.
-    assert corner.text() == "Hide Agent"
-    assert main_win.dock_toggle.text() == "Hide Agent"
+    # The single icon-only corner toggle shows "Hide Agent" while visible.
+    assert toggle.text() == ""
+    assert toggle.toolTip() == "Hide Agent"
+    assert toggle.accessibleName() == "Hide Agent"
+    assert not hasattr(main_win, "dock_toggle")
 
     main_win._close_current_tab()
     assert main_win.agent_dock.isHidden()
     # The persistent corner toggle keeps offering to show the dock again.
-    assert corner.text() == "Show Agent"
-    assert main_win.dock_toggle.text() == "Show Agent"
+    assert toggle.toolTip() == "Show Agent"
+    assert toggle.accessibleName() == "Show Agent"
 
     # The single visibility helper persisted the user's collapse.
     assert main_win.settings.value("agent_dock_collapsed", False, type=bool) is True
@@ -209,11 +213,17 @@ def _check_test_inline_add_button_creates_agent_tab(main_win):
     assert all(
         workspace._record_at(i).kind != AGENT for i in range(workspace.count())
     )
-    # The top-right corner now holds the persistent Hide/Show Agent toggle.
+    # The top-right corner holds the only Hide/Show Agent toggle, styled like
+    # the left sidebar's square icon-only collapse button.
     corner = workspace.tabs.cornerWidget(Qt.Corner.TopRightCorner)
-    assert isinstance(corner, QPushButton)
-    assert corner.objectName() == "dockToggle"
-    assert corner.text() in ("Hide Agent", "Show Agent")
+    assert corner is main_win.dock_corner_container
+    toggle = main_win.dock_corner_toggle
+    assert isinstance(toggle, QPushButton)
+    assert toggle.objectName() == "sidebarToggle"
+    assert toggle.text() == ""
+    assert toggle.toolTip() in ("Hide Agent", "Show Agent")
+    assert not toggle.icon().isNull()
+    assert main_win.findChildren(QPushButton, "dockToggle") == []
 
 
 def _check_test_detach_and_reattach_tab(main_win):
@@ -609,3 +619,54 @@ def test_clean_aw_url_checks_scheme_and_host():
     assert _clean_aw_url("https://aw.example.com") == "https://aw.example.com"
     for bad in ("", "127.0.0.1:5600", "http://", "ftp://aw.example.com", "javascript:alert(1)"):
         assert _clean_aw_url(bad) is None
+
+
+def test_agent_dock_is_freely_resizable_and_chat_bar_has_no_agent_label(main_win):
+    """The Agent dock can be dragged far left; its top bar drops the 'Agent' text."""
+    assert main_win.agent_dock.minimumWidth() == 240
+    assert main_win.agent_dock.maximumWidth() > 2000
+    assert main_win.splitter.handleWidth() >= 8
+    assert not hasattr(main_win.agent_dock_panel, "dock_title")
+    assert main_win.agent_dock_panel.model_combo is not None
+
+
+def test_tasks_window_has_only_one_add_bar(main_win):
+    """The redundant top composer (#domain etc.) is gone; the bottom bar remains."""
+    workspace = _workspace(main_win)
+    tasks_page = workspace.open_or_focus(TASKS)
+    assert not hasattr(tasks_page, "composer_bar")
+    assert not hasattr(tasks_page, "top_domain_input")
+    assert not hasattr(tasks_page, "_on_add_from_top")
+    assert not tasks_page.bottom_bar.isHidden()
+    assert tasks_page.title_input is not None
+
+
+def test_tasks_energy_and_agent_toggles_align_vertically(main_win):
+    workspace = _workspace(main_win)
+    main_win.resize(1400, 800)
+    main_win.show()
+    QApplication.processEvents()
+
+    agent_toggle = main_win.dock_corner_toggle
+    default_agent_y = agent_toggle.mapTo(main_win, agent_toggle.rect().center()).y()
+    tasks_page = workspace.open_or_focus(TASKS)
+    QApplication.processEvents()
+
+    agent_center = agent_toggle.mapTo(main_win, agent_toggle.rect().center())
+    energy_button = tasks_page.low_energy_button
+    assert energy_button is main_win.low_energy_corner_button
+    assert not energy_button.isHidden()
+    energy_center = energy_button.mapTo(
+        main_win, energy_button.rect().center()
+    )
+    agent_left = agent_toggle.mapTo(main_win, QPoint(0, 0)).x()
+    energy_right = energy_button.mapTo(
+        main_win, QPoint(energy_button.width(), 0)
+    ).x()
+    assert abs(agent_center.y() - energy_center.y()) <= 2
+    assert energy_right < agent_left
+
+    workspace.tabs.setCurrentIndex(0)
+    QApplication.processEvents()
+    assert energy_button.isHidden()
+    assert agent_toggle.mapTo(main_win, agent_toggle.rect().center()).y() == default_agent_y

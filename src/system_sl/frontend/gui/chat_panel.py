@@ -1626,16 +1626,13 @@ class ChatPanel(QWidget):
         header.setContentsMargins(8, 4, 8, 4)
         header.setSpacing(6)
 
-        # Left: status dot + "Agent" + model combo (elided, stretch)
+        # Left: status dot + model combo (elided, stretch)
         self.dock_status_dot = QLabel()
         self.dock_status_dot.setFixedSize(8, 8)
         self.dock_status_dot.setStyleSheet(
             "background-color: rgba(72, 228, 255, 0.9); border-radius: 4px;"
         )
         header.addWidget(self.dock_status_dot)
-        self.dock_title = QLabel("Agent")
-        self.dock_title.setStyleSheet("font-weight: 600; font-size: 12px;")
-        header.addWidget(self.dock_title)
 
         self.model_combo = QComboBox()
         self.model_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)

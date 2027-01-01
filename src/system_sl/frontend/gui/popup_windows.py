@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QStyle,
@@ -307,9 +308,6 @@ class _TaskRowDelegate(QStyledItemDelegate):
         self._on_convert_to_goal = on_convert_to_goal
         self._goal_rects: dict[int, QRect] = {}
 
-    def set_summary(self, text: str) -> None:
-        self.summary_label.setText(text)
-
     def set_rank_chip_width(self, width: int) -> None:
         self._rank_chip_width = width
 
@@ -339,6 +337,14 @@ class _TaskRowDelegate(QStyledItemDelegate):
         return "sys_color_text_secondary", "sys_color_disabled_surface"
 
     @staticmethod
+    def _deadline_pill_width(text: str, tokens: dict, done: bool, font: QFont, max_width: int = 130) -> tuple[int, str]:
+        """Return ``(width, elided_label)`` for a compact deadline pill."""
+        ink_key, _ = _TaskRowDelegate._deadline_state(text, done)
+        fm = QFontMetrics(font)
+        label = fm.elidedText(text, Qt.TextElideMode.ElideRight, max(0, max_width))
+        return 24 + fm.horizontalAdvance(label), label
+
+    @staticmethod
     def _draw_deadline_pill(
         painter,
         right_x: int,
@@ -347,14 +353,15 @@ class _TaskRowDelegate(QStyledItemDelegate):
         tokens: dict,
         done: bool,
         font: QFont,
+        max_width: int = 130,
     ) -> int:
         """Draw a compact clock/timer pill; returns its width."""
         ink_key, fill_key = _TaskRowDelegate._deadline_state(text, done)
         ink = QColor(tokens[ink_key])
         fill = QColor(tokens[fill_key])
-        fm = QFontMetrics(font)
-        label = fm.elidedText(text, Qt.TextElideMode.ElideRight, 130)
-        width = 24 + fm.horizontalAdvance(label)
+        width, label = _TaskRowDelegate._deadline_pill_width(
+            text, tokens, done, font, max_width
+        )
         pill = QRect(right_x - width, center_y - 9, width, 18)
         painter.setPen(QPen(QColor(tokens["sys_color_edge_light"]), 1))
         painter.setBrush(QBrush(fill))
@@ -461,23 +468,97 @@ class _TaskRowDelegate(QStyledItemDelegate):
         else:
             title_x = rect.left()
 
-        # Paint compact badges right-to-left when there is room.
+        # Compact priority flag indicator (heavy / medium / light) before the title.
+        weight = str(index.data(_WEIGHT_ROLE) or "medium").lower()
+        flag_color = (
+            cta_color if weight == "heavy" else tokens["sys_color_warning"]
+            if weight == "medium" else muted_color
+        )
+        flag_rect = QRect(title_x, rect.top(), 12, rect.height())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor(flag_color)))
+        painter.drawPolygon(
+            QPolygon([
+                QPoint(flag_rect.left() + 2, flag_rect.top() + 4),
+                QPoint(flag_rect.left() + 10, flag_rect.top() + 8),
+                QPoint(flag_rect.left() + 2, flag_rect.top() + 12),
+            ])
+        )
+        title_x += 16
+
+        # Every remaining element gets its own non-overlapping horizontal band,
+        # laid out right-to-left: G action, #domain chip, deadline pill, badges,
+        # then the elided title in whatever space is left.
+        min_title_width = 80
+        center_y = rect.center().y()
+        right_edge = rect.right()
+
+        small_font = QFont(opt.font)
+        small_font.setPointSizeF(max(7.0, opt.font.pointSizeF() - 1.5))
+        fm = QFontMetrics(small_font)
+
+        goal_size = 18
+        goal_rect = QRect(right_edge - goal_size, center_y - goal_size // 2, goal_size, goal_size)
+        self._goal_rects[index.row()] = goal_rect
+        painter.setPen(QPen(edge, 1))
+        painter.setBrush(QBrush(soft))
+        painter.drawRoundedRect(goal_rect, 6, 6)
+        painter.setPen(QColor(data_color))
+        painter.setFont(small_font)
+        painter.drawText(goal_rect, Qt.AlignVCenter | Qt.AlignCenter, "G")
+        right_edge = goal_rect.left() - 6
+
+        deadline = str(index.data(_DEADLINE_ROLE) or "").strip()
+        category = str(index.data(_CATEGORY_ROLE) or "").strip().lower()
+        tag_text = f"#{category}" if category else ""
+        tag_w = fm.horizontalAdvance(tag_text) + 12 if tag_text else 0
+
+        if tag_text and right_edge - tag_w - title_x >= min_title_width:
+            tag_rect = QRect(right_edge - tag_w, center_y - 9, tag_w, 18)
+            painter.setPen(QPen(edge, 1))
+            painter.setBrush(QBrush(soft))
+            painter.drawRoundedRect(tag_rect, 9, 9)
+            painter.setPen(QColor(tokens["sys_color_text_secondary"]))
+            painter.drawText(tag_rect, Qt.AlignVCenter | Qt.AlignCenter, tag_text)
+            right_edge = tag_rect.left() - 6
+
+        if deadline:
+            done = bool(index.data(_DONE_ROLE))
+            label_max = min(130, max(0, right_edge - title_x - min_title_width - 24))
+            pill_w, _ = self._deadline_pill_width(
+                deadline, tokens, done, small_font, max_width=label_max
+            )
+            if right_edge - pill_w - title_x >= min_title_width:
+                drawn_w = self._draw_deadline_pill(
+                    painter,
+                    right_edge,
+                    center_y,
+                    deadline,
+                    tokens,
+                    done,
+                    small_font,
+                    max_width=label_max,
+                )
+                right_edge -= drawn_w + 6
+
         badges = self._build_badges(meta) if meta else []
         badge_font = QFont(opt.font)
         badge_font.setPointSizeF(max(7.0, opt.font.pointSizeF() - 2.0))
         badge_fm = QFontMetrics(badge_font)
-        right_edge = rect.right()
-        min_title_width = 90
         badge_rects: list[tuple[QRect, str, str]] = []
+        badge_edge = right_edge
         for label, kind in reversed(badges):
-            tw = badge_fm.horizontalAdvance(label) + 10
-            if right_edge - tw - title_x < min_title_width:
+            # The deadline pill already shows the date; skip its MM-DD badge.
+            if deadline and len(deadline) >= 10 and label == deadline[5:10]:
                 continue
-            bx = right_edge - tw
+            tw = badge_fm.horizontalAdvance(label) + 10
+            if badge_edge - tw - title_x < min_title_width:
+                continue
+            bx = badge_edge - tw
             bh = min(rect.height() - 2, badge_fm.height() + 4)
             by = rect.top() + (rect.height() - bh) // 2
             badge_rects.append((QRect(bx, by, tw, bh), label, kind))
-            right_edge = bx - 4
+            badge_edge = bx - 4
 
         painter.setFont(badge_font)
         for brect, label, kind in badge_rects:
@@ -505,84 +586,11 @@ class _TaskRowDelegate(QStyledItemDelegate):
             painter.setPen(fg)
             painter.drawText(brect, Qt.AlignCenter, label)
 
-        # Title.
+        right_edge = badge_edge
+
+        # Single elided title in the space left between flag and right controls.
+        title_width = max(0, right_edge - title_x - 4)
         title_font = QFont(opt.font)
-        painter.setFont(title_font)
-        title_fm = QFontMetrics(title_font)
-        if selected:
-            painter.setPen(QColor(data_color))
-        else:
-            painter.setPen(QColor(text_color))
-        avail_w = max(20, right_edge - title_x - 4)
-        elided_title = title_fm.elidedText(title, Qt.TextElideMode.ElideRight, avail_w)
-        title_rect = QRect(title_x, rect.top(), avail_w, rect.height())
-        painter.drawText(title_rect, Qt.AlignVCenter | Qt.AlignLeft, elided_title)
-
-        # Compact priority flag indicator (heavy / medium / light).
-        weight = str(index.data(_WEIGHT_ROLE) or "medium").lower()
-        flag_color = (
-            cta_color if weight == "heavy" else tokens["sys_color_warning"]
-            if weight == "medium" else muted_color
-        )
-        flag_rect = QRect(title_x, rect.top(), 12, rect.height())
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor(flag_color)))
-        painter.drawPolygon(
-            QPolygon([
-                QPoint(flag_rect.left() + 2, flag_rect.top() + 4),
-                QPoint(flag_rect.left() + 10, flag_rect.top() + 8),
-                QPoint(flag_rect.left() + 2, flag_rect.top() + 12),
-            ])
-        )
-        title_x += 16
-
-        # Right-hand affordances: deadline, #domain chip and subtle G action.
-        goal_size = 18
-        goal_rect = QRect(rect.right() - goal_size, rect.center().y() - goal_size // 2, goal_size, goal_size)
-        self._goal_rects[index.row()] = goal_rect
-        cursor_x = goal_rect.left() - 6
-
-        small_font = QFont(opt.font)
-        small_font.setPointSizeF(max(7.0, opt.font.pointSizeF() - 1.5))
-        fm = QFontMetrics(small_font)
-
-        deadline = str(index.data(_DEADLINE_ROLE) or "").strip()
-        category = str(index.data(_CATEGORY_ROLE) or "").strip().lower()
-        tag_text = f"#{category}" if category else ""
-        tag_w = fm.horizontalAdvance(tag_text) + 12 if tag_text else 0
-
-        if deadline:
-            deadline_w = self._draw_deadline_pill(
-                painter,
-                cursor_x,
-                rect.center().y(),
-                deadline,
-                tokens,
-                bool(index.data(_DONE_ROLE)),
-                small_font,
-            )
-            cursor_x -= deadline_w + 6
-        if tag_text:
-            tag_rect = QRect(cursor_x - tag_w, rect.center().y() - 9, tag_w, 18)
-            painter.setPen(QPen(edge, 1))
-            painter.setBrush(QBrush(soft))
-            painter.drawRoundedRect(tag_rect, 9, 9)
-            painter.setPen(QColor(tokens["sys_color_text_secondary"]))
-            painter.drawText(tag_rect, Qt.AlignVCenter | Qt.AlignCenter, tag_text)
-            cursor_x -= tag_w + 6
-
-        # Subtle G action button (convert task to goal).
-        painter.setPen(QPen(edge, 1))
-        painter.setBrush(QBrush(soft))
-        painter.drawRoundedRect(goal_rect, 6, 6)
-        painter.setPen(QColor(data_color))
-        painter.setFont(small_font)
-        painter.drawText(goal_rect, Qt.AlignVCenter | Qt.AlignCenter, "G")
-
-        # Elided title fits between the flag and the right-hand controls.
-        title_width = max(40, cursor_x - title_x - 6)
-        title_font = QFont(opt.font)
-        title_font.setPointSizeF(opt.font.pointSizeF())
         fm_title = QFontMetrics(title_font)
         elided_title = fm_title.elidedText(title, Qt.TextElideMode.ElideRight, title_width)
         painter.setFont(title_font)
@@ -1113,7 +1121,7 @@ class TasksWindow(QWidget):
     goals_changed = Signal()
     tasks_changed = Signal()
 
-    def __init__(self, *, embedder=None, parent=None):
+    def __init__(self, *, embedder=None, parent=None, low_energy_button=None):
         super().__init__(parent)
         self.setWindowTitle("Tasks")
         # A standalone window keeps its comfortable size; an embedded tab must
@@ -1144,9 +1152,9 @@ class TasksWindow(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
+        root.setSpacing(0)
 
-        # Header: context icon + label + Low-Energy toggle.
+        # Header: context icon + label.
         header_row = QHBoxLayout()
         header_row.setContentsMargins(8, 4, 8, 4)
         header_row.setSpacing(4)
@@ -1179,7 +1187,7 @@ class TasksWindow(QWidget):
         self.review_suggested_button.setVisible(False)
         header_row.addWidget(self.review_suggested_button)
 
-        self.low_energy_button = QPushButton()
+        self.low_energy_button = low_energy_button or QPushButton()
         self.low_energy_button.setIcon(get_icon("energy"))
         self.low_energy_button.setCheckable(True)
         self.low_energy_button.setCursor(Qt.PointingHandCursor)
@@ -1189,7 +1197,8 @@ class TasksWindow(QWidget):
             "color: #aaaaaa; padding: 2px 8px; font-size: 11px; }"
             "QPushButton:checked { border-color: #ffd700; color: #ffd700; }"
         )
-        header_row.addWidget(self.low_energy_button)
+        if low_energy_button is None:
+            header_row.addWidget(self.low_energy_button)
         root.addLayout(header_row)
 
         # Inline non-modal banner for confirming / dismissing SUGGEST goal matches.
@@ -1227,6 +1236,7 @@ class TasksWindow(QWidget):
         sug_layout.addWidget(self.dismiss_suggestion_button)
 
         self.suggestion_bar.setVisible(False)
+        self.suggestion_bar.setContentsMargins(0, 6, 0, 6)
         root.addWidget(self.suggestion_bar)
 
         # Compact global focus queue (#1, #2, #3) above the category-map matrix.
@@ -1243,6 +1253,7 @@ class TasksWindow(QWidget):
         self._next_up_buttons: list[QPushButton] = []
         self.next_up_layout.addStretch(1)
         self.next_up_bar.setVisible(False)
+        self.next_up_bar.setContentsMargins(0, 6, 0, 6)
         root.addWidget(self.next_up_bar)
 
         # Eisenhower matrix view (with live-weighted X/Y axis frame) + fallback list
@@ -1322,37 +1333,8 @@ class TasksWindow(QWidget):
         self.tasks_list_widget.hide()
         self.view_stack.addWidget(self.tasks_list_widget)
 
+        self.view_stack.setContentsMargins(0, 6, 0, 0)
         root.addWidget(self.view_stack, stretch=1)
-
-        # Bright elevated task composer at the top of the view.
-        self.composer_bar = QFrame()
-        self.composer_bar.setObjectName("taskComposer")
-        self.composer_bar.setFrameShape(QFrame.NoFrame)
-        comp_vbox = QVBoxLayout(self.composer_bar)
-        comp_vbox.setContentsMargins(10, 8, 10, 8)
-        comp_layout = QHBoxLayout()
-        comp_layout.setSpacing(8)
-        self.top_title_input = QLineEdit()
-        self.top_title_input.setPlaceholderText("Add a new task...")
-        self.top_title_input.setToolTip("Type a title and press Enter to add the task")
-        self.top_title_input.returnPressed.connect(self._on_add_from_top)
-        comp_layout.addWidget(self.top_title_input, stretch=3)
-        self.top_domain_input = QLineEdit()
-        self.top_domain_input.setPlaceholderText("#domain")
-        self.top_domain_input.setMaximumWidth(110)
-        comp_layout.addWidget(self.top_domain_input)
-        self.top_weight_combo = _make_weight_combo("medium")
-        self.top_weight_combo.setMaximumWidth(120)
-        comp_layout.addWidget(self.top_weight_combo)
-        self.top_deadline_check, self.top_deadline_edit = _make_optional_deadline()
-        comp_layout.addWidget(self.top_deadline_check)
-        comp_layout.addWidget(self.top_deadline_edit)
-        self.top_add_button = QPushButton("+ Add")
-        self.top_add_button.setObjectName("confirmPrimary")
-        self.top_add_button.clicked.connect(self._on_add_from_top)
-        comp_layout.addWidget(self.top_add_button)
-        comp_vbox.addLayout(comp_layout)
-        root.insertWidget(0, self.composer_bar)
 
         # Compact inspector strip for the selected task's backend metadata.
         self.details_bar = QFrame()
@@ -1381,7 +1363,11 @@ class TasksWindow(QWidget):
         details_layout.addWidget(self.remove_button)
 
         self.details_bar.setVisible(False)
+        self.details_bar.setContentsMargins(0, 6, 0, 6)
         root.addWidget(self.details_bar)
+
+        # Gap above the bottom composer.
+        root.addSpacing(12)
 
         # Bottom action bar: styled with the rest of the app via theme.py.
         self.bottom_bar = QFrame()
@@ -1403,6 +1389,8 @@ class TasksWindow(QWidget):
         self.bar_hint = QLabel("C complete · R remove · E edit")
         self.bar_hint.setObjectName("barHint")
         self.bar_hint.setToolTip("Keyboard shortcuts for the selected task")
+        # Let the hint shrink with the window instead of pinning the bar wide.
+        self.bar_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         bar_layout.addWidget(self.bar_hint)
 
         bar_layout.addSpacing(10)
@@ -1423,12 +1411,19 @@ class TasksWindow(QWidget):
         bar_layout.addWidget(self.notes_toggle_button)
 
         self.weight_combo = _make_weight_combo("medium")
+        # Shrink with the bar instead of pinning its minimum width.
+        self.weight_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.weight_combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         bar_layout.addWidget(self.weight_combo)
 
         self.deadline_check, self.deadline_edit = _make_optional_deadline()
         self.deadline_edit.setToolTip(
             "Tick Deadline and pick a date (defaults to today); leave unticked for no deadline"
         )
+        # Let the picker shrink with the window instead of pinning the bar wide.
+        self.deadline_edit.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         bar_layout.addWidget(self.deadline_check)
         bar_layout.addWidget(self.deadline_edit)
         bar_vbox.addLayout(bar_layout)
@@ -2598,29 +2593,6 @@ class TasksWindow(QWidget):
         except OSError as e:
             self._report_write_failure(get_tasks_file_path("tasks.json"), e)
         self._refresh_list()
-
-    def _on_add_from_top(self):
-        """Add a task from the top composer bar, then switch focus to Tasks."""
-        title = self.top_title_input.text().strip()
-        if not title:
-            self._set_status(tr("Title is required."))
-            return
-        category = self.top_domain_input.text().strip().lower() or DEFAULT_CATEGORY
-        weight = self.top_weight_combo.currentData() or "medium"
-        picked_date = _deadline_edit_value(self.top_deadline_check, self.top_deadline_edit)
-        deadline = None if picked_date is None else picked_date.toString("yyyy-MM-dd")
-        try:
-            saved, match = create_task_with_goal_match(
-                title, weight, deadline=deadline, task_type=category, embedder=self._embedder
-            )
-        except (ValueError, OSError, RuntimeError) as exc:
-            self._set_status(str(exc))
-            return
-        self.top_title_input.clear()
-        self.top_domain_input.clear()
-        self.top_deadline_check.setChecked(False)
-        self._refresh_list()
-        self.tasks_changed.emit()
 
     def _on_add(self):
         title = self.title_input.text().strip()

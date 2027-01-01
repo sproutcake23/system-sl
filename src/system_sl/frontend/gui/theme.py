@@ -809,26 +809,19 @@ QToolButton#mainTabs_scroller {{
     color: {t['sys_color_text_secondary']};
 }}
 
-/* Persistent Hide/Show Agent toggle. One shared pill style for the corner
-   widget and the in-dock button; the corner copy additionally gets the
-   margins that line it up with the (6px top-padded) tab row. */
-QPushButton#dockToggle {{
-    background-color: transparent;
-    border: 1px solid {t['sys_color_border_subtle']};
-    border-radius: {t['radius_sm']};
-    color: {t['sys_color_text_secondary']};
-    padding: 0px 10px;
-    font-size: 12px;
-    font-weight: 600;
+/* The single Hide/Show Agent toggle shares the sidebarToggle chrome; the
+   corner row centers it with the Low-Energy pill via the layout margins. */
+QTabWidget#mainTabs QPushButton#sidebarToggle {{
+    margin: 0px;
 }}
-QPushButton#dockToggle:hover {{
-    background-color: {t['sys_color_surface_hover']};
-    border: 1px solid {t['sys_color_border_hairline']};
-    color: {t['sys_color_text_main']};
+
+/* Wide, clearly grabbable divider between the tab workspace and Agent dock. */
+QSplitter#mainSplitter::handle {{
+    background-color: {t['sys_color_border']};
+    margin: 2px 0px;
 }}
-QTabWidget#mainTabs QPushButton#dockToggle {{
-    margin-top: 5px;
-    margin-right: 2px;
+QSplitter#mainSplitter::handle:hover {{
+    background-color: {t['sys_color_primary']};
 }}
 
 QLabel#detachedTitle {{
