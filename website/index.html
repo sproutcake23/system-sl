@@ -133,11 +133,6 @@ nav{position:fixed;z-index:9;top:env(safe-area-inset-top,0);left:0;right:0;displ
 .iacts{display:flex;gap:6px;flex-wrap:wrap}
 .iacts span{font-size:.66rem;color:var(--mute);border:1px solid rgba(var(--cy-rgb),.18);padding:3px 8px;border-radius:999px;white-space:nowrap}
 .iacts .add{color:var(--cy);border-color:rgba(var(--cy-rgb),.45)}
-.iformula{margin-top:22px;padding:24px 26px;border:1px solid rgba(var(--ink-rgb),.1);border-radius:18px;background:rgba(var(--ink-rgb),.025);display:grid;grid-template-columns:1.35fr 1fr;gap:12px 30px;align-items:center}
-.iformula code{display:block;margin-top:10px;font:700 clamp(1rem,2vw,1.45rem)/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:-.02em;color:var(--ink)}
-.ilegend{list-style:none;display:flex;flex-wrap:wrap;gap:8px 16px;font-size:.78rem;color:var(--mute)}
-.ilegend b{color:var(--cy);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin-right:3px}
-.iformula>p{grid-column:1/-1;font-size:.86rem;color:var(--mute);line-height:1.5}
 /* themes */
 .themes{padding-bottom:8vh}
 .themewrap{max-width:1200px;margin:5vh auto 0;padding:0 5vw;display:grid;grid-template-columns:.9fr 1.1fr;gap:40px;align-items:center}
@@ -352,7 +347,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
 .mtrack[aria-current="true"]{background:rgba(var(--or-rgb),.1)}
 .mtrack[aria-current="true"] .midx{color:var(--or)}
 @media(max-width:1060px){nav .links{display:none}}
-@media(max-width:900px){.plex{grid-template-columns:1fr;gap:0;padding:4vh 5vw 0}.pvis{grid-area:1/1;position:sticky;top:64px;height:44vh;z-index:2;background:rgba(var(--bg-rgb),.9);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);padding-bottom:8px}.psteps{grid-area:1/1;align-self:start;padding-top:54vh;z-index:1}.pstep{min-height:76vh}.icards{grid-template-columns:1fr}.iformula{grid-template-columns:1fr}.themewrap{grid-template-columns:1fr;gap:28px}.ireq{grid-template-columns:1fr 1fr}.fgrid{grid-template-columns:1fr 1fr}.fbrand{grid-column:1/-1}}
+@media(max-width:900px){.plex{grid-template-columns:1fr;gap:0;padding:4vh 5vw 0}.pvis{grid-area:1/1;position:sticky;top:64px;height:44vh;z-index:2;background:rgba(var(--bg-rgb),.9);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);padding-bottom:8px}.psteps{grid-area:1/1;align-self:start;padding-top:54vh;z-index:1}.pstep{min-height:76vh}.icards{grid-template-columns:1fr}.themewrap{grid-template-columns:1fr;gap:28px}.ireq{grid-template-columns:1fr 1fr}.fgrid{grid-template-columns:1fr 1fr}.fbrand{grid-column:1/-1}}
 @media(max-width:760px){
  .tour{display:grid;grid-template-columns:1fr;gap:0;padding:0 5vw}
  .tour>.steps{grid-area:1/1;align-self:start;padding-top:54vh;z-index:1}
@@ -438,7 +433,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
    <a class="btn ghost" href="#tour">See it in action ↓</a>
   </div>
  </div>
- <div class="win"><img src="main.gif" width="720" height="466" alt="The System main window"></div>
+ <div class="win"><img src="main.gif" data-dark="main.gif" data-light="main-light.gif" width="720" height="466" alt="The System main window"></div>
 </div></header>
 
 <section class="say" id="say">A to-do list waits for you. The System tells you what comes next, reminds you when you drift, talks it through with you — and keeps your data yours.</section>
@@ -458,7 +453,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
   <article class="step"><h2>Hard to ignore.</h2><p>Styled desktop reminders with your own sounds, plus an hourly nudge you can switch off.</p></article>
   <article class="step"><h2>Yours to tune.</h2><p>Light, dark or colors drawn from your wallpaper. Pick Gemini, Ollama, LM Studio and more.</p></article>
  </div>
- <div class="screen"><img src="tasks.gif" width="720" height="394" loading="lazy" alt="Task manager"><img src="chat.gif" width="720" height="466" loading="lazy" alt="Chat with the System"><img src="notification.gif" width="720" height="450" loading="lazy" alt="Reminder popup"><img src="settings.gif" width="720" height="526" loading="lazy" alt="Settings"></div>
+ <div class="screen"><img src="tasks.gif" data-dark="tasks.gif" data-light="tasks-light.gif" width="720" height="394" loading="lazy" alt="Task manager"><img src="chat.gif" data-dark="chat.gif" data-light="chat-light.gif" width="720" height="466" loading="lazy" alt="Chat with the System"><img src="notification.gif" data-dark="notification.gif" data-light="notification-light.gif" data-dark-h="450" data-light-h="458" width="720" height="450" loading="lazy" alt="Reminder popup"><img src="settings.gif" data-dark="settings.gif" data-light="settings-light.gif" width="720" height="526" loading="lazy" alt="Settings"></div>
 </section>
 
 <section class="engine" id="priority">
@@ -497,7 +492,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
  <div class="shead">
   <span class="tag">Daily Intel</span>
   <h2>The news that actually touches your quests.</h2>
-  <p>An optional daily briefing built from trusted tech, science, security and industry feeds. Stories are ranked by explainable relevance, clustered across publishers, and summarised by your model — or on-device when no provider is set.</p>
+  <p>An optional daily briefing built from trusted tech, science, security and industry feeds. Stories are ranked by relevance to your profile and active quests, clustered across publishers, and summarised by your model — or on-device when no provider is set.</p>
  </div>
  <div class="ibody">
   <p class="isample">Sample briefing cards</p>
@@ -541,14 +536,6 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
      <div class="iacts"><span>Like</span><span>Dislike</span><span>Save</span><span class="add">+ Add quest</span></div>
     </div>
    </article>
-  </div>
-  <div class="iformula reveal">
-   <div>
-    <span class="tag">Explainable relevance</span>
-    <code>R = 0.40P + 0.30T + 0.15F + 0.10S + 0.05N</code>
-   </div>
-   <ul class="ilegend"><li><b>P</b>persona</li><li><b>T</b>quest match</li><li><b>F</b>freshness</li><li><b>S</b>source reliability</li><li><b>N</b>novelty</li></ul>
-   <p>Missing profile or quest data removes that term and renormalises the rest, so a new player never gets a penalised briefing. Each card shows why it was included — like, dislike, save, mute a topic, or turn a story into a quest with confirmation. Briefings are cached locally.</p>
   </div>
  </div>
 </section>
@@ -822,6 +809,15 @@ function pickDyn(avoid){
  const pool=DYNAMIC_PALETTES.filter(p=>p.id!==avoid);
  return pool[Math.floor(Math.random()*pool.length)]||DYNAMIC_PALETTES[0];
 }
+function syncDemoGifs(name){
+ const light=name==='porcelain';
+ $$('img[data-light]').forEach(img=>{
+  const src=light?img.dataset.light:img.dataset.dark;
+  if(img.getAttribute('src')!==src)img.setAttribute('src',src);
+  const h=light?img.dataset.lightH:img.dataset.darkH;
+  if(h)img.setAttribute('height',h);
+ });
+}
 function applyTheme(name,save,restore){
  const valid=themeBtns.some(b=>b.dataset.theme===name);
  if(!valid)name='system';
@@ -836,6 +832,7 @@ function applyTheme(name,save,restore){
   html.removeAttribute('data-dyn');
  }
  const mt=$('meta[name="theme-color"]');if(mt)mt.setAttribute('content',bg);
+ syncDemoGifs(name);
  if(save){try{localStorage.setItem('sl-theme',name)}catch(e){}}
 }
 let savedTheme=null,savedDyn=null;try{savedTheme=localStorage.getItem('sl-theme');savedDyn=localStorage.getItem(DYN_KEY)}catch(e){}
