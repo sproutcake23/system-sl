@@ -420,7 +420,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
  <div class="navr">
   <button class="fb-trigger" type="button" data-feedback-open aria-haspopup="dialog" aria-label="Send feedback"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 3.5V16A1.5 1.5 0 0 1 4 14.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span>Feedback</span></button>
   <a class="gh" href="https://github.com/sproutcake23/System-SL" target="_blank" rel="noopener">GitHub</a>
-  <a class="btn" href="https://github.com/sproutcake23/System-SL/releases/latest">Download</a>
+  <a class="btn" href="https://github.com/sproutcake23/System-SL/releases/latest" data-dl="auto">Download</a>
  </div>
  <span class="bar" aria-hidden="true"></span>
 </nav>
@@ -430,7 +430,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
   <h1>Arise, Player.</h1>
   <p class="sub">Your daily quests, run from your desktop. A quest log with an AI mentor, a priority engine that decides what comes next, and reminders you can't ignore.</p>
   <div class="btns">
-   <a class="btn primary" id="heroDl" href="https://github.com/sproutcake23/System-SL/releases/latest">Download for Linux</a>
+   <a class="btn primary" id="heroDl" href="https://github.com/sproutcake23/System-SL/releases/latest" data-dl="auto">Download for Linux</a>
    <a class="btn ghost" href="#tour">See it in action ↓</a>
   </div>
  </div>
@@ -662,7 +662,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
    <div class="artifact">
     <span class="ficon">AppImage</span>
     <div><b>system-sl-2.0.0-x86_64.AppImage</b><small>Latest release · Linux x86_64</small></div>
-    <a class="btn primary" href="https://github.com/sproutcake23/System-SL/releases/latest">Download</a>
+    <a class="btn primary" href="https://github.com/sproutcake23/System-SL/releases/latest" data-dl="linux">Download</a>
    </div>
    <div class="cmd"><pre><code>chmod +x system-sl-*.AppImage
 ./system-sl-*.AppImage --install-desktop</code></pre><button class="copy" type="button">Copy</button></div>
@@ -675,7 +675,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
    <div class="artifact">
     <span class="ficon">EXE</span>
     <div><b>system-sl-setup.exe</b><small>Latest release · Windows x86_64 · Installer</small></div>
-    <a class="btn primary" href="https://github.com/sproutcake23/System-SL/releases/latest">Download</a>
+    <a class="btn primary" href="https://github.com/sproutcake23/System-SL/releases/latest" data-dl="windows">Download</a>
    </div>
    <div class="ilinks"><a href="https://github.com/sproutcake23/System-SL/releases/latest">Portable system-sl-windows.zip</a><a href="https://github.com/sproutcake23/System-SL/releases/latest">SHA256SUMS.txt</a><a href="https://github.com/sproutcake23/System-SL/wiki/Installation">Install guide</a></div>
    <p class="inote">Prefer no installer? Download <code>system-sl-windows.zip</code>, extract it, and run <code>system-sl.exe</code>.</p>
@@ -743,7 +743,7 @@ uv run system-sl</code></pre><button class="copy" type="button">Copy</button></d
  <h2>Your first quest is waiting.</h2>
  <p class="endsub">Free and open source. Linux and Windows. Your data stays on your machine.</p>
  <div class="btns">
-  <a class="btn primary" id="endDl" href="https://github.com/sproutcake23/System-SL/releases/latest">Download for Linux</a>
+  <a class="btn primary" id="endDl" href="https://github.com/sproutcake23/System-SL/releases/latest" data-dl="auto">Download for Linux</a>
   <a class="btn ghost" href="https://github.com/sproutcake23/System-SL/releases/latest">All releases</a>
  </div>
 </section>
@@ -781,7 +781,7 @@ uv run system-sl</code></pre><button class="copy" type="button">Copy</button></d
  <div id="mList"></div>
 </div>
 
-<div class="mini" id="mini"><span>v2.0.0 · Free &amp; open source</span><a class="btn" id="miniDl" href="https://github.com/sproutcake23/System-SL/releases/latest">Download for Linux</a></div>
+<div class="mini" id="mini"><span>v2.0.0 · Free &amp; open source</span><a class="btn" id="miniDl" href="https://github.com/sproutcake23/System-SL/releases/latest" data-dl="auto">Download for Linux</a></div>
 
 <noscript><style>.reveal,.reveal-win{opacity:1!important;transform:none!important;clip-path:none!important}.mini,.music,.fb-trigger,.flink{display:none}.board .chip{opacity:1}</style></noscript>
 
@@ -844,6 +844,36 @@ const ua=navigator.userAgent||'';
 const isWin=/Windows/i.test(ua);
 const platform=isWin?'Windows':'Linux';
 $$('#heroDl,#endDl,#miniDl').forEach(a=>{a.textContent='Download for '+platform});
+
+/* direct platform downloads from the latest GitHub release, with fallback */
+const DL_CACHE='sl-download-urls',DL_TTL=3600000;
+async function syncDownloadLinks(){
+ let urls=null;
+ try{
+  const cached=JSON.parse(localStorage.getItem(DL_CACHE)||'null');
+  if(cached&&Date.now()-cached.at<DL_TTL&&cached.linux&&cached.windows)urls=cached;
+ }catch(e){}
+ if(!urls){
+  try{
+   const r=await fetch('https://api.github.com/repos/sproutcake23/System-SL/releases/latest',{headers:{Accept:'application/vnd.github+json'}});
+   if(!r.ok)throw new Error('HTTP '+r.status);
+   const rel=await r.json();
+   const assets=Array.isArray(rel.assets)?rel.assets:[];
+   const find=pred=>{const a=assets.find(x=>pred(x.name));return a?a.browser_download_url:null};
+   urls={at:Date.now(),
+    linux:find(n=>/^system-sl-\d+\.\d+\.\d+-x86_64\.AppImage$/.test(n))||find(n=>/^system-sl-.*x86_64\.AppImage$/.test(n)),
+    windows:find(n=>n==='system-sl-setup.exe')};
+   if(urls.linux&&urls.windows)try{localStorage.setItem(DL_CACHE,JSON.stringify(urls))}catch(e){}
+  }catch(e){/* keep /releases/latest fallback */}
+ }
+ if(!urls||(!urls.linux&&!urls.windows))return;
+ $$('[data-dl]').forEach(a=>{
+  const which=a.dataset.dl==='auto'?(isWin?'windows':'linux'):a.dataset.dl;
+  const url=urls[which];
+  if(url)a.href=url;
+ });
+}
+syncDownloadLinks();
 
 /* split the statement into words */
 const say=$('#say');
