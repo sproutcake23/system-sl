@@ -1975,16 +1975,13 @@ class ChatPanel(QWidget):
             self.history_combo.setMinimumWidth(90)
             self.history_combo.setMaximumWidth(130)
             self.attach_btn.setFixedWidth(30)
-            self.web_btn.setFixedWidth(30)
             self.research_btn.setFixedWidth(30)
-            self.web_btn.setToolTip("Toggle live web search (pinned beside input)")
         else:
             self.input_box.setPlaceholderText("Ask anything...")
             self.model_combo.setMinimumWidth(140)
             self.history_combo.setMinimumWidth(120)
             self.history_combo.setMaximumWidth(220)
             self.attach_btn.setFixedWidth(36)
-            self.web_btn.setFixedWidth(36)
             self.research_btn.setFixedWidth(36)
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)

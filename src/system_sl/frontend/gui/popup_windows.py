@@ -5,7 +5,9 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QDate,
+    QEvent,
     QObject,
+    QPoint,
     QRect,
     QSize,
     Qt,
@@ -115,6 +117,9 @@ _RANK_ROLE = Qt.UserRole + 4
 _TASK_META_ROLE = Qt.UserRole + 5
 _LOCAL_RANK_ROLE = Qt.UserRole + 6
 _INTENSITY_ROLE = Qt.UserRole + 7
+_CATEGORY_ROLE = Qt.UserRole + 8
+_DEADLINE_ROLE = Qt.UserRole + 9
+_WEIGHT_ROLE = Qt.UserRole + 10
 
 _WEIGHT_OPTIONS = (
     ("Light", "light"),
@@ -293,11 +298,14 @@ def _deadline_edit_value(checkbox: QCheckBox, edit: QDateEdit) -> QDate | None:
 
 
 class _TaskRowDelegate(QStyledItemDelegate):
-    """Task row: fixed-width rank column + title + compact right-aligned tags."""
+    """Task row: rank, intensity bar, compact badges, priority flag, deadline pill."""
 
-    def __init__(self, parent=None, rank_chip_width: int = 0):
+
+    def __init__(self, parent=None, rank_chip_width: int = 0, on_convert_to_goal=None):
         super().__init__(parent)
         self._rank_chip_width = rank_chip_width
+        self._on_convert_to_goal = on_convert_to_goal
+        self._goal_rects: dict[int, QRect] = {}
 
     def set_summary(self, text: str) -> None:
         self.summary_label.setText(text)
@@ -335,12 +343,20 @@ class _TaskRowDelegate(QStyledItemDelegate):
             and meta.get("quadrant") == "Q4"
         )
 
-        tokens = get_current_theme_tokens()
-        primary_color = tokens.get("sys_color_primary", "#ffd700")
-        text_color = tokens.get("sys_color_text_main", "#cccccc")
-        muted_color = tokens.get("sys_color_text_secondary", "#94a3b8")
-        border_color = tokens.get("sys_color_border", "#333333")
-        alert_color = tokens.get("sys_color_alert", "#ef4444")
+        from PySide6.QtGui import QBrush, QPen
+
+        from system_sl.frontend.gui.theme import derive_tokens
+
+        tokens = derive_tokens(get_current_theme_tokens())
+        primary_color = tokens["sys_color_primary"]
+        data_color = tokens["sys_color_accent_data"]
+        cta_color = tokens["sys_color_accent_cta"]
+        text_color = tokens["sys_color_text_main"]
+        muted_color = tokens["sys_color_text_muted"]
+        border_color = tokens["sys_color_border"]
+        alert_color = tokens["sys_color_alert"]
+        edge = QColor(tokens["sys_color_edge_light"])
+        soft = QColor(tokens["sys_color_primary_soft"])
 
         painter.save()
         painter.setRenderHint(painter.RenderHint.Antialiasing)
@@ -355,7 +371,7 @@ class _TaskRowDelegate(QStyledItemDelegate):
         raw_intensity = index.data(_INTENSITY_ROLE)
         if isinstance(raw_intensity, (int, float)):
             intensity = max(0.0, min(1.0, float(raw_intensity)))
-            bar_color = QColor("#f59e0b" if is_pending_goal else primary_color)
+            bar_color = QColor("#f59e0b" if is_pending_goal else data_color)
             bar_color.setAlpha(int(round(50 + 185 * intensity)))
             painter.fillRect(
                 QRect(
@@ -374,7 +390,7 @@ class _TaskRowDelegate(QStyledItemDelegate):
                 bar,
             )
 
-        # Rank column: sequential number within the quadrant box.
+        # Rank column: fixed width keeps ranks aligned across quadrants.
         if rank is not None:
             chip_font = QFont(opt.font)
             chip_font.setPointSizeF(max(7.0, opt.font.pointSizeF() - 1.0))
@@ -382,12 +398,8 @@ class _TaskRowDelegate(QStyledItemDelegate):
             painter.setFont(chip_font)
             chip_w = self._rank_chip_width
             chip_rect = QRect(rect.left(), rect.top(), chip_w, rect.height())
-            painter.setPen(QColor(primary_color))
-            painter.drawText(
-                chip_rect,
-                Qt.AlignVCenter | Qt.AlignLeft,
-                str(rank),
-            )
+            painter.setPen(QColor(data_color))
+            painter.drawText(chip_rect, Qt.AlignVCenter | Qt.AlignLeft, str(rank))
             title_x = rect.left() + chip_w + 6
         else:
             title_x = rect.left()
@@ -413,17 +425,17 @@ class _TaskRowDelegate(QStyledItemDelegate):
         painter.setFont(badge_font)
         for brect, label, kind in badge_rects:
             if kind == "core":
-                fg = QColor(tokens.get("sys_color_success", "#22c55e"))
+                fg = QColor(tokens["sys_color_success"])
                 bc = QColor(fg)
                 bc.setAlpha(180)
             elif kind == "goal":
-                fg, bc = QColor(primary_color), QColor(primary_color)
+                fg, bc = QColor(data_color), QColor(data_color)
                 bc.setAlpha(150)
             elif kind == "suggest":
-                fg, bc = QColor("#f59e0b"), QColor("#f59e0b")
+                fg, bc = QColor(tokens["sys_color_warning"]), QColor(tokens["sys_color_warning"])
                 bc.setAlpha(180)
             elif kind == "warn":
-                fg, bc = QColor("#f59e0b"), QColor("#f59e0b")
+                fg, bc = QColor(tokens["sys_color_warning"]), QColor(tokens["sys_color_warning"])
                 bc.setAlpha(160)
             elif kind == "alert":
                 fg, bc = QColor(alert_color), QColor(alert_color)
@@ -441,7 +453,7 @@ class _TaskRowDelegate(QStyledItemDelegate):
         painter.setFont(title_font)
         title_fm = QFontMetrics(title_font)
         if selected:
-            painter.setPen(QColor(primary_color))
+            painter.setPen(QColor(data_color))
         else:
             painter.setPen(QColor(text_color))
         avail_w = max(20, right_edge - title_x - 4)
@@ -449,7 +461,93 @@ class _TaskRowDelegate(QStyledItemDelegate):
         title_rect = QRect(title_x, rect.top(), avail_w, rect.height())
         painter.drawText(title_rect, Qt.AlignVCenter | Qt.AlignLeft, elided_title)
 
+        # Compact priority flag indicator (heavy / medium / light).
+        weight = str(index.data(_WEIGHT_ROLE) or "medium").lower()
+        flag_color = (
+            cta_color if weight == "heavy" else tokens["sys_color_warning"]
+            if weight == "medium" else muted_color
+        )
+        flag_rect = QRect(title_x, rect.top(), 12, rect.height())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor(flag_color)))
+        painter.drawPolygon(
+            QPoint(flag_rect.left() + 2, flag_rect.top() + 4),
+            QPoint(flag_rect.left() + 10, flag_rect.top() + 8),
+            QPoint(flag_rect.left() + 2, flag_rect.top() + 12),
+        )
+        title_x += 16
+
+        # Right-hand affordances: deadline, #domain chip and subtle G action.
+        goal_size = 18
+        goal_rect = QRect(rect.right() - goal_size, rect.center().y() - goal_size // 2, goal_size, goal_size)
+        self._goal_rects[index.row()] = goal_rect
+        cursor_x = goal_rect.left() - 6
+
+        small_font = QFont(opt.font)
+        small_font.setPointSizeF(max(7.0, opt.font.pointSizeF() - 1.5))
+        fm = QFontMetrics(small_font)
+
+        deadline = str(index.data(_DEADLINE_ROLE) or "").strip()
+        category = str(index.data(_CATEGORY_ROLE) or "").strip().lower()
+        tag_text = f"#{category}" if category else ""
+        tag_w = fm.horizontalAdvance(tag_text) + 12 if tag_text else 0
+
+        if deadline:
+            deadline_w = self._draw_deadline_pill(
+                painter,
+                cursor_x,
+                rect.center().y(),
+                deadline,
+                tokens,
+                bool(index.data(_DONE_ROLE)),
+                small_font,
+            )
+            cursor_x -= deadline_w + 6
+        if tag_text:
+            tag_rect = QRect(cursor_x - tag_w, rect.center().y() - 9, tag_w, 18)
+            painter.setPen(QPen(edge, 1))
+            painter.setBrush(QBrush(soft))
+            painter.drawRoundedRect(tag_rect, 9, 9)
+            painter.setPen(QColor(tokens["sys_color_text_secondary"]))
+            painter.drawText(tag_rect, Qt.AlignVCenter | Qt.AlignCenter, tag_text)
+            cursor_x -= tag_w + 6
+
+        # Subtle G action button (convert task to goal).
+        painter.setPen(QPen(edge, 1))
+        painter.setBrush(QBrush(soft))
+        painter.drawRoundedRect(goal_rect, 6, 6)
+        painter.setPen(QColor(data_color))
+        painter.setFont(small_font)
+        painter.drawText(goal_rect, Qt.AlignVCenter | Qt.AlignCenter, "G")
+
+        # Elided title fits between the flag and the right-hand controls.
+        title_width = max(40, cursor_x - title_x - 6)
+        title_font = QFont(opt.font)
+        title_font.setPointSizeF(opt.font.pointSizeF())
+        fm_title = QFontMetrics(title_font)
+        elided_title = fm_title.elidedText(title, Qt.TextElideMode.ElideRight, title_width)
+        painter.setFont(title_font)
+        painter.setPen(QColor(data_color if selected else text_color))
+        painter.drawText(
+            QRect(title_x, rect.top(), title_width, rect.height()),
+            Qt.AlignVCenter | Qt.AlignLeft,
+            elided_title,
+        )
         painter.restore()
+
+    def editorEvent(self, event, model, option, index):
+        from PySide6.QtCore import QEvent
+
+        if (
+            event.type() == QEvent.Type.MouseButtonRelease
+            and index.data(_ROW_KIND_ROLE) == "task"
+        ):
+            rect = self._goal_rects.get(index.row())
+            if rect is not None and rect.contains(event.position().toPoint()):
+                if self._on_convert_to_goal is not None:
+                    self._on_convert_to_goal(index)
+                return True
+        return super().editorEvent(event, model, option, index)
 
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
@@ -498,7 +596,10 @@ class _QuadrantPanel(QFrame):
     by the parent container using the app's primary color.
     """
 
-    def __init__(self, quadrant_key: str, parent=None, rank_chip_width: int = 0):
+    def __init__(
+        self, quadrant_key: str, parent=None, rank_chip_width: int = 0,
+        on_convert_to_goal=None,
+    ):
         super().__init__(parent)
         self.quadrant_key = quadrant_key
         cfg = _QUADRANT_CONFIG[quadrant_key]
@@ -541,14 +642,21 @@ class _QuadrantPanel(QFrame):
 
         # Task list inside the panel.
         self.list = QListWidget()
-        self.list.setItemDelegate(_TaskRowDelegate(self.list, rank_chip_width))
+        self.list.setObjectName("quadrantList")
+        self.list.setItemDelegate(
+            _TaskRowDelegate(
+                self.list,
+                rank_chip_width,
+                on_convert_to_goal=on_convert_to_goal,
+            )
+        )
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list.setFrameShape(QFrame.NoFrame)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setSpacing(2)
         layout.addWidget(self.list)
 
-        self.refresh_theme(tokens)
+        self.refresh_theme()
 
     def set_summary(self, text: str) -> None:
         self.summary_label.setText(text)
@@ -813,7 +921,7 @@ class _MatrixContainer(QWidget):
     lines dividing the four quadrants, axis labels on the edges.
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, on_convert_to_goal=None):
         super().__init__(parent)
         self._panels: dict[str, _QuadrantPanel] = {}
         self._layout = QGridLayout(self)
@@ -821,7 +929,7 @@ class _MatrixContainer(QWidget):
         self._layout.setSpacing(8)
 
         for q in _QUADRANT_ORDER:
-            panel = _QuadrantPanel(q, self)
+            panel = _QuadrantPanel(q, self, on_convert_to_goal=on_convert_to_goal)
             self._panels[q] = panel
 
         self.refresh_theme()
@@ -946,6 +1054,9 @@ class _MatrixContainer(QWidget):
 
 class TasksWindow(QWidget):
     """Priority-ranked task window powered by ``goal_engine`` and ``priority_engine``."""
+
+    goals_changed = Signal()
+    tasks_changed = Signal()
 
     def __init__(self, *, embedder=None, parent=None):
         super().__init__(parent)
@@ -1129,7 +1240,7 @@ class TasksWindow(QWidget):
         axis_grid.addWidget(self.y_axis_rail, 1, 0)
 
         # Matrix: adaptive quadrant panels
-        self.matrix = _MatrixContainer(self.axis_frame)
+        self.matrix = _MatrixContainer(self.axis_frame, on_convert_to_goal=self._on_convert_to_goal)
         for q_panel in self.matrix.panels().values():
             q_panel.list.itemSelectionChanged.connect(
                 lambda lst=q_panel.list: self._on_matrix_selection_changed(lst)
@@ -1143,7 +1254,11 @@ class TasksWindow(QWidget):
 
         # Fallback list: sequential unranked tasks
         self.tasks_list_widget = QListWidget()
-        self.tasks_list_widget.setItemDelegate(_TaskRowDelegate(self.tasks_list_widget))
+        self.tasks_list_widget.setItemDelegate(
+            _TaskRowDelegate(
+                self.tasks_list_widget, on_convert_to_goal=self._on_convert_to_goal
+            )
+        )
         self.tasks_list_widget.setSelectionMode(QAbstractItemView.SingleSelection)
         self.tasks_list_widget.itemSelectionChanged.connect(
             self._update_selected_inspector
@@ -1185,7 +1300,7 @@ class TasksWindow(QWidget):
 
         # Bottom action bar: styled with the rest of the app via theme.py.
         self.bottom_bar = QFrame()
-        self.bottom_bar.setObjectName("bottomBar")
+        self.bottom_bar.setObjectName("taskComposer")
         self.bottom_bar.setFrameShape(QFrame.NoFrame)
         bar_vbox = QVBoxLayout(self.bottom_bar)
         bar_vbox.setContentsMargins(10, 8, 10, 8)
@@ -1818,6 +1933,9 @@ class TasksWindow(QWidget):
         item.setData(_INTENSITY_ROLE, intensity)
         item.setData(_QUADRANT_ROLE, quad or None)
         item.setData(_TASK_META_ROLE, task)
+        item.setData(_CATEGORY_ROLE, task.get("category"))
+        item.setData(_DEADLINE_ROLE, task.get("deadline"))
+        item.setData(_WEIGHT_ROLE, task.get("cognitive_weight"))
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
         tooltip = str(task.get("reason") or "")
         if tooltip:
@@ -1838,6 +1956,9 @@ class TasksWindow(QWidget):
         item.setData(Qt.UserRole, key)
         item.setData(_ROW_KIND_ROLE, "task")
         item.setData(_TASK_META_ROLE, task)
+        item.setData(_CATEGORY_ROLE, task.get("category"))
+        item.setData(_DEADLINE_ROLE, task.get("deadline"))
+        item.setData(_WEIGHT_ROLE, task.get("cognitive_weight"))
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
         tooltip = str(task.get("reason") or "")
         if tooltip:
@@ -2457,6 +2578,20 @@ class TasksWindow(QWidget):
             self._set_status(f"Added '{saved['title']}'")
 
         self._refresh_list()
+        self.tasks_changed.emit()
+
+    def _on_convert_to_goal(self, index) -> None:
+        """G action: turn the selected task's title into an atomic goal."""
+        title = str(index.data(Qt.DisplayRole) or "").strip()
+        if not title:
+            return
+        try:
+            add_goal(title, 3, embedder=self._embedder)
+        except (ValueError, OSError, RuntimeError) as exc:
+            self._set_status(str(exc))
+            return
+        self._set_status(f'Added goal: "{title}"')
+        self.goals_changed.emit()
 
 
 class GoalsManagerWindow(QWidget):
