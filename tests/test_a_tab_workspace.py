@@ -435,9 +435,9 @@ def _check_test_settings_tabs_are_scrollable(main_win):
     main_win.settings_button.click()
     pane = workspace.get_page(SETTINGS)
     areas = pane.findChildren(QScrollArea)
-    # General, LLM, Goals, Knowledge, Local Model, Notifications, News
+    # General, LLM, Knowledge, Local Model, Notifications, News
     # plus News' bounded source-list scroll
-    assert len(areas) == 8
+    assert len(areas) == 7
     assert all(area.widgetResizable() for area in areas)
 
 

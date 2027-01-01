@@ -211,8 +211,7 @@ def test_engine_settings_page_save_validate_and_reset(gui_env):
     from system_sl.frontend.gui.settings_window import SettingsPane
 
     pane = SettingsPane(QWidget())
-    assert pane.ENGINE_TAB == 2
-    assert pane.tabs.tabText(pane.ENGINE_TAB) == "Goals"
+    assert "Goals" not in [pane.tabs.tabText(i) for i in range(pane.tabs.count())]
 
     saved_events = []
     pane.engine_saved.connect(lambda: saved_events.append(True))

@@ -40,11 +40,10 @@ class SettingsPane(QWidget):
 
     GENERAL_TAB = 0
     LLM_TAB = 1
-    ENGINE_TAB = 2
-    KNOWLEDGE_TAB = 3
-    LOCAL_MODEL_TAB = 4
-    NOTIFICATION_TAB = 5
-    NEWS_TAB = 6
+    KNOWLEDGE_TAB = 2
+    LOCAL_MODEL_TAB = 3
+    NOTIFICATION_TAB = 4
+    NEWS_TAB = 5
 
     llm_saved = Signal()
     engine_saved = Signal()
@@ -91,7 +90,6 @@ class SettingsPane(QWidget):
         self.tabs.setUsesScrollButtons(True)
         self.tabs.addTab(general_tab, "General")
         self.tabs.addTab(_scrollable(self.llm_page), "LLM")
-        self.tabs.addTab(_scrollable(self.engine_page), "Goals")
         self.tabs.addTab(_scrollable(self.knowledge_page), "Knowledge")
         self.tabs.addTab(_scrollable(self.local_model_page), "Local Model")
         self.tabs.addTab(_scrollable(self.notification_page), "Notifications")
@@ -110,7 +108,7 @@ class SettingsPane(QWidget):
             self.close_requested.emit()
 
     def set_current_tab(self, index: int) -> None:
-        """Show a tab, loading the LLM and Engine forms freshly on each visit."""
+        """Show a tab, loading the settings forms freshly on each visit."""
         self.llm_page.reload()
         self.engine_page.reload()
         self.knowledge_page.reload()
@@ -145,7 +143,6 @@ class AppSettingsDialog(QDialog):
 
     GENERAL_TAB = SettingsPane.GENERAL_TAB
     LLM_TAB = SettingsPane.LLM_TAB
-    ENGINE_TAB = SettingsPane.ENGINE_TAB
     KNOWLEDGE_TAB = SettingsPane.KNOWLEDGE_TAB
     LOCAL_MODEL_TAB = SettingsPane.LOCAL_MODEL_TAB
     NOTIFICATION_TAB = SettingsPane.NOTIFICATION_TAB
