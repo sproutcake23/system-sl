@@ -1618,13 +1618,15 @@ class ChatPanel(QWidget):
 
         root = QVBoxLayout(self)
 
-        # --- Unified command bar: model on the left, conversation on the right ---
+        # --- Unified command bar: compact status + model on left, new chat + overflow on right ---
         command_bar_frame = QFrame()
         command_bar_frame.setObjectName("chatCommandBar")
-        command_bar_frame.setFixedHeight(40)
+        command_bar_frame.setFixedHeight(36)
         header = QHBoxLayout(command_bar_frame)
-        header.setContentsMargins(10, 5, 10, 5)
+        header.setContentsMargins(8, 4, 8, 4)
         header.setSpacing(6)
+
+        # Left: status dot + "Agent" + model combo (elided, stretch)
         self.dock_status_dot = QLabel()
         self.dock_status_dot.setFixedSize(8, 8)
         self.dock_status_dot.setStyleSheet(
@@ -1636,75 +1638,33 @@ class ChatPanel(QWidget):
         header.addWidget(self.dock_title)
 
         self.model_combo = QComboBox()
-        self.model_combo.setMinimumWidth(140)
+        self.model_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.model_combo.setMinimumWidth(100)
         self.model_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.model_combo.setToolTip("Model for this conversation")
         self.model_combo.setAccessibleName("Model for this conversation")
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
         header.addWidget(self.model_combo, stretch=1)
 
-        # Refresh button
-        self.refresh_btn = QPushButton()
-        self.refresh_btn.setIcon(get_icon("refresh"))
-        self.refresh_btn.setFixedWidth(32)
-        self.refresh_btn.setToolTip("Refresh model list")
-        self.refresh_btn.setAccessibleName("Refresh model list")
-        self.refresh_btn.setAccessibleDescription("Fetch the latest available models from the configured provider")
-        self.refresh_btn.clicked.connect(self._refresh_models)
-        header.addWidget(self.refresh_btn)
-
-        # Settings button
-        self.settings_btn = QPushButton()
-        self.settings_btn.setIcon(get_icon("settings"))
-        self.settings_btn.setFixedWidth(32)
-        self.settings_btn.setToolTip("LLM Settings")
-        self.settings_btn.setAccessibleName("LLM Settings")
-        self.settings_btn.setAccessibleDescription("Open the LLM provider and model configuration dialog")
-        self.settings_btn.clicked.connect(self._open_settings)
-        header.addWidget(self.settings_btn)
-
-        # Model choice is per-conversation. Saving it as the default is an
-        # explicit action, never a side effect of browsing the dropdown.
-        self.default_model_btn = QPushButton("Set default")
-        self.default_model_btn.setToolTip(
-            "Use this model for new conversations from now on"
-        )
-        self.default_model_btn.setAccessibleName("Set as default model")
-        self.default_model_btn.setAccessibleDescription("Save the currently selected model as the default for new conversations")
-        self.default_model_btn.setEnabled(False)
-        self.default_model_btn.clicked.connect(self._set_model_as_default)
-        header.addWidget(self.default_model_btn)
-
-        self.history_combo = QComboBox()
-        self.history_combo.setMinimumWidth(120)
-        self.history_combo.setMaximumWidth(220)
-        self.history_combo.setToolTip("Reopen a past conversation")
-        self.history_combo.setAccessibleName("Conversation history")
-        self.history_combo.setAccessibleDescription("Select a previous conversation to reopen")
-        self.history_combo.currentIndexChanged.connect(self._on_history_changed)
-        header.addWidget(self.history_combo)
-
+        # Right: New chat + Overflow menu (⋯) containing Refresh, Settings, Set default, History
         self.new_chat_btn = QPushButton()
         self.new_chat_btn.setIcon(get_icon("new_chat"))
-        self.new_chat_btn.setFixedWidth(28)
-        self.new_chat_btn.setFixedHeight(28)
+        self.new_chat_btn.setFixedSize(28, 28)
         self.new_chat_btn.setToolTip("Start a new conversation")
         self.new_chat_btn.setAccessibleName("New conversation")
         self.new_chat_btn.setAccessibleDescription("Start a fresh conversation with a new thread ID")
         self.new_chat_btn.clicked.connect(self._on_new_chat)
         header.addWidget(self.new_chat_btn)
 
-        self.delete_chat_btn = QPushButton()
-        self.delete_chat_btn.setIcon(get_icon("delete_chat"))
-        self.delete_chat_btn.setFixedWidth(28)
-        self.delete_chat_btn.setFixedHeight(28)
-        self.delete_chat_btn.setToolTip("Delete this conversation")
-        self.delete_chat_btn.setAccessibleName("Delete conversation")
-        self.delete_chat_btn.setAccessibleDescription(
-            "Permanently delete the open conversation and its history"
-        )
-        self.delete_chat_btn.clicked.connect(self._on_delete_chat)
-        header.addWidget(self.delete_chat_btn)
+        # Overflow menu button
+        self.overflow_btn = QPushButton("⋯")
+        self.overflow_btn.setFixedSize(28, 28)
+        self.overflow_btn.setToolTip("More options")
+        self.overflow_btn.setAccessibleName("More options")
+        self.overflow_btn.setStyleSheet("font-size: 16px; font-weight: 500;")
+        self._build_overflow_menu()
+        header.addWidget(self.overflow_btn)
+
         root.addWidget(command_bar_frame)
 
         # --- Transcript ---
@@ -1982,17 +1942,12 @@ class ChatPanel(QWidget):
         self._docked = bool(docked)
         if self._docked:
             self.input_box.setPlaceholderText("Ask, search, or add a task...")
-            self.default_model_btn.setVisible(False)
             self.model_combo.setMinimumWidth(100)
-            self.history_combo.setMinimumWidth(90)
-            self.history_combo.setMaximumWidth(130)
             self.attach_btn.setFixedWidth(30)
             self.research_btn.setFixedWidth(30)
         else:
             self.input_box.setPlaceholderText("Ask anything...")
             self.model_combo.setMinimumWidth(140)
-            self.history_combo.setMinimumWidth(120)
-            self.history_combo.setMaximumWidth(220)
             self.attach_btn.setFixedWidth(36)
             self.research_btn.setFixedWidth(36)
 
@@ -2329,7 +2284,63 @@ class ChatPanel(QWidget):
             and current.provider == saved.provider
             and current.base_url == saved.base_url
         )
-        self.default_model_btn.setEnabled(bool(self._current_model) and not is_default)
+        self._overflow_set_default_action.setEnabled(bool(self._current_model) and not is_default)
+
+    def _build_overflow_menu(self) -> None:
+        """Build the ⋯ overflow menu with Refresh, Settings, Set default, History, Delete."""
+        from PySide6.QtWidgets import QMenu
+
+        self._overflow_menu = QMenu(self)
+        self._overflow_menu.setObjectName("chatOverflowMenu")
+
+        self._overflow_refresh_action = self._overflow_menu.addAction(
+            get_icon("refresh"), "Refresh Models", self._refresh_models
+        )
+        self._overflow_menu.addSeparator()
+
+        self._overflow_settings_action = self._overflow_menu.addAction(
+            get_icon("settings"), "LLM Settings", self._open_settings
+        )
+        self._overflow_set_default_action = self._overflow_menu.addAction(
+            get_icon("check"), "Set as Default Model", self._set_model_as_default
+        )
+        self._overflow_menu.addSeparator()
+
+        self._overflow_history_action = self._overflow_menu.addAction(
+            get_icon("history"), "Conversation History…", self._show_history_dialog
+        )
+        self._overflow_delete_action = self._overflow_menu.addAction(
+            get_icon("delete_chat"), "Delete This Conversation", self._on_delete_chat
+        )
+
+        self.overflow_btn.setMenu(self._overflow_menu)
+
+    def _show_history_dialog(self) -> None:
+        """Show a dialog to pick from conversation history."""
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QListWidget, QDialogButtonBox
+        from system_sl.chatbot.memory import list_conversations
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Conversation History")
+        dialog.resize(400, 300)
+        layout = QVBoxLayout(dialog)
+        list_widget = QListWidget()
+        for entry in list_conversations():
+            title = (entry.get("title") or "").strip() or "New conversation"
+            updated = entry.get("updated") or entry.get("created") or ""
+            model = entry.get("last_model") or "default model"
+            item = list_widget.addItem(f"{title}\n  {updated} · {model}")
+            list_widget.item(list_widget.count() - 1).setData(Qt.UserRole, entry["id"])
+        layout.addWidget(list_widget)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.Accepted:
+            current_item = list_widget.currentItem()
+            if current_item:
+                thread_id = current_item.data(Qt.UserRole)
+                self._open_conversation(thread_id)
 
     def _set_model_as_default(self) -> None:
         """Persist the current model/provider as the default, on explicit request."""
@@ -2445,35 +2456,8 @@ class ChatPanel(QWidget):
         return title or "New conversation"
 
     def _refresh_history_combo(self) -> None:
-        """Rebuild the conversation dropdown, keeping the open one selected."""
-        from system_sl.chatbot.memory import list_conversations
-
-        self.history_combo.blockSignals(True)
-        self.history_combo.clear()
-        selected = -1
-        for entry in list_conversations():
-            self.history_combo.addItem(
-                self._conversation_label(entry), entry["id"]
-            )
-            updated = entry.get("updated") or entry.get("created") or ""
-            model = entry.get("last_model") or "default model"
-            index = self.history_combo.count() - 1
-            self.history_combo.setItemData(
-                index,
-                f"{self._conversation_label(entry)}\nlast used {updated}\nmodel: {model}",
-                Qt.ItemDataRole.ToolTipRole,
-            )
-            if entry["id"] == self._thread_id:
-                selected = index
-        if selected < 0 and self._thread_id:
-            # A new chat has no index entry until its first message. Without a
-            # row of its own, the combo would show (and "select") the most
-            # recent conversation, which then could not be picked to reopen.
-            self.history_combo.insertItem(0, "New conversation", self._thread_id)
-            selected = 0
-        if selected >= 0:
-            self.history_combo.setCurrentIndex(selected)
-        self.history_combo.blockSignals(False)
+        """No-op: conversation history is now accessed via the ⋯ overflow menu dialog."""
+        pass
 
     def _on_new_chat(self) -> None:
         """Start a new conversation with a fresh thread id."""
@@ -2552,12 +2536,8 @@ class ChatPanel(QWidget):
             self._on_new_chat()
 
     def _on_history_changed(self, index: int) -> None:
-        """Reopen the conversation picked in the dropdown."""
-        if index < 0 or self.is_busy():
-            return
-        thread_id = self.history_combo.itemData(index)
-        if thread_id and thread_id != self._thread_id:
-            self._open_conversation(thread_id)
+        """No-op: conversation history is now accessed via the ⋯ overflow menu dialog."""
+        pass
 
     def _open_conversation(self, thread_id: str) -> None:
         """Show a stored conversation and make it the active one."""
@@ -2692,7 +2672,7 @@ class ChatPanel(QWidget):
         self._redraw_timer.start()
 
     def _render_empty_state(self) -> None:
-        """Calm Gemini-style empty transcript with three contextual starters."""
+        """Calm empty transcript with minimal prompt and styled starter pills."""
         from system_sl.frontend.gui.theme import derive_tokens, get_current_theme_tokens
 
         t = derive_tokens(get_current_theme_tokens())
@@ -2701,23 +2681,30 @@ class ChatPanel(QWidget):
             "Prioritize my open tasks",
             "Review goal neglect",
         )
-        chips = "".join(
-            f'<a href="starter:{html.escape(prompt)}" '
-            f'style="color:{t["sys_color_text_highlight"]};'
+        # Pill button style: 6px 12px padding, 999px radius, 1px border, 8px gap
+        pill_style = (
             f'background-color:{t["sys_color_data_soft"]};'
             f'border:1px solid {t["sys_color_edge_light"]};'
-            'border-radius:999px; padding:5px 12px; text-decoration:none;">'
-            f"{html.escape(prompt)}</a> &nbsp; "
+            'border-radius:999px; padding:6px 12px;'
+            f'color:{t["sys_color_text_highlight"]};'
+            'text-decoration:none; font-size:12px; font-weight:500;'
+        )
+        chips = "".join(
+            f'<a href="starter:{html.escape(prompt)}" style="{pill_style}">'
+            f"{html.escape(prompt)}</a>"
             for prompt in starters
         )
+        # Join with 8px gap using inline-block and margin
+        chips_html = '<span style="display:inline-block; margin-right:8px;">' + '</span><span style="display:inline-block; margin-right:8px;">'.join(
+            f'<a href="starter:{html.escape(prompt)}" style="{pill_style}">{html.escape(prompt)}</a>'
+            for prompt in starters
+        ) + '</span>'
         self.transcript.setHtml(
-            '<div style="text-align:center; margin-top:52px;">'
-            f'<div style="font-size:20px; font-weight:300; letter-spacing:0.5px; '
-            f'color:{t["sys_color_text_main"]};">'
-            "Ready when you are</div>"
-            f'<div style="font-size:12px; margin-top:8px; color:{t["sys_color_text_secondary"]};">'
-            "Ask about your tasks, goals, schedule, or codebase.</div>"
-            f'<div style="margin-top:22px;">{chips}</div>'
+            '<div style="text-align:center; margin-top:48px;">'
+            f'<div style="font-size:15px; font-weight:400; letter-spacing:0.3px; '
+            f'color:{t["sys_color_text_secondary"]}; margin-bottom:16px;">'
+            "Ask about tasks, goals, schedule, or codebase.</div>"
+            f'<div style="margin-top:16px;">{chips_html}</div>'
             "</div>"
         )
 
@@ -3580,19 +3567,12 @@ class ChatPanel(QWidget):
         return False
 
     def _apply_composer_shadow(self, tokens: dict) -> None:
-        """Subtle elevation on the Tier-2 composer card only."""
-        from PySide6.QtWidgets import QGraphicsDropShadowEffect
-
-        from system_sl.frontend.gui.theme import derive_tokens
-
+        """No drop shadow - clean 1px border via stylesheet provides elevation."""
+        # Remove any existing drop shadow effect
         effect = self.composer_card.graphicsEffect()
-        if not isinstance(effect, QGraphicsDropShadowEffect):
-            effect = QGraphicsDropShadowEffect(self.composer_card)
-            self.composer_card.setGraphicsEffect(effect)
-        effect.setBlurRadius(18)
-        effect.setXOffset(0)
-        effect.setYOffset(4)
-        effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
+        if effect is not None:
+            self.composer_card.setGraphicsEffect(None)
+            effect.deleteLater()
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
         """Recolour the panel and the transcript for a new palette.
@@ -5352,12 +5332,8 @@ class ChatPanel(QWidget):
         # compose the next message and queue it.
         self.input_box.setEnabled(True)
         self.model_combo.setEnabled(not busy)
-        self.refresh_btn.setEnabled(not busy)
-        self.settings_btn.setEnabled(not busy)
-        # Switching conversations mid-reply would orphan the running turn.
-        self.history_combo.setEnabled(not busy)
         self.new_chat_btn.setEnabled(not busy)
-        self.delete_chat_btn.setEnabled(not busy)
+        self.overflow_btn.setEnabled(not busy)
         self.stop_button.setEnabled(busy)
         self.busy_changed.emit(busy)
 
