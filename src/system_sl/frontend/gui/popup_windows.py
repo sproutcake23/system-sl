@@ -3167,12 +3167,20 @@ class BatchProposalDialog(QDialog):
         return tint
 
     def _style_header(self, tokens: dict) -> None:
-        self._header.setStyleSheet(
-            "font-weight: bold; font-size: 13px; "
-            f"color: {tokens.get('sys_color_text_main', '#edf0f5')};"
-        )
+        """Apply shared dialog QSS and subtle elevation on the dialog layer."""
+        from PySide6.QtWidgets import QGraphicsDropShadowEffect
 
-    def refresh_theme(self, tokens: dict | None = None) -> None:
+        from system_sl.frontend.gui.theme import derive_tokens
+
+        self.setStyleSheet(get_dialog_stylesheet(tokens))
+        effect = self.graphicsEffect()
+        if not isinstance(effect, QGraphicsDropShadowEffect):
+            effect = QGraphicsDropShadowEffect(self)
+            self.setGraphicsEffect(effect)
+        effect.setBlurRadius(18)
+        effect.setXOffset(0)
+        effect.setYOffset(6)
+        effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
         """Recolour the header and the duplicate-row tint for a new palette."""
         tokens = tokens or get_current_theme_tokens()
         self._style_header(tokens)
@@ -3393,12 +3401,20 @@ class GoalBatchProposalDialog(QDialog):
         return tint
 
     def _style_header(self, tokens: dict) -> None:
-        self._header.setStyleSheet(
-            "font-weight: bold; font-size: 13px; "
-            f"color: {tokens.get('sys_color_text_main', '#edf0f5')};"
-        )
+        """Apply shared dialog QSS and subtle elevation on the dialog layer."""
+        from PySide6.QtWidgets import QGraphicsDropShadowEffect
 
-    def refresh_theme(self, tokens: dict | None = None) -> None:
+        from system_sl.frontend.gui.theme import derive_tokens
+
+        self.setStyleSheet(get_dialog_stylesheet(tokens))
+        effect = self.graphicsEffect()
+        if not isinstance(effect, QGraphicsDropShadowEffect):
+            effect = QGraphicsDropShadowEffect(self)
+            self.setGraphicsEffect(effect)
+        effect.setBlurRadius(18)
+        effect.setXOffset(0)
+        effect.setYOffset(6)
+        effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
         tokens = tokens or get_current_theme_tokens()
         self._style_header(tokens)
         self._duplicate_tint = self._tint_for(tokens)
