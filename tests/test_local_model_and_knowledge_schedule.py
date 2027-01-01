@@ -297,4 +297,5 @@ def test_settings_window_has_knowledge_and_local_model_tabs(app):
     assert "Local Model" in labels
     assert "Notifications" in labels
     assert "News" in labels
-    assert dialog.pane.tabs.count() == 7
+    assert "Goals" not in labels
+    assert dialog.pane.tabs.count() == 6
