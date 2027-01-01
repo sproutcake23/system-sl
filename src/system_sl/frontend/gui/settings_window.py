@@ -22,6 +22,7 @@ from system_sl.frontend.gui.chat_panel import LLMSettingsPage
 from system_sl.frontend.gui.engine_settings import EngineSettingsPage
 from system_sl.frontend.gui.knowledge_settings import KnowledgeSettingsPage
 from system_sl.frontend.gui.local_model_settings import LocalModelSettingsPage
+from system_sl.frontend.gui.notification_settings_page import NotificationSettingsPage
 
 
 def _scrollable(page: QWidget) -> QScrollArea:
@@ -42,11 +43,13 @@ class SettingsPane(QWidget):
     ENGINE_TAB = 2
     KNOWLEDGE_TAB = 3
     LOCAL_MODEL_TAB = 4
+    NOTIFICATION_TAB = 5
 
     llm_saved = Signal()
     engine_saved = Signal()
     knowledge_saved = Signal()
     local_model_saved = Signal()
+    notification_saved = Signal()
     knowledge_run_requested = Signal()
     close_requested = Signal()
 
@@ -72,6 +75,9 @@ class SettingsPane(QWidget):
         self.local_model_page = LocalModelSettingsPage()
         self.local_model_page.saved.connect(self.local_model_saved)
 
+        self.notification_page = NotificationSettingsPage()
+        self.notification_page.saved.connect(self.notification_saved)
+
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)
         self.tabs.addTab(general_tab, "General")
@@ -79,6 +85,7 @@ class SettingsPane(QWidget):
         self.tabs.addTab(_scrollable(self.engine_page), "Goals & Priority")
         self.tabs.addTab(_scrollable(self.knowledge_page), "Knowledge")
         self.tabs.addTab(_scrollable(self.local_model_page), "Local Model")
+        self.tabs.addTab(_scrollable(self.notification_page), "Notifications")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -129,11 +136,13 @@ class AppSettingsDialog(QDialog):
     ENGINE_TAB = SettingsPane.ENGINE_TAB
     KNOWLEDGE_TAB = SettingsPane.KNOWLEDGE_TAB
     LOCAL_MODEL_TAB = SettingsPane.LOCAL_MODEL_TAB
+    NOTIFICATION_TAB = SettingsPane.NOTIFICATION_TAB
 
     llm_saved = Signal()
     engine_saved = Signal()
     knowledge_saved = Signal()
     local_model_saved = Signal()
+    notification_saved = Signal()
     knowledge_run_requested = Signal()
 
     def __init__(self, general_page: QWidget, parent: Optional[QWidget] = None):
@@ -146,6 +155,7 @@ class AppSettingsDialog(QDialog):
         self.pane.engine_saved.connect(self.engine_saved)
         self.pane.knowledge_saved.connect(self.knowledge_saved)
         self.pane.local_model_saved.connect(self.local_model_saved)
+        self.pane.notification_saved.connect(self.notification_saved)
         self.pane.knowledge_run_requested.connect(self.knowledge_run_requested)
 
         close_box = QDialogButtonBox(QDialogButtonBox.Close)

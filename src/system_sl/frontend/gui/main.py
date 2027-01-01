@@ -21,13 +21,15 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QFileDialog,
     QInputDialog,
     QLayout,
     QSizePolicy,
     QSystemTrayIcon,
     QMenu,
-    QSpinBox,
+)
+from system_sl.utils.notification_settings import (
+    load_notification_interval_minutes,
+    load_notifications_enabled,
 )
 from system_sl.frontend.gui.background_tasks_widget import BackgroundTasksWidget
 from system_sl.frontend.gui.data_issue_reporter import DataIssueMonitor
@@ -78,22 +80,11 @@ from system_sl.services.aw_provider import (
     set_aw_mode,
     should_offer_install,
 )
-from system_sl.utils.audio_manager import (
-    play_sound,
-    set_sound_setting,
-    default_sounds_dir,
-)
 from system_sl.utils.autostart_migration import initialize_application_autostart
 from system_sl.utils.worker_threads import (
     new_worker_thread,
     run_in_background,
     shutdown_workers,
-)
-from system_sl.utils.notification_settings import (
-    load_notification_interval_minutes,
-    load_notifications_enabled,
-    save_notification_interval_minutes,
-    save_notifications_enabled,
 )
 from system_sl.utils.i18n import tr
 from system_sl.utils.tab_session import RESTORE_TABS_DEFAULT, RESTORE_TABS_KEY
@@ -468,7 +459,7 @@ class MainWindow(QMainWindow):
         # user asked for reminders, and never fire at launch: the hourly timer
         # owns the schedule. (--bg still notifies immediately; that run exists
         # to deliver the login reminder.)
-        if self.notifications_check.isChecked():
+        if load_notifications_enabled():
             self._start_notifier(notify_now=False)
 
         self._data_issue_monitor = DataIssueMonitor(self)
@@ -831,6 +822,7 @@ class MainWindow(QMainWindow):
             pane.llm_saved.connect(self._on_llm_saved)
             pane.engine_saved.connect(self._on_goals_changed)
             pane.knowledge_saved.connect(self._on_knowledge_saved)
+            pane.notification_saved.connect(self._on_notification_saved)
             pane.knowledge_run_requested.connect(self._on_knowledge_run_requested)
             pane.close_requested.connect(self._close_settings_tab)
             pane.set_llm_available(
@@ -852,6 +844,25 @@ class MainWindow(QMainWindow):
         """Close the embedded Settings tab when the LLM form's OK/Cancel is hit."""
         self.tab_workspace.close_page(SETTINGS)
 
+    def _on_notification_saved(self) -> None:
+        """Notification settings changed: apply them to the running notifier."""
+        # The page persists to QSettings immediately, and a running controller
+        # re-reads interval/enabled on every tick — but it can only do that
+        # while it exists. Start it when reminders are switched on (matching
+        # the old General-tab toggle, which fired immediately), stop it when
+        # they are switched off, and retime an active timer at once so a
+        # lengthened interval is not re-fired by the old one.
+        controller = self.notifier_controller
+        if load_notifications_enabled():
+            if controller is None:
+                self._start_notifier(notify_now=True)
+            else:
+                desired_ms = load_notification_interval_minutes() * 60000
+                if controller.timer.interval() != desired_ms:
+                    controller.timer.setInterval(desired_ms)
+        elif controller is not None:
+            self._stop_notifier()
+
     def _on_chat_busy_changed(self, _busy: bool) -> None:
         busy = any(p.is_busy() for p in self.tab_workspace.chat_panels())
         pane = self.tab_workspace.get_page(SETTINGS)
@@ -868,47 +879,6 @@ class MainWindow(QMainWindow):
 
     def _build_general_settings_page(self) -> QWidget:
         """Build the Settings window's General tab."""
-        self.notifications_check = QCheckBox("Notifications")
-        self.notifications_check.setChecked(load_notifications_enabled())
-        self.notifications_check.setToolTip(
-            "Show the hourly task reminder while THE SYSTEM is running.\n"
-            "Turn this off to stop reminders without changing login autostart."
-        )
-        self.notifications_check.toggled.connect(self._toggle_notifications)
-
-        self.check_box = QCheckBox("Notification AutoStart")
-        self.check_box.setChecked(self.autostart.is_enabled())
-        self.check_box.setToolTip(
-            "Launch the hourly notifier at login.\n"
-            "This is separate from the Notifications option: it does not turn "
-            "reminders on or off while THE SYSTEM is running."
-        )
-        self.check_box.clicked.connect(self.notification_autostart)
-
-        self.sound_button = QPushButton("Notification Sound")
-        self.sound_button.setIcon(get_icon("sound"))
-        self.sound_button.clicked.connect(self.change_notification_sound)
-
-        self.notification_interval_spin = QSpinBox()
-        self.notification_interval_spin.setRange(5, 1440)
-        self.notification_interval_spin.setSuffix(" min")
-        self.notification_interval_spin.setValue(load_notification_interval_minutes())
-        self.notification_interval_spin.setToolTip(
-            "How often to show the task reminder popup.\n"
-            "Tasks with their own remind time (Edit Task) use that instead; "
-            "snoozed tasks stay silent until their snooze ends."
-        )
-        self.notification_interval_spin.valueChanged.connect(
-            self._on_notification_interval_changed
-        )
-        interval_row = QWidget()
-        interval_layout = QHBoxLayout(interval_row)
-        interval_layout.setContentsMargins(0, 0, 0, 0)
-        interval_layout.setSpacing(8)
-        interval_layout.addWidget(QLabel("Remind every"))
-        interval_layout.addWidget(self.notification_interval_spin)
-        self.notification_interval_row = interval_row
-
         self.activitywatch_check = QCheckBox("ActivityWatch Tracking")
         # The support probe scans processes (a few hundred ms), so the checkbox
         # starts from the cheap provider preference. The support-probe worker
@@ -1158,15 +1128,6 @@ class MainWindow(QMainWindow):
         page_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
         sections = (
-            (
-                "Notifications",
-                (
-                    self.notifications_check,
-                    self.check_box,
-                    self.sound_button,
-                    self.notification_interval_row,
-                ),
-            ),
             ("ActivityWatch", (self.activitywatch_check, aw_mode_row, self.aw_url_row, break_row)),
             (
                 "Web Search",
@@ -1722,7 +1683,6 @@ class MainWindow(QMainWindow):
                     logger.warning("could not clear %s", secret, exc_info=True)
 
         def _after_reset(_res=None) -> None:
-            self.notifications_check.setChecked(load_notifications_enabled())
             self.activitywatch_check.setChecked(get_provider().is_enabled())
             self.auto_update_check.setChecked(load_auto_update_preference())
             self.google_sync_toggle.setChecked(False)
@@ -2064,29 +2024,6 @@ class MainWindow(QMainWindow):
         if self.intel_window is not None:
             self.intel_window.handle_background_briefing(briefing)
 
-    def notification_autostart(self):
-        enabled = self.check_box.isChecked()
-        self.check_box.setEnabled(False)
-
-        def _toggle():
-            self.autostart.toggle()
-            return enabled
-
-        def _done(state):
-            self.check_box.setEnabled(True)
-            show_toast(
-                self,
-                "Enabled login autostart" if state else "Disabled login autostart",
-                level="success",
-                title="Auto Start",
-            )
-
-        def _fail(err: str):
-            self.check_box.setEnabled(True)
-            show_toast(self, err, level="warning", title="Auto Start")
-
-        run_in_background(_toggle, on_result=_done, on_error=_fail)
-
     def _start_notifier(self, notify_now: bool = True):
         """Run the hourly task reminder inside this process."""
         if self.notifier_controller is not None:
@@ -2117,23 +2054,6 @@ class MainWindow(QMainWindow):
             self.notifier_view.hide()
             self.notifier_view.deleteLater()
             self.notifier_view = None
-
-    def _toggle_notifications(self, enabled):
-        save_notifications_enabled(enabled)
-        if enabled:
-            self._start_notifier(notify_now=True)
-        else:
-            self._stop_notifier()
-
-    def _on_notification_interval_changed(self, minutes: int) -> None:
-        """Persist the reminder cadence and retime a running notifier."""
-        stored = save_notification_interval_minutes(int(minutes))
-        controller = getattr(self, "notifier_controller", None)
-        if controller is not None:
-            try:
-                controller.timer.setInterval(stored * 60000)
-            except Exception:
-                logger.debug("could not retime notifier", exc_info=True)
 
     def _sync_aw_mode_controls(self) -> None:
         """Reflect the provider's current mode/URL in the AW settings controls."""
@@ -2525,21 +2445,6 @@ class MainWindow(QMainWindow):
         self._set_sidebar_button_label(self.google_button, "Google")
         self._sync_worker = None
         self._sync_thread = None
-
-    def change_notification_sound(self):
-        file_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select Notification Sound",
-            str(default_sounds_dir()),
-            "Audio Files (*.wav *.mp3)",
-        )
-        if file_path:
-            try:
-                set_sound_setting(file_path)
-                play_sound(file_path)
-                show_toast(self, "Notification sound updated!", level="success", title="Sound")
-            except Exception as e:
-                show_toast(self, f"Failed to set sound: {e}", level="warning", title="Sound Error")
 
     def install_desktop_shortcut(self):
         """Move the AppImage to ~/Applications and add a menu entry in the background."""
