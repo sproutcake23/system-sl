@@ -8,13 +8,13 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 
 <table>
   <tr>
-    <td align="center"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/main.gif?raw=true" width="240" alt="Main menu"/><br/><em>Main menu</em></td>
-    <td align="center"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/tasks.gif?raw=true" width="240" alt="Task manager"/><br/><em>Task manager</em></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/main-dark.gif?raw=true"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/main.gif?raw=true" width="240" alt="Main menu"></picture><br/><em>Main menu</em></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/tasks-dark.gif?raw=true"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/tasks.gif?raw=true" width="240" alt="Task manager"></picture><br/><em>Task manager</em></td>
   </tr>
   <tr>
-    <td align="center"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/chat.gif?raw=true" width="240" alt="Chat"/><br/><em>Chat</em></td>
-    <td align="center"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/notification.gif?raw=true" width="240" alt="System notification"/><br/><em>System notification</em></td>
-    <td align="center"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/settings.gif?raw=true" width="240" alt="Settings window"/><br/><em>Settings</em></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/chat-dark.gif?raw=true"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/chat.gif?raw=true" width="240" alt="Chat"></picture><br/><em>Chat</em></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/notification-dark.gif?raw=true"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/notification.gif?raw=true" width="240" alt="System notification"></picture><br/><em>System notification</em></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/settings-dark.gif?raw=true"><img src="https://github.com/sproutcake23/System-SL/blob/main/src/system_sl/assets/settings.gif?raw=true" width="240" alt="Settings window"></picture><br/><em>Settings</em></td>
   </tr>
 </table>
 
@@ -28,7 +28,7 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 - **Document Attachments** — Attach or drag in a PDF, DOCX, HTML, or text file and review the tasks found in it before they're added. Scanned PDFs are read with OCR.
 - **Google Tasks Sync** — Import your Google Tasks as quests. Opt-in from Settings.
 - **Desktop Reminders** — Toast popups drawn by the app in the System's style (not OS-native notifications), with custom notification sounds.
-- **Daily Intel** — A personalized daily briefing from trusted technology and industry feeds, organized by your persona, active quests, and general discovery. Includes explainable relevance, AI or local summaries, feedback controls, and offline caching.
+- **Daily Intel** — A personalized daily briefing from trusted technology and industry feeds, organized by your persona, active quests, and general discovery. Includes AI or local summaries, feedback controls, and offline caching.
 - **Background Reminder** — An hourly notifier that keeps you on track, with its own on/off switch.
 - **Cross-Platform Autostart** — Register the notifier on Linux, Windows, or macOS.
 - **Themes** — Follow the system’s light/dark appearance, choose Light, pick a darker near-black Dark palette, or generate colors from your wallpaper.

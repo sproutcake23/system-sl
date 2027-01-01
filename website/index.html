@@ -62,7 +62,7 @@ nav{position:fixed;z-index:9;top:env(safe-area-inset-top,0);left:0;right:0;displ
 .eyebrow{display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border-radius:999px;border:1px solid rgba(var(--ink-rgb),.16);background:rgba(var(--ink-rgb),.04);color:var(--ink);font-size:.68rem;font-weight:500;letter-spacing:.12em;text-transform:uppercase}
 .title .sub{margin:22px auto 0;max-width:650px;font-size:clamp(1rem,1.6vw,1.22rem);line-height:1.5}
 .btns{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin-top:28px}
-.win{width:min(1000px,92vw);border:1px solid rgba(var(--ink-rgb),.12);border-radius:22px;overflow:hidden;background:var(--panel);box-shadow:0 40px 120px -40px rgba(0,0,0,.85);
+.win{width:min(720px,92vw);border:1px solid rgba(var(--ink-rgb),.12);border-radius:22px;overflow:hidden;background:var(--panel);box-shadow:0 40px 120px -40px rgba(0,0,0,.85);
  --o:clamp(0,(var(--p,0) - .15)*2,1);clip-path:inset(calc(50% - var(--o)*50%) calc(50% - clamp(0,var(--p,0)*6,1)*50%));opacity:clamp(0,var(--p,0)*12,1);transform:scale(calc(.82 + var(--o)*.18))}
 .win img{width:100%;height:auto;display:block}
 .say{padding:20vh 7vw;max-width:1200px;margin:auto;font-size:clamp(2rem,4.6vw,3.8rem);font-weight:700;line-height:1.15;letter-spacing:-.035em}
@@ -433,7 +433,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
    <a class="btn ghost" href="#tour">See it in action ↓</a>
   </div>
  </div>
- <div class="win"><img src="main.gif" width="720" height="466" alt="The System main window"></div>
+ <div class="win"><img src="main.gif" data-porcelain="main-dark.gif" data-darktheme="main.gif" width="720" height="466" alt="The System main window"></div>
 </div></header>
 
 <section class="say" id="say">A to-do list waits for you. The System tells you what comes next, reminds you when you drift, talks it through with you — and keeps your data yours.</section>
@@ -453,7 +453,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
   <article class="step"><h2>Hard to ignore.</h2><p>Styled desktop reminders with your own sounds, plus an hourly nudge you can switch off.</p></article>
   <article class="step"><h2>Yours to tune.</h2><p>Light, dark or colors drawn from your wallpaper. Pick Gemini, Ollama, LM Studio and more.</p></article>
  </div>
- <div class="screen"><img src="tasks.gif" width="720" height="394" loading="lazy" alt="Task manager"><img src="chat.gif" width="720" height="466" loading="lazy" alt="Chat with the System"><img src="notification.gif" width="720" height="458" loading="lazy" alt="Reminder popup"><img src="settings.gif" width="720" height="526" loading="lazy" alt="Settings"></div>
+ <div class="screen"><img src="tasks.gif" data-porcelain="tasks-dark.gif" data-darktheme="tasks.gif" width="720" height="394" loading="lazy" alt="Task manager"><img src="chat.gif" data-porcelain="chat-dark.gif" data-darktheme="chat.gif" width="720" height="466" loading="lazy" alt="Chat with the System"><img src="notification.gif" data-porcelain="notification-dark.gif" data-darktheme="notification.gif" width="720" height="458" loading="lazy" alt="Reminder popup"><img src="settings.gif" data-porcelain="settings-dark.gif" data-darktheme="settings.gif" width="720" height="526" loading="lazy" alt="Settings"></div>
 </section>
 
 <section class="engine" id="priority">
@@ -809,6 +809,13 @@ function pickDyn(avoid){
  const pool=DYNAMIC_PALETTES.filter(p=>p.id!==avoid);
  return pool[Math.floor(Math.random()*pool.length)]||DYNAMIC_PALETTES[0];
 }
+function syncDemoGifs(name){
+ const porcelain=name==='porcelain';
+ $$('img[data-porcelain]').forEach(img=>{
+  const src=porcelain?img.dataset.porcelain:img.dataset.darktheme;
+  if(img.getAttribute('src')!==src)img.setAttribute('src',src);
+ });
+}
 function applyTheme(name,save,restore){
  const valid=themeBtns.some(b=>b.dataset.theme===name);
  if(!valid)name='system';
@@ -823,6 +830,7 @@ function applyTheme(name,save,restore){
   html.removeAttribute('data-dyn');
  }
  const mt=$('meta[name="theme-color"]');if(mt)mt.setAttribute('content',bg);
+ syncDemoGifs(name);
  if(save){try{localStorage.setItem('sl-theme',name)}catch(e){}}
 }
 let savedTheme=null,savedDyn=null;try{savedTheme=localStorage.getItem('sl-theme');savedDyn=localStorage.getItem(DYN_KEY)}catch(e){}
