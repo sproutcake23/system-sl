@@ -47,9 +47,10 @@ def preset_choices() -> list[ModelChoice]:
     for key, preset in list_preset_items():
         if key == "custom" or not preset.default_model:
             continue
+        icon = "🦙" if key in ("ollama", "lm_studio") else "☁️"
         choices.append(
             ModelChoice(
-                f"{preset.name}: {preset.default_model}",
+                f"{icon} {preset.name}: {preset.default_model}",
                 preset.default_model,
                 preset=key,
             )
@@ -91,7 +92,7 @@ def build_dropdown_choices(
         groups.append(
             [
                 ModelChoice(
-                    model,
+                    f"✦ {model}",
                     model,
                     preset=active_key,
                     use_active_config=True,
@@ -103,17 +104,17 @@ def build_dropdown_choices(
             groups.append(
                 [
                     ModelChoice(
-                        f"{config.system_model} (default)",
+                        f"✦ {config.system_model} (default)",
                         config.system_model,
                         preset=default_key,
                     )
                 ]
             )
     else:
-        groups.append([ModelChoice("Configure LLM in Settings…", "", enabled=False)])
+        groups.append([ModelChoice("⚙ Configure LLM in Settings…", "", enabled=False)])
 
     if discovery_running:
-        groups.append([ModelChoice("Discovering local models…", "", enabled=False)])
+        groups.append([ModelChoice("🔍 Discovering local models…", "", enabled=False)])
     else:
         groups.append(
             [
@@ -126,7 +127,7 @@ def build_dropdown_choices(
         groups.append(
             [
                 ModelChoice(
-                    f"{'Free · ' if m.is_free else ''}{m.name} ({m.id})",
+                    f"☁️ {'✨ ' if m.is_free else ''}{m.name} ({m.id})",
                     m.id,
                     preset=provider,
                 )
@@ -136,7 +137,7 @@ def build_dropdown_choices(
 
     groups.append(preset_choices())
     groups.append(
-        [ModelChoice("Custom / Configure LLM in Settings…", "", action="configure")]
+        [ModelChoice("⚙ Custom / Configure LLM in Settings…", "", action="configure")]
     )
     return _dedupe_groups(groups)
 

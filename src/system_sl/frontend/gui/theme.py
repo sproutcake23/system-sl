@@ -16,54 +16,54 @@ import base64
 import logging
 import re
 
-# --- Light theme: Porcelain (aqua-to-lavender daylight, crisp white controls) ---
+# --- Light theme: Porcelain (crisp daylight, warm white) ---
 LIGHT_TOKENS = {
-    "sys_color_background": "#d8eef2",
+    "sys_color_background": "#f7f7f9",
     "sys_color_surface": "#ffffff",
     "sys_color_surface_raised": "#f7fbfd",
-    "sys_color_border": "#a7cdd6",
-    "sys_color_border_muted": "#cde0e6",
-    "sys_color_primary": "#0369a1",
-    "sys_color_primary_light": "#0284c7",
-    "sys_color_primary_dim": "rgba(2, 132, 199, 0.09)",
-    "sys_color_primary_hover": "rgba(2, 132, 199, 0.15)",
-    "sys_color_primary_pressed": "rgba(2, 132, 199, 0.24)",
-    "sys_color_text_main": "#0b2226",
-    "sys_color_text_secondary": "#33555e",
-    "sys_color_text_highlight": "#0369a1",
-    "sys_color_text_muted": "#526f77",
+    "sys_color_border": "#dbe1ea",
+    "sys_color_border_muted": "#e9edf3",
+    "sys_color_primary": "#0369eb",
+    "sys_color_primary_light": "#1d4ed8",
+    "sys_color_primary_dim": "rgba(3, 105, 235, 0.09)",
+    "sys_color_primary_hover": "rgba(3, 105, 235, 0.15)",
+    "sys_color_primary_pressed": "rgba(3, 105, 235, 0.24)",
+    "sys_color_text_main": "#0b1320",
+    "sys_color_text_secondary": "#3a5561",
+    "sys_color_text_highlight": "#1d4ed8",
+    "sys_color_text_muted": "#5c7c87",
     "sys_color_on_primary": "#ffffff",
-    "sys_color_button_text": "#0369a1",
+    "sys_color_button_text": "#1d4ed8",
     "sys_color_success": "#059669",
     "sys_color_alert": "#dc2626",
     "sys_color_on_alert": "#ffffff",
     "sys_color_disabled_surface": "rgba(11, 34, 38, 0.04)",
-    "sys_color_selection_text": "#0b2226",
+    "sys_color_selection_text": "#0b1320",
 }
 
-# --- Dark theme: Petrol Obsidian (vibrant aqua data, coral CTA, deep petrol) ---
+# --- Dark theme: Glass Black (Fey-inspired, pure smoked glass) ---
 DARK_TOKENS = {
-    "sys_color_background": "#04161f",
-    "sys_color_surface": "#0b3444",
-    "sys_color_surface_raised": "#0e3d4f",
-    "sys_color_border": "#2e7385",
-    "sys_color_border_muted": "#1d5263",
-    "sys_color_primary": "#1fe0ff",
-    "sys_color_primary_light": "#6beeff",
-    "sys_color_primary_dim": "rgba(31, 224, 255, 0.12)",
-    "sys_color_primary_hover": "rgba(31, 224, 255, 0.18)",
-    "sys_color_primary_pressed": "rgba(31, 224, 255, 0.28)",
-    "sys_color_text_main": "#eaf7f7",
-    "sys_color_text_secondary": "#a8d2dc",
-    "sys_color_text_highlight": "#6beeff",
-    "sys_color_text_muted": "#7ea8b3",
-    "sys_color_on_primary": "#04161f",
-    "sys_color_button_text": "#6beeff",
-    "sys_color_success": "#2ee59d",
-    "sys_color_alert": "#ff5c8a",
-    "sys_color_on_alert": "#1a080f",
-    "sys_color_disabled_surface": "rgba(72, 228, 255, 0.04)",
-    "sys_color_selection_text": "#eaf7f7",
+    "sys_color_background": "#050507",
+    "sys_color_surface": "#09090c",
+    "sys_color_surface_raised": "#121216",
+    "sys_color_border": "#1f1f23",
+    "sys_color_border_muted": "#14141a",
+    "sys_color_primary": "#f5f5f7",
+    "sys_color_primary_light": "#f5f5f7",
+    "sys_color_primary_dim": "rgba(245, 245, 247, 0.12)",
+    "sys_color_primary_hover": "rgba(245, 245, 247, 0.18)",
+    "sys_color_primary_pressed": "rgba(245, 245, 247, 0.28)",
+    "sys_color_text_main": "#f5f5f7",
+    "sys_color_text_secondary": "#a1a1aa",
+    "sys_color_text_highlight": "#f5f5f7",
+    "sys_color_text_muted": "#63636b",
+    "sys_color_on_primary": "#09090b",
+    "sys_color_button_text": "#f5f5f7",
+    "sys_color_success": "#30d158",
+    "sys_color_alert": "#ff453a",
+    "sys_color_on_alert": "#09090b",
+    "sys_color_disabled_surface": "rgba(150, 230, 255, 0.04)",
+    "sys_color_selection_text": "#f5f5f7",
 }
 
 THEME_MODES = ("system", "light", "dark", "dynamic")
@@ -335,6 +335,11 @@ def derive_tokens(tokens: dict | None = None) -> dict:
     t["sys_color_danger_soft"] = (
         "rgba(255, 92, 138, 0.14)" if dark else "rgba(220, 38, 38, 0.09)"
     )
+    # Selection highlights: soft translucent for both modes
+    t["sys_color_selection_bg"] = (
+        "rgba(255, 255, 255, 0.09)" if dark else "rgba(15, 23, 42, 0.08)"
+    )
+    t["sys_color_selection_text"] = t["sys_color_text_main"]
 
     # --- Vibrant Petrol Glass derived tokens (QSS-only, never in QPalette) ---
     t["sys_color_ambient_a"] = ambient_a
@@ -365,6 +370,7 @@ def derive_tokens(tokens: dict | None = None) -> dict:
         edge_light = "rgba(11, 34, 38, 0.14)"
         accent_cta, on_accent_cta = "#e11d48", "#ffffff"
     t["sys_color_edge_light"] = edge_light
+    t["sys_color_border_default"] = edge_light
     t["sys_color_glass"] = _glass_rgba(
         glass_fill, 0.82 if dark else 0.88, ambient_b, dark
     )
@@ -596,7 +602,7 @@ def get_stylesheet(t=None):
 QWidget {{
     background-color: {t['sys_color_surface']};
     color: {t['sys_color_text_main']};
-    font-family: "Inter", "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif;
+    font-family: "Geist", "Inter", "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif;
     font-size: 13px;
 }}
 
@@ -709,10 +715,10 @@ QTabBar::tab:disabled {{
 }}
 
 /* --- Main tab workspace: calm segmented pill tab bar --- */
-/* Browser-style focused tabs: active tab merges with the content surface. */
+/* Browser-style focused tabs: active tab merges into the pane surface below. */
 QTabWidget#mainTabs::pane {{
     background-color: {t['sys_color_surface']};
-    border: 1px solid {t['sys_color_edge_light']};
+    border: 1px solid {t['sys_color_border_default']};
     border-top: none;
     border-radius: 0px {t['radius_md']} {t['radius_md']} {t['radius_md']};
 }}
@@ -720,17 +726,18 @@ QTabWidget#mainTabs::pane {{
 QTabWidget#mainTabs > QTabBar {{
     background-color: transparent;
     border: none;
-    padding: 2px 4px 0px 4px;
+    padding: 6px 6px 0px 6px;
 }}
 
 QTabWidget#mainTabs > QTabBar::tab {{
     background-color: transparent;
     border: 1px solid transparent;
     border-bottom: none;
-    border-radius: 8px 8px 0px 0px;
+    border-radius: 9px 9px 0px 0px;
     color: {t['sys_color_text_muted']};
-    padding: 7px 14px;
+    padding: 6px 14px 7px 14px;
     margin-right: 2px;
+    margin-bottom: -1px;
 }}
 
 QTabWidget#mainTabs > QTabBar::tab:hover {{
@@ -740,9 +747,13 @@ QTabWidget#mainTabs > QTabBar::tab:hover {{
 
 QTabWidget#mainTabs > QTabBar::tab:selected {{
     background-color: {t['sys_color_surface']};
-    border: 1px solid {t['sys_color_edge_light']};
+    border: 1px solid {t['sys_color_border_default']};
+    /* Flush merge into the pane: the pane draws no border-top and the tab
+       draws no border-bottom, so the two surfaces meet with zero seam and
+       no double hairline; the tab's -1px bottom margin tucks its background
+       over the join. */
     border-bottom: none;
-    border-top: 2px solid {t['sys_color_accent_data']};
+    border-top: 1px solid {t['sys_color_accent_cta']}; /* clean 1px hairline */
     color: {t['sys_color_text_main']};
     font-weight: 600;
 }}
@@ -798,16 +809,26 @@ QToolButton#mainTabs_scroller {{
     color: {t['sys_color_text_secondary']};
 }}
 
-QToolButton#tabAdd {{
+/* Persistent Hide/Show Agent toggle. One shared pill style for the corner
+   widget and the in-dock button; the corner copy additionally gets the
+   margins that line it up with the (6px top-padded) tab row. */
+QPushButton#dockToggle {{
     background-color: transparent;
-    border: 1px solid transparent;
-    border-radius: {t['radius_sm']};
-    padding: 2px;
-}}
-
-QToolButton#tabAdd:hover {{
-    background-color: {t['sys_color_surface_hover']};
     border: 1px solid {t['sys_color_border_subtle']};
+    border-radius: {t['radius_sm']};
+    color: {t['sys_color_text_secondary']};
+    padding: 0px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+QPushButton#dockToggle:hover {{
+    background-color: {t['sys_color_surface_hover']};
+    border: 1px solid {t['sys_color_border_hairline']};
+    color: {t['sys_color_text_main']};
+}}
+QTabWidget#mainTabs QPushButton#dockToggle {{
+    margin-top: 5px;
+    margin-right: 2px;
 }}
 
 QLabel#detachedTitle {{
@@ -1293,11 +1314,6 @@ QToolTip {{
 def get_chip_stylesheet(t=None) -> str:
     """Token-driven QSS for quote/attachment chips and status pills."""
     t = derive_tokens(t)
-    _hdr_bg = (
-        "rgba(255, 255, 255, 0.03)"
-        if _qcolor(t, "sys_color_background").lightness() < 128
-        else "rgba(15, 23, 42, 0.03)"
-    )
     return f"""
 QFrame#quoteChip, QFrame#attachmentChip, QPushButton#statusChip {{
     background-color: {t['sys_color_surface_raised']};
@@ -1437,77 +1453,6 @@ QLabel#themeModeCardSubtitle {{
     color: {t['sys_color_text_muted']};
     font-size: 10px;
 }}
-QFrame#goalSuggestionBar {{
-    background-color: {t['sys_color_surface_raised']};
-    border: 1px solid {t['sys_color_warning']};
-    border-radius: 4px;
-}}
-QFrame#taskDetailsBar {{
-    background-color: {t['sys_color_surface_raised']};
-    border-top: 1px solid {t['sys_color_border']};
-}}
-QPushButton#reviewSuggestedBtn {{
-    background: transparent;
-    border: 1px solid {t['sys_color_warning']};
-    color: {t['sys_color_warning']};
-    padding: 2px 8px;
-    font-size: 11px;
-}}
-QPushButton#howRankingBtn {{
-    background: transparent;
-    border: 1px solid {t['sys_color_border']};
-    color: {t['sys_color_text_secondary']};
-    padding: 2px 8px;
-    font-size: 11px;
-}}
-QPushButton#howRankingBtn:hover {{
-    border-color: {t['sys_color_primary']};
-    color: {t['sys_color_primary']};
-}}
-QFrame#matrixAxisFrame {{
-    background-color: {t['sys_color_background']};
-    border: 1px solid {t['sys_color_border']};
-    border-radius: 10px;
-}}
-QFrame#matrixHeader {{
-    background-color: {_hdr_bg};
-    border-bottom: 1px solid {t['sys_color_border']};
-    border-top-left-radius: 10px;
-    border-top-right-radius: 10px;
-}}
-QLabel#matrixTitle {{
-    font-size: 13px;
-    font-weight: bold;
-    letter-spacing: 0.4px;
-    color: {t['sys_color_text_main']};
-    background: transparent;
-    border: none;
-}}
-QLabel#matrixSubtitle {{
-    font-size: 10px;
-    color: {t['sys_color_text_muted']};
-    background: transparent;
-    border: none;
-}}
-QLabel#axisCorner {{
-    font-size: 9px;
-    font-weight: bold;
-    color: {t['sys_color_text_muted']};
-    background-color: {_hdr_bg};
-    border-right: 1px solid {t['sys_color_border']};
-    border-bottom: 1px solid {t['sys_color_border']};
-}}
-QFrame#nextUpBar {{
-    background-color: {t['sys_color_surface_raised']};
-    border-top: 1px solid {t['sys_color_border']};
-    border-bottom: 1px solid {t['sys_color_border']};
-}}
-QLabel#nextUpLabel {{
-    font-weight: bold;
-    font-size: 10px;
-    letter-spacing: 1px;
-    color: {t['sys_color_primary']};
-}}
 """
 
 
@@ -1634,11 +1579,15 @@ QPushButton#sidebarNav:hover {{
     background-color: {t['sys_color_surface_hover']};
     color: {t['sys_color_text_main']};
 }}
+/* Active nav pill: uniform 8px radius on every corner with a uniform 1px
+   accent outline. A squared-off 3px border-left combined with an asymmetric
+   "0px 8px 8px 0px" radius made the left corners collide with the border arc
+   (and clipped against the rail's own 14px corners) — a uniform radius and
+   border width render a clean pill in both rail states. */
 QPushButton#sidebarNav:checked {{
     background-color: {t['sys_color_primary_soft']};
-    border: 1px solid {t['sys_color_edge_light']};
-    border-left: 3px solid {t['sys_color_accent_cta']};
-    border-radius: 0px {t['radius_sm']} {t['radius_sm']} 0px;
+    border: 1px solid {t['sys_color_accent_cta']};
+    border-radius: {t['radius_sm']};
     color: {t['sys_color_text_main']};
 }}
 QPushButton#sidebarNav:focus {{
@@ -1843,8 +1792,8 @@ QTableCornerButton::section {{
     border: none;
 }}
 QTableWidget::item:selected {{
-    background-color: {t['sys_color_data_soft']};
-    color: {t['sys_color_accent_data']};
+    background-color: {t['sys_color_selection_bg']};
+    color: {t['sys_color_selection_text']};
 }}
 QProgressBar#activityBar {{
     background-color: {t['sys_color_disabled_surface']};

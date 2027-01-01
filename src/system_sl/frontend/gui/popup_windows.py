@@ -1,14 +1,10 @@
 import logging
 import os
-import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import (
     QDate,
-    QDateTime,
-    QEvent,
-    QMimeData,
     QObject,
     QPoint,
     QRect,
@@ -18,14 +14,13 @@ from PySide6.QtCore import (
     QThread,
     Signal,
 )
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPen, QKeySequence, QPolygon, QShortcut
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QKeySequence, QPen, QPolygon, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
     QDateEdit,
-    QDateTimeEdit,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -37,9 +32,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QStackedWidget,
@@ -77,8 +70,6 @@ from system_sl.core.tasks import (
     mark_task_completed,
     remove_tasks,
     set_task_goal,
-    set_task_notes,
-    set_task_quadrant_override,
 )
 from system_sl.frontend.gui.data_issue_reporter import (
     drain_data_issues,
@@ -86,7 +77,6 @@ from system_sl.frontend.gui.data_issue_reporter import (
 )
 from system_sl.frontend.gui.icons import get_icon
 from system_sl.frontend.gui.theme import get_current_theme_tokens, get_dialog_stylesheet
-from system_sl.frontend.gui.toast import show_toast
 from system_sl.utils.data_health import DataIssue, record_issue
 from system_sl.utils.i18n import tr
 from system_sl.utils.paths import get_tasks_file_path
@@ -98,10 +88,7 @@ from system_sl.utils.task_display import (
     quadrant_accent as _shared_quadrant_accent,
     why_here_reason as _why_here_reason,
 )
-from system_sl.utils.worker_threads import new_worker_thread, run_in_background
-
-# Serializes background task/goal mutations so concurrent adds/edits never race.
-_mutation_lock = threading.Lock()
+from system_sl.utils.worker_threads import new_worker_thread
 
 # GUI-added tasks no longer carry a user-chosen category — the model assigns one
 # later. Until then they land in this default bucket.
@@ -131,8 +118,8 @@ _LOCAL_RANK_ROLE = Qt.UserRole + 6
 _INTENSITY_ROLE = Qt.UserRole + 7
 _CATEGORY_ROLE = Qt.UserRole + 8
 _DEADLINE_ROLE = Qt.UserRole + 9
-_WEIGHT_ROLE = Qt.UserRole + 10
 _DONE_ROLE = Qt.UserRole + 11
+_WEIGHT_ROLE = Qt.UserRole + 10
 
 _WEIGHT_OPTIONS = (
     ("Light", "light"),
@@ -183,8 +170,16 @@ _REMINDER_STATE_ICONS = {
 
 def _make_reminder_chip(state_label: str, state, message: str) -> QFrame:
     """Small themed status chip used by the goal neglect reminder dialog."""
+    tokens = get_current_theme_tokens()
     chip = QFrame()
     chip.setObjectName("goalStateChip")
+    chip.setStyleSheet(
+        "QFrame#goalStateChip {"
+        "padding: 2px 6px; border-radius: 3px;"
+        f"border: 1px solid {tokens.get('sys_color_border', '#262626')};"
+        f"background-color: {tokens.get('sys_color_primary_dim', 'transparent')};"
+        "}"
+    )
     chip_layout = QHBoxLayout(chip)
     chip_layout.setContentsMargins(0, 0, 0, 0)
     chip_layout.setSpacing(4)
@@ -200,7 +195,10 @@ def _make_reminder_chip(state_label: str, state, message: str) -> QFrame:
     chip_layout.addWidget(icon_label)
 
     text = QLabel(state_label)
-    text.setObjectName("goalStateText")
+    text.setStyleSheet(
+        f"font-weight: bold; font-size: 11px;"
+        f"color: {tokens.get('sys_color_button_text', '#8db8fb')};"
+    )
     chip_layout.addWidget(text)
     chip.setToolTip(message)
     return chip
@@ -242,8 +240,10 @@ class _ArrowComboBox(QComboBox):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        # Qt's down-arrow is suppressed by the shared QSS so our chevron is
-        # the only one painted.
+        # Suppress Qt's own down-arrow painting so our chevron is the only one.
+        self.setStyleSheet(
+            "QComboBox::down-arrow { image: none; width: 0px; height: 0px; }"
+        )
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -298,8 +298,8 @@ def _deadline_edit_value(checkbox: QCheckBox, edit: QDateEdit) -> QDate | None:
 
 
 class _TaskRowDelegate(QStyledItemDelegate):
-    """Task row: rank, intensity bar, priority flag, title, badges, deadline, #domain chip and G action."""
-    """Task row: rank, priority flag, title, #domain chip, deadline and G action."""
+    """Task row: rank, intensity bar, compact badges, priority flag, deadline pill."""
+
 
     def __init__(self, parent=None, rank_chip_width: int = 0, on_convert_to_goal=None):
         super().__init__(parent)
@@ -360,7 +360,6 @@ class _TaskRowDelegate(QStyledItemDelegate):
         painter.setBrush(QBrush(fill))
         painter.drawRoundedRect(pill, 9, 9)
 
-        # Tiny painted clock face (no emoji or font glyph dependency).
         cx, cy = pill.left() + 9, center_y
         painter.setPen(QPen(ink, 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -402,17 +401,17 @@ class _TaskRowDelegate(QStyledItemDelegate):
             and meta.get("quadrant") == "Q4"
         )
 
+        from PySide6.QtGui import QBrush, QPen
+
         from system_sl.frontend.gui.theme import derive_tokens
 
         tokens = derive_tokens(get_current_theme_tokens())
-        primary_color = tokens.get("sys_color_primary", "#ffd700")
-        text_color = tokens.get("sys_color_text_main", "#cccccc")
-        muted_color = tokens.get("sys_color_text_secondary", "#94a3b8")
-        border_color = tokens.get("sys_color_border", "#333333")
-        alert_color = tokens.get("sys_color_alert", "#ef4444")
         data_color = tokens["sys_color_accent_data"]
         cta_color = tokens["sys_color_accent_cta"]
-        muted_flag_color = tokens["sys_color_text_muted"]
+        text_color = tokens["sys_color_text_main"]
+        muted_color = tokens["sys_color_text_muted"]
+        border_color = tokens["sys_color_border"]
+        alert_color = tokens["sys_color_alert"]
         edge = QColor(tokens["sys_color_edge_light"])
         soft = QColor(tokens["sys_color_primary_soft"])
 
@@ -429,7 +428,7 @@ class _TaskRowDelegate(QStyledItemDelegate):
         raw_intensity = index.data(_INTENSITY_ROLE)
         if isinstance(raw_intensity, (int, float)):
             intensity = max(0.0, min(1.0, float(raw_intensity)))
-            bar_color = QColor("#f59e0b" if is_pending_goal else primary_color)
+            bar_color = QColor("#f59e0b" if is_pending_goal else data_color)
             bar_color.setAlpha(int(round(50 + 185 * intensity)))
             painter.fillRect(
                 QRect(
@@ -448,7 +447,7 @@ class _TaskRowDelegate(QStyledItemDelegate):
                 bar,
             )
 
-        # Rank column: sequential number within the quadrant box.
+        # Rank column: fixed width keeps ranks aligned across quadrants.
         if rank is not None:
             chip_font = QFont(opt.font)
             chip_font.setPointSizeF(max(7.0, opt.font.pointSizeF() - 1.0))
@@ -462,28 +461,82 @@ class _TaskRowDelegate(QStyledItemDelegate):
         else:
             title_x = rect.left()
 
+        # Paint compact badges right-to-left when there is room.
+        badges = self._build_badges(meta) if meta else []
+        badge_font = QFont(opt.font)
+        badge_font.setPointSizeF(max(7.0, opt.font.pointSizeF() - 2.0))
+        badge_fm = QFontMetrics(badge_font)
+        right_edge = rect.right()
+        min_title_width = 90
+        badge_rects: list[tuple[QRect, str, str]] = []
+        for label, kind in reversed(badges):
+            tw = badge_fm.horizontalAdvance(label) + 10
+            if right_edge - tw - title_x < min_title_width:
+                continue
+            bx = right_edge - tw
+            bh = min(rect.height() - 2, badge_fm.height() + 4)
+            by = rect.top() + (rect.height() - bh) // 2
+            badge_rects.append((QRect(bx, by, tw, bh), label, kind))
+            right_edge = bx - 4
+
+        painter.setFont(badge_font)
+        for brect, label, kind in badge_rects:
+            if kind == "core":
+                fg = QColor(tokens["sys_color_success"])
+                bc = QColor(fg)
+                bc.setAlpha(180)
+            elif kind == "goal":
+                fg, bc = QColor(data_color), QColor(data_color)
+                bc.setAlpha(150)
+            elif kind == "suggest":
+                fg, bc = QColor(tokens["sys_color_warning"]), QColor(tokens["sys_color_warning"])
+                bc.setAlpha(180)
+            elif kind == "warn":
+                fg, bc = QColor(tokens["sys_color_warning"]), QColor(tokens["sys_color_warning"])
+                bc.setAlpha(160)
+            elif kind == "alert":
+                fg, bc = QColor(alert_color), QColor(alert_color)
+                bc.setAlpha(170)
+            else:
+                fg, bc = QColor(muted_color), QColor(border_color)
+            painter.setPen(bc)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(brect, 3, 3)
+            painter.setPen(fg)
+            painter.drawText(brect, Qt.AlignCenter, label)
+
+        # Title.
+        title_font = QFont(opt.font)
+        painter.setFont(title_font)
+        title_fm = QFontMetrics(title_font)
+        if selected:
+            painter.setPen(QColor(data_color))
+        else:
+            painter.setPen(QColor(text_color))
+        avail_w = max(20, right_edge - title_x - 4)
+        elided_title = title_fm.elidedText(title, Qt.TextElideMode.ElideRight, avail_w)
+        title_rect = QRect(title_x, rect.top(), avail_w, rect.height())
+        painter.drawText(title_rect, Qt.AlignVCenter | Qt.AlignLeft, elided_title)
+
         # Compact priority flag indicator (heavy / medium / light).
         weight = str(index.data(_WEIGHT_ROLE) or "medium").lower()
         flag_color = (
             cta_color if weight == "heavy" else tokens["sys_color_warning"]
-            if weight == "medium" else muted_flag_color
+            if weight == "medium" else muted_color
         )
         flag_rect = QRect(title_x, rect.top(), 12, rect.height())
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(QColor(flag_color)))
         painter.drawPolygon(
-            QPolygon(
-                [
-                    QPoint(flag_rect.left() + 2, flag_rect.top() + 4),
-                    QPoint(flag_rect.left() + 10, flag_rect.top() + 8),
-                    QPoint(flag_rect.left() + 2, flag_rect.top() + 12),
-                ]
-            )
+            QPolygon([
+                QPoint(flag_rect.left() + 2, flag_rect.top() + 4),
+                QPoint(flag_rect.left() + 10, flag_rect.top() + 8),
+                QPoint(flag_rect.left() + 2, flag_rect.top() + 12),
+            ])
         )
         title_x += 16
 
-        # Right-hand affordances: G action at the far right, then the
-        # #domain chip and the full deadline text to its left.
+        # Right-hand affordances: deadline, #domain chip and subtle G action.
         goal_size = 18
         goal_rect = QRect(rect.right() - goal_size, rect.center().y() - goal_size // 2, goal_size, goal_size)
         self._goal_rects[index.row()] = goal_rect
@@ -526,90 +579,24 @@ class _TaskRowDelegate(QStyledItemDelegate):
         painter.setFont(small_font)
         painter.drawText(goal_rect, Qt.AlignVCenter | Qt.AlignCenter, "G")
 
-        # Paint compact badges right-to-left when there is room. The
-        # full deadline above supersedes the badges' compact MM-DD form.
-        badges = self._build_badges(meta) if meta else []
-        if deadline:
-            badges = [
-                (label, kind)
-                for label, kind in badges
-                if not (kind == "muted" and len(label) == 5 and label in deadline)
-            ]
-        badge_font = QFont(opt.font)
-        badge_font.setPointSizeF(max(7.0, opt.font.pointSizeF() - 2.0))
-        badge_fm = QFontMetrics(badge_font)
-        right_edge = cursor_x
-        min_title_width = 90
-        badge_rects: list[tuple[QRect, str, str]] = []
-        for label, kind in reversed(badges):
-            tw = badge_fm.horizontalAdvance(label) + 10
-            if right_edge - tw - title_x < min_title_width:
-                continue
-            bx = right_edge - tw
-            bh = min(rect.height() - 2, badge_fm.height() + 4)
-            by = rect.top() + (rect.height() - bh) // 2
-            badge_rects.append((QRect(bx, by, tw, bh), label, kind))
-            right_edge = bx - 4
-
-        painter.setFont(badge_font)
-        for brect, label, kind in badge_rects:
-            if kind == "core":
-                fg = QColor(tokens.get("sys_color_success", "#22c55e"))
-                bc = QColor(fg)
-                bc.setAlpha(180)
-            elif kind == "goal":
-                fg, bc = QColor(primary_color), QColor(primary_color)
-                bc.setAlpha(150)
-            elif kind == "suggest":
-                fg, bc = QColor("#f59e0b"), QColor("#f59e0b")
-                bc.setAlpha(180)
-            elif kind == "warn":
-                fg, bc = QColor("#f59e0b"), QColor("#f59e0b")
-                bc.setAlpha(160)
-            elif kind == "alert":
-                fg, bc = QColor(alert_color), QColor(alert_color)
-                bc.setAlpha(170)
-            else:
-                fg, bc = QColor(muted_color), QColor(border_color)
-            painter.setPen(bc)
-            painter.setBrush(Qt.NoBrush)
-            painter.drawRoundedRect(brect, 3, 3)
-            painter.setPen(fg)
-            painter.drawText(brect, Qt.AlignCenter, label)
-
-        # Notepad indicator: a small notes glyph at the right edge when the
-        # task has free-form notes (the full text lives in the Notes dialog).
-        if str(meta.get("notes") or "").strip():
-            glyph = "\U0001F4DD"
-            glyph_font = QFont(opt.font)
-            glyph_font.setPointSizeF(max(7.0, opt.font.pointSizeF() - 1.0))
-            painter.setFont(glyph_font)
-            glyph_fm = QFontMetrics(glyph_font)
-            glyph_w = glyph_fm.horizontalAdvance(glyph) + 6
-            if right_edge - glyph_w - title_x >= min_title_width:
-                painter.setPen(QColor(primary_color))
-                painter.drawText(
-                    QRect(right_edge - glyph_w, rect.top(), glyph_w, rect.height()),
-                    Qt.AlignVCenter | Qt.AlignRight,
-                    glyph,
-                )
-                right_edge -= glyph_w + 2
-
-        # Title.
+        # Elided title fits between the flag and the right-hand controls.
+        title_width = max(40, cursor_x - title_x - 6)
         title_font = QFont(opt.font)
+        title_font.setPointSizeF(opt.font.pointSizeF())
+        fm_title = QFontMetrics(title_font)
+        elided_title = fm_title.elidedText(title, Qt.TextElideMode.ElideRight, title_width)
         painter.setFont(title_font)
-        title_fm = QFontMetrics(title_font)
-        if selected:
-            painter.setPen(QColor(primary_color))
-        else:
-            painter.setPen(QColor(text_color))
-        avail_w = max(20, right_edge - title_x - 4)
-        elided_title = title_fm.elidedText(title, Qt.TextElideMode.ElideRight, avail_w)
-        title_rect = QRect(title_x, rect.top(), avail_w, rect.height())
-        painter.drawText(title_rect, Qt.AlignVCenter | Qt.AlignLeft, elided_title)
+        painter.setPen(QColor(data_color if selected else text_color))
+        painter.drawText(
+            QRect(title_x, rect.top(), title_width, rect.height()),
+            Qt.AlignVCenter | Qt.AlignLeft,
+            elided_title,
+        )
         painter.restore()
 
     def editorEvent(self, event, model, option, index):
+        from PySide6.QtCore import QEvent
+
         if (
             event.type() == QEvent.Type.MouseButtonRelease
             and index.data(_ROW_KIND_ROLE) == "task"
@@ -661,57 +648,6 @@ def _rgba(hex_color: str, alpha: float) -> str:
 _QUADRANT_ORDER = ("Q1", "Q2", "Q3", "Q4")
 
 
-_TASK_DRAG_FORMAT = "application/x-system-sl-task-id"
-
-
-class _QuadrantList(QListWidget):
-    """Matrix quadrant list that accepts task drags from any other quadrant.
-
-    The drag payload is just the stable task id; the owning window persists
-    the drop as a ``quadrant_override`` on the task. ``on_drag_active`` lets
-    the window expand the matrix to all four panels while dragging (hidden
-    panels cannot receive a drop) and restore the adaptive layout after.
-    """
-
-    def __init__(self, quadrant_key: str, parent=None):
-        super().__init__(parent)
-        self.quadrant_key = quadrant_key
-        self.on_drag_active = None  # callable(bool) | None
-        self.on_drop_task = None  # callable(task_id, quadrant_key) | None
-
-    def mimeData(self, items):  # noqa: N802 - Qt override name
-        data = QMimeData()
-        for item in items:
-            key = item.data(Qt.UserRole) if item is not None else None
-            if key:
-                data.setData(_TASK_DRAG_FORMAT, str(key).encode("utf-8"))
-                break
-        return data
-
-    def dragEnterEvent(self, event):  # noqa: N802
-        if event.mimeData().hasFormat(_TASK_DRAG_FORMAT):
-            event.acceptProposedAction()
-            if self.on_drag_active is not None:
-                self.on_drag_active(True)
-        else:
-            super().dragEnterEvent(event)
-
-    def dragLeaveEvent(self, event):  # noqa: N802
-        super().dragLeaveEvent(event)
-
-    def dropEvent(self, event):  # noqa: N802
-        mime = event.mimeData()
-        if not mime.hasFormat(_TASK_DRAG_FORMAT):
-            super().dropEvent(event)
-            return
-        raw = bytes(mime.data(_TASK_DRAG_FORMAT) or b"").decode("utf-8", "ignore")
-        event.acceptProposedAction()
-        if self.on_drop_task is not None and raw:
-            self.on_drop_task(raw, self.quadrant_key)
-        if self.on_drag_active is not None:
-            self.on_drag_active(False)
-
-
 class _QuadrantPanel(QFrame):
     """A single quadrant panel in the Eisenhower matrix.
 
@@ -730,8 +666,6 @@ class _QuadrantPanel(QFrame):
         self.setObjectName(f"quadrantPanel{quadrant_key}")
         self.setFrameShape(QFrame.NoFrame)
 
-        tokens = get_current_theme_tokens()
-
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 9, 10, 9)
         layout.setSpacing(3)
@@ -745,7 +679,6 @@ class _QuadrantPanel(QFrame):
         hdr_row.addWidget(self.accent_dot)
 
         title_lbl = QLabel(cfg["title"])
-        title_lbl.setObjectName("quadrantTitle")
         self.title_label = title_lbl
         hdr_row.addWidget(title_lbl)
 
@@ -763,12 +696,8 @@ class _QuadrantPanel(QFrame):
         layout.addWidget(self.subtitle_label)
 
         # Task list inside the panel.
-        self.list = _QuadrantList(quadrant_key, self)
+        self.list = QListWidget()
         self.list.setObjectName("quadrantList")
-        self.list.setDragEnabled(True)
-        self.list.setAcceptDrops(True)
-        self.list.setDropIndicatorShown(True)
-        self.list.setDefaultDropAction(Qt.MoveAction)
         self.list.setItemDelegate(
             _TaskRowDelegate(
                 self.list,
@@ -782,7 +711,7 @@ class _QuadrantPanel(QFrame):
         self.list.setSpacing(2)
         layout.addWidget(self.list)
 
-        self.refresh_theme(tokens)
+        self.refresh_theme()
 
     def set_summary(self, text: str) -> None:
         self.summary_label.setText(text)
@@ -1049,7 +978,6 @@ class _MatrixContainer(QWidget):
 
     def __init__(self, parent=None, on_convert_to_goal=None):
         super().__init__(parent)
-        self.setObjectName("matrixRoot")
         self._panels: dict[str, _QuadrantPanel] = {}
         self._layout = QGridLayout(self)
         self._layout.setContentsMargins(8, 8, 8, 8)
@@ -1062,8 +990,10 @@ class _MatrixContainer(QWidget):
         self.refresh_theme()
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
-        """Follow the app palette via shared QSS rules for ``matrixRoot``."""
+        """Follow the app palette instead of a hardcoded black background."""
         tokens = tokens or get_current_theme_tokens()
+        background = tokens.get("sys_color_background", "#0a0a0a")
+        self.setStyleSheet(f"QWidget {{ background-color: {background}; }}")
         for panel in self._panels.values():
             panel.refresh_theme(tokens)
 
@@ -1177,46 +1107,6 @@ class _MatrixContainer(QWidget):
         self._layout.setRowStretch(1, 1)
 
 
-class _TaskEnrichWorker(QObject):
-    """Background LangGraph AI-description enrichment for a newly added task."""
-
-    finished = Signal(str, str, dict)
-    failed = Signal(str, str)
-
-    def __init__(self, task_id: str, title: str, goal_text: str):
-        super().__init__()
-        self._task_id = task_id
-        self._title = title
-        self._goal_text = goal_text
-
-    def run(self) -> None:
-        from system_sl.chatbot.task_enrichment import enrich_task_description
-
-        try:
-            outcome = enrich_task_description(
-                self._task_id, self._title, goal_text=self._goal_text
-            )
-        except Exception as exc:  # the thread must never die noisily
-            self.failed.emit(self._task_id, f"{type(exc).__name__}: {exc}")
-            return
-        if outcome.status == "enriched":
-            self.finished.emit(
-                self._task_id,
-                outcome.description,
-                {"needs_web": outcome.needs_web, "sources": outcome.sources,
-                 "model": outcome.model},
-            )
-        elif outcome.status in (
-            "skipped_has_description",
-            "not_needed",
-            "disabled",
-            "cancelled",
-        ):
-            self.finished.emit(self._task_id, "", {"status": outcome.status})
-        else:
-            self.failed.emit(self._task_id, outcome.error or outcome.status)
-
-
 class TasksWindow(QWidget):
     """Priority-ranked task window powered by ``goal_engine`` and ``priority_engine``."""
 
@@ -1232,7 +1122,6 @@ class TasksWindow(QWidget):
             self.setMinimumSize(QSize(860, 480))
         self._embedder = embedder
         self._active_quadrants: list[str] = []
-        self._drag_expanded = False
         self._matrix_style = "side_by_side"
 
         self._order = []
@@ -1270,7 +1159,6 @@ class TasksWindow(QWidget):
         header_row.addWidget(self.context_badge)
 
         self.how_ranking_works_button = QPushButton("?")
-        self.how_ranking_works_button.setObjectName("howRankingBtn")
         self.how_ranking_works_button.setFixedWidth(22)
         self.how_ranking_works_button.setCursor(Qt.PointingHandCursor)
         self.how_ranking_works_button.setToolTip(
@@ -1282,7 +1170,6 @@ class TasksWindow(QWidget):
         header_row.addStretch(1)
 
         self.review_suggested_button = QPushButton()
-        self.review_suggested_button.setObjectName("reviewSuggestedBtn")
         self.review_suggested_button.setIcon(get_icon("goals"))
         self.review_suggested_button.setCursor(Qt.PointingHandCursor)
         self.review_suggested_button.setToolTip(
@@ -1293,11 +1180,15 @@ class TasksWindow(QWidget):
         header_row.addWidget(self.review_suggested_button)
 
         self.low_energy_button = QPushButton()
-        self.low_energy_button.setObjectName("lowEnergyChip")
         self.low_energy_button.setIcon(get_icon("energy"))
         self.low_energy_button.setCheckable(True)
         self.low_energy_button.setCursor(Qt.PointingHandCursor)
         self.low_energy_button.clicked.connect(self._on_toggle_low_energy)
+        self.low_energy_button.setStyleSheet(
+            "QPushButton { background: transparent; border: 1px solid #333333; "
+            "color: #aaaaaa; padding: 2px 8px; font-size: 11px; }"
+            "QPushButton:checked { border-color: #ffd700; color: #ffd700; }"
+        )
         header_row.addWidget(self.low_energy_button)
         root.addLayout(header_row)
 
@@ -1345,7 +1236,9 @@ class TasksWindow(QWidget):
         self.next_up_layout.setContentsMargins(10, 5, 10, 5)
         self.next_up_layout.setSpacing(6)
         self.next_up_label = QLabel("NEXT UP:")
-        self.next_up_label.setObjectName("nextUpLabel")
+        self.next_up_label.setStyleSheet(
+            "font-weight: bold; font-size: 10px; letter-spacing: 1px;"
+        )
         self.next_up_layout.addWidget(self.next_up_label)
         self._next_up_buttons: list[QPushButton] = []
         self.next_up_layout.addStretch(1)
@@ -1371,11 +1264,9 @@ class TasksWindow(QWidget):
         title_stack = QVBoxLayout()
         title_stack.setSpacing(1)
         self.matrix_title_label = QLabel("Priority Matrix")
-        self.matrix_title_label.setObjectName("matrixTitle")
         self.matrix_subtitle_label = QLabel(
             "Eisenhower 2×2  ·  Up = More Important  ·  Left = More Urgent"
         )
-        self.matrix_subtitle_label.setObjectName("matrixSubtitle")
         title_stack.addWidget(self.matrix_title_label)
         title_stack.addWidget(self.matrix_subtitle_label)
         hdr_layout.addLayout(title_stack, stretch=1)
@@ -1389,7 +1280,6 @@ class TasksWindow(QWidget):
         axis_grid.setSpacing(0)
 
         self.axis_corner = QLabel("I \\ U")
-        self.axis_corner.setObjectName("axisCorner")
         self.axis_corner.setAlignment(Qt.AlignCenter)
         self.axis_corner.setFixedWidth(112)
         self.axis_corner.setToolTip(
@@ -1405,20 +1295,12 @@ class TasksWindow(QWidget):
         axis_grid.addWidget(self.y_axis_rail, 1, 0)
 
         # Matrix: adaptive quadrant panels
-        self.matrix = _MatrixContainer(
-            self.axis_frame, on_convert_to_goal=self._on_convert_to_goal
-        )
+        self.matrix = _MatrixContainer(self.axis_frame, on_convert_to_goal=self._on_convert_to_goal)
         for q_panel in self.matrix.panels().values():
             q_panel.list.itemSelectionChanged.connect(
                 lambda lst=q_panel.list: self._on_matrix_selection_changed(lst)
             )
             q_panel.list.itemDoubleClicked.connect(lambda _item: self._on_edit())
-            q_panel.list.on_drag_active = self._on_matrix_drag_active
-            q_panel.list.on_drop_task = self._on_matrix_task_dropped
-            q_panel.list.setContextMenuPolicy(Qt.CustomContextMenu)
-            q_panel.list.customContextMenuRequested.connect(
-                lambda pos, lst=q_panel.list: self._show_matrix_context_menu(lst, pos)
-            )
         axis_grid.addWidget(self.matrix, 1, 1)
         axis_grid.setColumnStretch(1, 1)
         axis_grid.setRowStretch(1, 1)
@@ -1442,6 +1324,36 @@ class TasksWindow(QWidget):
 
         root.addWidget(self.view_stack, stretch=1)
 
+        # Bright elevated task composer at the top of the view.
+        self.composer_bar = QFrame()
+        self.composer_bar.setObjectName("taskComposer")
+        self.composer_bar.setFrameShape(QFrame.NoFrame)
+        comp_vbox = QVBoxLayout(self.composer_bar)
+        comp_vbox.setContentsMargins(10, 8, 10, 8)
+        comp_layout = QHBoxLayout()
+        comp_layout.setSpacing(8)
+        self.top_title_input = QLineEdit()
+        self.top_title_input.setPlaceholderText("Add a new task...")
+        self.top_title_input.setToolTip("Type a title and press Enter to add the task")
+        self.top_title_input.returnPressed.connect(self._on_add_from_top)
+        comp_layout.addWidget(self.top_title_input, stretch=3)
+        self.top_domain_input = QLineEdit()
+        self.top_domain_input.setPlaceholderText("#domain")
+        self.top_domain_input.setMaximumWidth(110)
+        comp_layout.addWidget(self.top_domain_input)
+        self.top_weight_combo = _make_weight_combo("medium")
+        self.top_weight_combo.setMaximumWidth(120)
+        comp_layout.addWidget(self.top_weight_combo)
+        self.top_deadline_check, self.top_deadline_edit = _make_optional_deadline()
+        comp_layout.addWidget(self.top_deadline_check)
+        comp_layout.addWidget(self.top_deadline_edit)
+        self.top_add_button = QPushButton("+ Add")
+        self.top_add_button.setObjectName("confirmPrimary")
+        self.top_add_button.clicked.connect(self._on_add_from_top)
+        comp_layout.addWidget(self.top_add_button)
+        comp_vbox.addLayout(comp_layout)
+        root.insertWidget(0, self.composer_bar)
+
         # Compact inspector strip for the selected task's backend metadata.
         self.details_bar = QFrame()
         self.details_bar.setObjectName("taskDetailsBar")
@@ -1462,13 +1374,6 @@ class TasksWindow(QWidget):
         self.edit_button.setIcon(get_icon("edit"))
         self.edit_button.clicked.connect(self._on_edit)
         details_layout.addWidget(self.edit_button)
-
-        self.notes_button = QPushButton("Notes")
-        self.notes_button.setToolTip(
-            "Open this task's persistent notepad (free-form notes kept with the task)"
-        )
-        self.notes_button.clicked.connect(self._on_notes)
-        details_layout.addWidget(self.notes_button)
 
         self.remove_button = QPushButton("Remove")
         self.remove_button.setIcon(get_icon("remove_task"))
@@ -1516,26 +1421,6 @@ class TasksWindow(QWidget):
             "Add an optional description (improves goal matching)"
         )
         bar_layout.addWidget(self.notes_toggle_button)
-
-        self.enrich_toggle_button = QPushButton("AI")
-        self.enrich_toggle_button.setCheckable(True)
-        self.enrich_toggle_button.setFixedWidth(40)
-        self.enrich_toggle_button.setToolTip(
-            "Auto-describe new tasks with your local model.\n"
-            "The model decides whether web research is needed, then writes the "
-            "description in the background (Settings → Local Model; never the "
-            "chat provider)."
-        )
-        try:
-            from system_sl.chatbot.config import load_config
-
-            self.enrich_toggle_button.setChecked(
-                bool(load_config().task_enrichment_enabled)
-            )
-        except Exception:
-            pass
-        self.enrich_toggle_button.toggled.connect(self._on_enrich_toggled)
-        bar_layout.addWidget(self.enrich_toggle_button)
 
         self.weight_combo = _make_weight_combo("medium")
         bar_layout.addWidget(self.weight_combo)
@@ -1602,9 +1487,71 @@ class TasksWindow(QWidget):
         tokens = tokens or get_current_theme_tokens()
         self.matrix.refresh_theme(tokens)
         self.matrix.relayout(self._active_quadrants, style=self._matrix_style)
-        # Static bars/labels are styled via shared dialog QSS (see theme.py).
+        self.low_energy_button.setStyleSheet(
+            "QPushButton { background: transparent; border: 1px solid "
+            f"{tokens.get('sys_color_border', '#333333')}; "
+            f"color: {tokens.get('sys_color_text_secondary', '#aaaaaa')}; "
+            "padding: 2px 8px; font-size: 11px; }"
+            f"QPushButton:checked {{ border-color: {tokens.get('sys_color_primary', '#ffd700')};"
+            f" color: {tokens.get('sys_color_primary', '#ffd700')}; }}"
+        )
+        border = tokens.get("sys_color_border", "#333333")
+        surface = tokens.get("sys_color_surface_raised", "#111111")
+        self.suggestion_bar.setStyleSheet(
+            f"QFrame#goalSuggestionBar {{ background-color: {surface};"
+            " border: 1px solid #f59e0b; border-radius: 4px; }"
+        )
+        self.details_bar.setStyleSheet(
+            f"QFrame#taskDetailsBar {{ background-color: {surface};"
+            f" border-top: 1px solid {border}; }}"
+        )
+        self.review_suggested_button.setStyleSheet(
+            "QPushButton { background: transparent; border: 1px solid #f59e0b; "
+            "color: #f59e0b; padding: 2px 8px; font-size: 11px; }"
+        )
+        self.how_ranking_works_button.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: 1px solid {border}; "
+            f"color: {tokens.get('sys_color_text_secondary', '#aaaaaa')}; "
+            "padding: 2px 8px; font-size: 11px; }"
+            f"QPushButton:hover {{ border-color: {tokens.get('sys_color_primary', '#ffd700')};"
+            f" color: {tokens.get('sys_color_primary', '#ffd700')}; }}"
+        )
+        bg = tokens.get("sys_color_background", "#0a0a0a")
+        fg = tokens.get("sys_color_text_main", "#e2e8f0")
+        subtle = tokens.get("sys_color_text_muted", "#7a7a7a")
+        dark = _is_dark_theme(tokens)
+        hdr_bg = "rgba(255, 255, 255, 0.03)" if dark else "rgba(15, 23, 42, 0.03)"
+        self.axis_frame.setStyleSheet(
+            f"QFrame#matrixAxisFrame {{ background-color: {bg};"
+            f" border: 1px solid {border}; border-radius: 10px; }}"
+        )
+        self.matrix_header.setStyleSheet(
+            f"QFrame#matrixHeader {{ background-color: {hdr_bg};"
+            f" border-bottom: 1px solid {border};"
+            " border-top-left-radius: 10px; border-top-right-radius: 10px; }"
+        )
+        self.matrix_title_label.setStyleSheet(
+            f"font-size: 13px; font-weight: bold; letter-spacing: 0.4px;"
+            f" color: {fg}; background: transparent; border: none;"
+        )
+        self.matrix_subtitle_label.setStyleSheet(
+            f"font-size: 10px; color: {subtle}; background: transparent; border: none;"
+        )
+        self.axis_corner.setStyleSheet(
+            f"font-size: 9px; font-weight: bold; color: {subtle};"
+            f" background-color: {hdr_bg};"
+            f" border-right: 1px solid {border}; border-bottom: 1px solid {border};"
+        )
         self.x_axis_header.refresh_theme(tokens)
         self.y_axis_rail.refresh_theme(tokens)
+        primary = tokens.get("sys_color_primary", "#ffd700")
+        self.next_up_bar.setStyleSheet(
+            f"QFrame#nextUpBar {{ background-color: {surface};"
+            f" border-top: 1px solid {border}; border-bottom: 1px solid {border}; }}"
+        )
+        self.next_up_label.setStyleSheet(
+            f"font-weight: bold; font-size: 10px; letter-spacing: 1px; color: {primary};"
+        )
 
     def _sync_context_badge(
         self, context_name: str, w_i: float = 0.6, w_u: float = 0.4
@@ -1882,11 +1829,6 @@ class TasksWindow(QWidget):
                 task.get("cognitive_weight"),
                 task.get("deadline"),
                 task.get("description"),
-                task.get("notes"),
-                task.get("quadrant_override"),
-                task.get("remind_at"),
-                task.get("snoozed_until"),
-                task.get("notification_snoozed"),
                 task.get("category"),
                 task.get("stalled_boost_applied"),
                 task.get("fits_now"),
@@ -2078,10 +2020,7 @@ class TasksWindow(QWidget):
         item.setData(_CATEGORY_ROLE, task.get("category"))
         item.setData(_DEADLINE_ROLE, task.get("deadline"))
         item.setData(_WEIGHT_ROLE, task.get("cognitive_weight"))
-        item.setData(_DONE_ROLE, bool(task.get("done") or task.get("completed")))
-        item.setFlags(
-            Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
-        )
+        item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
         tooltip = str(task.get("reason") or "")
         if tooltip:
             item.setToolTip(tooltip)
@@ -2104,7 +2043,6 @@ class TasksWindow(QWidget):
         item.setData(_CATEGORY_ROLE, task.get("category"))
         item.setData(_DEADLINE_ROLE, task.get("deadline"))
         item.setData(_WEIGHT_ROLE, task.get("cognitive_weight"))
-        item.setData(_DONE_ROLE, bool(task.get("done") or task.get("completed")))
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
         tooltip = str(task.get("reason") or "")
         if tooltip:
@@ -2121,64 +2059,6 @@ class TasksWindow(QWidget):
                     panel.list.setCurrentRow(-1)
                     panel.list.blockSignals(False)
         self._update_selected_inspector()
-
-    def _on_matrix_drag_active(self, active: bool) -> None:
-        """Expand to all four quadrants while dragging; restore afterwards."""
-        if active and not self._drag_expanded:
-            self._drag_expanded = True
-            self.matrix.relayout(
-                list(_QUADRANT_ORDER), style=getattr(self, "_matrix_style", "side_by_side")
-            )
-        elif not active and self._drag_expanded:
-            self._drag_expanded = False
-            self.matrix.relayout(
-                self._active_quadrants,
-                style=getattr(self, "_matrix_style", "side_by_side"),
-            )
-
-    def _on_matrix_task_dropped(self, task_id: str, target_quadrant: str) -> None:
-        """Persist a drag as a manual quadrant override (or clear it in auto)."""
-        task = self._text_to_task.get(task_id) or {}
-        auto = str(task.get("auto_quadrant") or task.get("quadrant") or "")
-        try:
-            if target_quadrant == auto:
-                set_task_quadrant_override(task_id, None)
-                self._set_status("Quadrant reset to automatic.")
-            else:
-                set_task_quadrant_override(task_id, target_quadrant)
-                self._set_status(
-                    f'Pinned "{task.get("title", task_id)}" to {target_quadrant}.'
-                )
-        except (ValueError, OSError) as exc:
-            self._set_status(f"Could not move task: {exc}")
-        self._on_matrix_drag_active(False)
-        self._refresh_list()
-
-    def _show_matrix_context_menu(self, source_list: QListWidget, pos) -> None:
-        item = source_list.itemAt(pos)
-        if item is None:
-            return
-        source_list.setCurrentItem(item)
-        task = self._text_to_task.get(item.data(Qt.UserRole)) or {}
-        menu = QMenu(source_list)
-        notes_action = menu.addAction("Edit notes…")
-        override = task.get("quadrant_override")
-        reset_action = None
-        if override:
-            reset_action = menu.addAction(
-                f"Reset to auto quadrant ({task.get('auto_quadrant') or '?'})"
-            )
-        chosen = menu.exec(source_list.viewport().mapToGlobal(pos))
-        if chosen is notes_action:
-            self._on_notes()
-        elif reset_action is not None and chosen is reset_action:
-            task_id = task.get("id") or item.data(Qt.UserRole)
-            try:
-                set_task_quadrant_override(str(task_id), None)
-                self._set_status("Quadrant reset to automatic.")
-            except (ValueError, OSError) as exc:
-                self._set_status(f"Could not reset quadrant: {exc}")
-            self._refresh_list()
 
     def _current_task_dict(self) -> dict | None:
         if self.view_stack.currentWidget() is self.axis_frame:
@@ -2232,22 +2112,7 @@ class TasksWindow(QWidget):
         desc = str(task.get("description") or "").strip()
         if desc:
             short_desc = desc if len(desc) <= 48 else desc[:45].rstrip() + "…"
-            parts.append(f"Description: {short_desc}")
-        notes_text = str(task.get("notes") or "").strip()
-        if notes_text:
-            first_line = notes_text.splitlines()[0]
-            short_notes = (
-                first_line if len(first_line) <= 48 else first_line[:45].rstrip() + "…"
-            )
-            parts.append(short_notes)
-        if task.get("quadrant_override"):
-            parts.append(f"Quadrant pinned: {task['quadrant_override']}")
-        if task.get("notification_snoozed"):
-            parts.append("Notifications muted")
-        elif task.get("snoozed_until"):
-            parts.append(f"Snoozed until {task['snoozed_until']}")
-        elif task.get("remind_at"):
-            parts.append(f"Remind at {task['remind_at']}")
+            parts.append(f"Notes: {short_desc}")
         self.details_label.setText("  |  ".join(parts))
         self.details_label.setToolTip(desc or str(task.get("reason") or ""))
         self.details_bar.setVisible(True)
@@ -2550,46 +2415,6 @@ class TasksWindow(QWidget):
         record_issue(DataIssue("write_failed", Path(path), detail=str(error)))
         self._set_status(f"Changes could not be saved: {error}")
 
-    def _on_notes(self):
-        """Open the selected task's persistent notepad."""
-        task = self._current_task_dict()
-        if task is None:
-            self._set_status("Select a task first.")
-            return
-        task_id = task.get("id") or None
-        dialog = QDialog(_dialog_parent(self))
-        dialog.setWindowTitle(tr("Task Notes"))
-        dialog.setModal(True)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(task.get("title", "")))
-        editor = QPlainTextEdit(str(task.get("notes") or ""))
-        editor.setPlaceholderText(
-            "Your persistent notepad for this task — context, links, thoughts…"
-        )
-        editor.setMinimumSize(QSize(480, 260))
-        layout.addWidget(editor, stretch=1)
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        if dialog.exec() != QDialog.Accepted:
-            return
-        try:
-            if task_id:
-                set_task_notes(str(task_id), editor.toPlainText())
-            else:
-                edit_task(
-                    task_id=None,
-                    old_title=str(task.get("title") or ""),
-                    new_title=str(task.get("title") or ""),
-                    notes=editor.toPlainText(),
-                )
-        except (ValueError, OSError) as exc:
-            self._set_status(str(exc))
-            return
-        self._set_status("Notes saved.")
-        self._refresh_list()
-
     def _on_edit(self):
         """Open a dialog to edit title, deadline, cognitive weight, and linked goal."""
         task_id = self._selected()
@@ -2621,13 +2446,6 @@ class TasksWindow(QWidget):
         desc_edit.setPlaceholderText("Optional notes (improves goal matching)")
         form.addRow(tr("Description:"), desc_edit)
 
-        notes_edit = QPlainTextEdit(str(task.get("notes") or ""))
-        notes_edit.setPlaceholderText(
-            "Persistent notepad for this task (not used for goal matching)…"
-        )
-        notes_edit.setMinimumHeight(90)
-        form.addRow(tr("Notes:"), notes_edit)
-
         category_edit = QLineEdit(current_category)
         form.addRow(tr("Category:"), category_edit)
 
@@ -2646,31 +2464,6 @@ class TasksWindow(QWidget):
         deadline_row.addWidget(deadline_edit)
         deadline_row.addStretch(1)
         form.addRow(tr("Deadline:"), deadline_widget)
-
-        current_remind = str(task.get("remind_at") or "")
-        remind_dt = QDateTime()
-        for fmt in ("yyyy-MM-ddTHH:mm", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"):
-            remind_dt = QDateTime.fromString(current_remind, fmt)
-            if remind_dt.isValid():
-                break
-        has_remind = remind_dt.isValid()
-        if not has_remind:
-            remind_dt = QDateTime.currentDateTime().addSecs(3600)
-        remind_check = QCheckBox(tr("Remind at"))
-        remind_edit = QDateTimeEdit()
-        remind_edit.setDisplayFormat("yyyy-MM-dd HH:mm")
-        remind_edit.setCalendarPopup(True)
-        remind_edit.setDateTime(remind_dt)
-        remind_edit.setEnabled(has_remind)
-        remind_check.setChecked(has_remind)
-        remind_check.toggled.connect(remind_edit.setEnabled)
-        remind_widget = QWidget()
-        remind_row = QHBoxLayout(remind_widget)
-        remind_row.setContentsMargins(0, 0, 0, 0)
-        remind_row.addWidget(remind_check)
-        remind_row.addWidget(remind_edit)
-        remind_row.addStretch(1)
-        form.addRow("", remind_widget)
 
         weight_combo = _make_weight_combo(current_weight)
         form.addRow(tr("Cognitive weight:"), weight_combo)
@@ -2693,63 +2486,39 @@ class TasksWindow(QWidget):
         rematch_btn = QPushButton("Re-match")
         rematch_btn.setToolTip("Re-run goal matcher on the current title and description")
 
-        dialog_open = {"value": True}
-        dialog.finished.connect(lambda _r: dialog_open.__setitem__("value", False))
-
         def _do_rematch() -> None:
+            from goal_engine import MatchOutcome, Task as GoalTask, match_task_to_goal, task_text
+            from system_sl.core.vector_converter import make_embedder
+
             probe_title = title_edit.text().strip()
             if not probe_title:
                 goal_meta_label.setText("Enter a title before re-matching.")
                 return
-            probe_desc = desc_edit.text().strip()
-            rematch_btn.setEnabled(False)
-            rematch_btn.setText("Matching…")
-            goal_meta_label.setText("Matching against goals…")
-
-            def _compute():
-                from goal_engine import Task as GoalTask, match_task_to_goal, task_text
-                from system_sl.core.vector_converter import make_embedder
-
+            try:
                 embed_fn = self._embedder or make_embedder()
                 probe = GoalTask(
                     id="probe",
                     title=probe_title,
-                    description=probe_desc,
+                    description=desc_edit.text().strip(),
                     created_at=date.today(),
                 )
                 vec = [float(x) for x in embed_fn(task_text(probe))]
                 m = match_task_to_goal(vec, goals_list, load_goal_settings())
-                return m, vec
-
-            def _done(payload) -> None:
-                if not dialog_open["value"]:
-                    return
-                from goal_engine import MatchOutcome
-
-                rematch_btn.setEnabled(True)
-                rematch_btn.setText("Re-match")
-                m, vec = payload
-                rematch_state["match"] = m
-                rematch_state["vector"] = vec
-                s_val = f"{m.score:.3f}" if isinstance(m.score, (int, float)) else "—"
-                if m.outcome in (MatchOutcome.AUTO, MatchOutcome.SUGGEST) and m.goal_id in goals_by_id:
-                    _select_combo_value(goal_combo, m.goal_id)
-                    tag = "auto" if m.outcome is MatchOutcome.AUTO else "suggested"
-                    goal_meta_label.setText(
-                        f"Re-matched ({tag}): {goals_by_id[m.goal_id].text} (score {s_val})"
-                    )
-                else:
-                    _select_combo_value(goal_combo, None)
-                    goal_meta_label.setText(f"No goal matched (best score {s_val}).")
-
-            def _fail(exc: str) -> None:
-                if not dialog_open["value"]:
-                    return
-                rematch_btn.setEnabled(True)
-                rematch_btn.setText("Re-match")
+            except Exception as exc:
                 goal_meta_label.setText(f"Re-match failed: {exc}")
-
-            run_in_background(_compute, on_result=_done, on_error=_fail)
+                return
+            rematch_state["match"] = m
+            rematch_state["vector"] = vec
+            s_val = f"{m.score:.3f}" if isinstance(m.score, (int, float)) else "—"
+            if m.outcome in (MatchOutcome.AUTO, MatchOutcome.SUGGEST) and m.goal_id in goals_by_id:
+                _select_combo_value(goal_combo, m.goal_id)
+                tag = "auto" if m.outcome is MatchOutcome.AUTO else "suggested"
+                goal_meta_label.setText(
+                    f"Re-matched ({tag}): {goals_by_id[m.goal_id].text} (score {s_val})"
+                )
+            else:
+                _select_combo_value(goal_combo, None)
+                goal_meta_label.setText(f"No goal matched (best score {s_val}).")
 
         rematch_btn.clicked.connect(_do_rematch)
         goal_row_widget = QWidget()
@@ -2787,11 +2556,6 @@ class TasksWindow(QWidget):
 
         new_weight = weight_combo.currentData() or "medium"
         new_desc = desc_edit.text().strip()
-        new_remind = (
-            remind_edit.dateTime().toString("yyyy-MM-ddTHH:mm")
-            if remind_check.isChecked()
-            else None
-        )
         new_category = category_edit.text().strip() or DEFAULT_CATEGORY
         chosen_goal_id = goal_combo.currentData()
 
@@ -2804,8 +2568,6 @@ class TasksWindow(QWidget):
                 new_category=new_category,
                 cognitive_weight=new_weight,
                 description=new_desc,
-                notes=notes_edit.toPlainText(),
-                remind_at=new_remind,
                 vector=rematch_state["vector"],
             )
             rematched = rematch_state["match"]
@@ -2837,6 +2599,29 @@ class TasksWindow(QWidget):
             self._report_write_failure(get_tasks_file_path("tasks.json"), e)
         self._refresh_list()
 
+    def _on_add_from_top(self):
+        """Add a task from the top composer bar, then switch focus to Tasks."""
+        title = self.top_title_input.text().strip()
+        if not title:
+            self._set_status(tr("Title is required."))
+            return
+        category = self.top_domain_input.text().strip().lower() or DEFAULT_CATEGORY
+        weight = self.top_weight_combo.currentData() or "medium"
+        picked_date = _deadline_edit_value(self.top_deadline_check, self.top_deadline_edit)
+        deadline = None if picked_date is None else picked_date.toString("yyyy-MM-dd")
+        try:
+            saved, match = create_task_with_goal_match(
+                title, weight, deadline=deadline, task_type=category, embedder=self._embedder
+            )
+        except (ValueError, OSError, RuntimeError) as exc:
+            self._set_status(str(exc))
+            return
+        self.top_title_input.clear()
+        self.top_domain_input.clear()
+        self.top_deadline_check.setChecked(False)
+        self._refresh_list()
+        self.tasks_changed.emit()
+
     def _on_add(self):
         title = self.title_input.text().strip()
         if not title:
@@ -2854,131 +2639,53 @@ class TasksWindow(QWidget):
         else:
             deadline = picked_date.toString("yyyy-MM-dd")
 
-        enrich_now = self.enrich_toggle_button.isChecked() and not description
+        try:
+            saved, match = create_task_with_goal_match(
+                title,
+                weight,
+                deadline=deadline,
+                task_type=DEFAULT_CATEGORY,
+                description=description,
+                embedder=self._embedder,
+            )
+        except ValueError as e:
+            self._set_status(str(e))
+            return
+        except OSError as e:
+            self._report_write_failure(get_tasks_file_path("tasks.json"), e)
+            return
+        except RuntimeError as e:
+            self._set_status(f"Embedding model unavailable: {e}")
+            return
 
-        # Clear inputs immediately so the UI feels instant while embedding runs.
         self.title_input.clear()
         self.description_input.clear()
         self.notes_toggle_button.setChecked(False)
         self.deadline_check.setChecked(False)
         self.deadline_edit.setDate(QDate.currentDate())
         _select_combo_value(self.weight_combo, "medium")
-        self._set_status(f"Adding '{title}'…")
-        self._pending_adds = getattr(self, "_pending_adds", 0) + 1
 
-        def _create():
-            with _mutation_lock:
-                saved, match = create_task_with_goal_match(
-                    title,
-                    weight,
-                    deadline=deadline,
-                    task_type=DEFAULT_CATEGORY,
-                    description=description,
-                    embedder=self._embedder,
-                )
-                goals_by_id = {g.id: g for g in load_goals()}
-            return saved, match, goals_by_id
+        goals_by_id = {g.id: g for g in load_goals()}
+        from goal_engine import MatchOutcome
 
-        def _done(payload) -> None:
-            self._pending_adds = max(0, getattr(self, "_pending_adds", 1) - 1)
-            if self._shut_down:
-                return
-            saved, match, goals_by_id = payload
-            from goal_engine import MatchOutcome
-
-            if match.outcome is MatchOutcome.AUTO and match.goal_id in goals_by_id:
-                goal = goals_by_id[match.goal_id]
-                self._pending_suggestion = None
-                self.suggestion_bar.setVisible(False)
-                self._set_status(
-                    f"Added '{saved['title']}' (auto-linked to goal: {goal.text})"
-                )
-            elif match.outcome is MatchOutcome.SUGGEST and match.goal_id in goals_by_id:
-                goal = goals_by_id[match.goal_id]
-                self._show_suggestion_bar(saved["id"], saved["title"], goal.text, match)
-                self._set_status(f"Added '{saved['title']}' (suggested goal: {goal.text})")
-            else:
-                self._pending_suggestion = None
-                self.suggestion_bar.setVisible(False)
-                self._set_status(f"Added '{saved['title']}'")
-
-            self._refresh_list()
-
-            if enrich_now:
-                goal_text = ""
-                if match.goal_id and match.goal_id in goals_by_id:
-                    goal_text = goals_by_id[match.goal_id].text
-                self._start_task_enrichment(saved["id"], saved["title"], goal_text)
-
-        def _fail(error: str) -> None:
-            self._pending_adds = max(0, getattr(self, "_pending_adds", 1) - 1)
-            if self._shut_down:
-                return
-            self._set_status(error)
-            show_toast(self, error, level="warning", title="Could not add task")
-
-        run_in_background(_create, on_result=_done, on_error=_fail)
-
-    def _on_enrich_toggled(self, checked: bool) -> None:
-        from system_sl.chatbot.config import load_config, save_config
-
-        if checked:
-            try:
-                from system_sl.chatbot.local_model_config import load_local_model_config
-
-                if not load_local_model_config().configured:
-                    from system_sl.frontend.gui.local_model_settings import (
-                        LocalModelSetupDialog,
-                    )
-
-                    dialog = LocalModelSetupDialog(self)
-                    if dialog.exec() != LocalModelSetupDialog.DialogCode.Accepted:
-                        self.enrich_toggle_button.setChecked(False)
-                        self._set_status("AI descriptions off: no local model chosen.")
-                        return
-                    if not load_local_model_config().configured:
-                        self.enrich_toggle_button.setChecked(False)
-                        return
-            except Exception as exc:  # noqa: BLE001
-                self._set_status(f"Could not open local model setup: {exc}")
-                self.enrich_toggle_button.setChecked(False)
-                return
-
-        try:
-            config = load_config()
-            config.task_enrichment_enabled = bool(checked)
-            save_config(config)
-        except Exception as exc:
-            self._set_status(f"Could not save the AI setting: {exc}")
-            return
-        if checked:
+        if match.outcome is MatchOutcome.AUTO and match.goal_id in goals_by_id:
+            goal = goals_by_id[match.goal_id]
+            self._pending_suggestion = None
+            self.suggestion_bar.setVisible(False)
             self._set_status(
-                "AI descriptions on: new tasks without a description are "
-                "enriched in the background with your local model."
+                f"Added '{saved['title']}' (auto-linked to goal: {goal.text})"
             )
+        elif match.outcome is MatchOutcome.SUGGEST and match.goal_id in goals_by_id:
+            goal = goals_by_id[match.goal_id]
+            self._show_suggestion_bar(saved["id"], saved["title"], goal.text, match)
+            self._set_status(f"Added '{saved['title']}' (suggested goal: {goal.text})")
+        else:
+            self._pending_suggestion = None
+            self.suggestion_bar.setVisible(False)
+            self._set_status(f"Added '{saved['title']}'")
 
-    def _start_task_enrichment(self, task_id: str, title: str, goal_text: str) -> None:
-        worker = _TaskEnrichWorker(task_id, title, goal_text)
-        worker.finished.connect(self._on_task_enriched)
-        worker.failed.connect(self._on_task_enrich_failed)
-        thread = new_worker_thread(worker)
-        thread.start()
-
-    def _on_task_enriched(self, task_id: str, description: str, meta: dict) -> None:
-        meta = meta or {}
-        if meta.get("status") in ("disabled", "cancelled"):
-            return
         self._refresh_list()
         self.tasks_changed.emit()
-        if description:
-            source_note = " with web sources" if meta.get("sources") else ""
-            self._set_status(f"AI description added{source_note}.")
-
-    def _on_task_enrich_failed(self, task_id: str, error: str) -> None:
-        logging.getLogger(__name__).debug(
-            "task enrichment failed for %s: %s", task_id, error
-        )
-        self._set_status(f"AI description skipped: {str(error)[:120]}")
 
     def _on_convert_to_goal(self, index) -> None:
         """G action: turn the selected task's title into an atomic goal."""
@@ -3009,7 +2716,6 @@ class GoalsManagerWindow(QWidget):
         root = QVBoxLayout(self)
 
         self.header_label = QLabel("Atomic Persona Goals")
-        self.header_label.setObjectName("goalsHeader")
         header_font = QFont(self.header_label.font())
         header_font.setBold(True)
         header_font.setPointSize(max(11, header_font.pointSize() + 1))
@@ -3019,7 +2725,6 @@ class GoalsManagerWindow(QWidget):
         self.subtitle_label = QLabel(
             "Define concrete goals (impact 1–5). Tasks automatically align to your goals."
         )
-        self.subtitle_label.setObjectName("goalsSubtitle")
         self.subtitle_label.setWordWrap(True)
         root.addWidget(self.subtitle_label)
 
@@ -3084,13 +2789,6 @@ class GoalsManagerWindow(QWidget):
         self.edit_impact_button.setText("Edit Goal / Impact")
         self.edit_impact_button.clicked.connect(self._on_edit_goal)
 
-        self.notes_button = QPushButton()
-        self.notes_button.setText("Notes")
-        self.notes_button.setToolTip(
-            "Open this goal's persistent notepad (free-form notes kept with the goal)"
-        )
-        self.notes_button.clicked.connect(self._on_goal_notes)
-
         self.view_tasks_button = QPushButton()
         self.view_tasks_button.setIcon(get_icon("tasks"))
         self.view_tasks_button.setText("Linked Tasks")
@@ -3117,7 +2815,6 @@ class GoalsManagerWindow(QWidget):
         self.refresh_button.clicked.connect(self.refresh_goals)
 
         actions_row.addWidget(self.edit_impact_button)
-        actions_row.addWidget(self.notes_button)
         actions_row.addWidget(self.view_tasks_button)
         actions_row.addWidget(self.check_reminders_button)
         actions_row.addWidget(self.snooze_button)
@@ -3141,118 +2838,87 @@ class GoalsManagerWindow(QWidget):
     def refresh_theme(self, tokens=None):
         if tokens is None:
             tokens = get_current_theme_tokens()
-        self.setStyleSheet(get_dialog_stylesheet(tokens))
+        primary = tokens.get("sys_color_primary", "#5b9bf8")
+        text_secondary = tokens.get("sys_color_text_secondary", "#9ba5b4")
+        self.header_label.setStyleSheet(f"font-size: 16px; font-weight: bold; color: {primary};")
+        self.subtitle_label.setStyleSheet(f"font-size: 12px; color: {text_secondary};")
 
     def refresh_goals(self, *, today: date | None = None) -> None:
-        gen = getattr(self, "_refresh_generation", 0) + 1
-        self._refresh_generation = gen
-        self._goals_refreshing = True
+        from goal_engine import evaluate_goal, is_snoozed
+
         current_day = today or date.today()
+        goals = load_goals()
+        settings = load_goal_settings()
+        all_tasks = load_all_goal_tasks(default_date=current_day)
 
-        def _compute():
-            from goal_engine import evaluate_goal, is_snoozed
+        self.goals_table.setRowCount(len(goals))
+        self.goals_table.setVisible(bool(goals))
+        self.goals_empty.setVisible(not goals)
+        for row, goal in enumerate(goals):
+            status = evaluate_goal(goal, all_tasks, current_day, settings)
+            state_label, state_color = _goal_state_display().get(
+                status.state, (status.state.value.upper(), "#edf0f5")
+            )
 
-            goals = load_goals()
-            settings = load_goal_settings()
-            all_tasks = load_all_goal_tasks(default_date=current_day)
-            rows = [
-                (
-                    goal,
-                    evaluate_goal(goal, all_tasks, current_day, settings),
-                    is_snoozed(goal, current_day),
-                )
-                for goal in goals
+            goal_item = QTableWidgetItem(goal.text)
+            goal_item.setData(Qt.UserRole, goal.id)
+
+            impact_item = QTableWidgetItem(f"{goal.impact}/5")
+            impact_item.setTextAlignment(Qt.AlignCenter)
+
+            status_item = QTableWidgetItem(state_label)
+            status_item.setTextAlignment(Qt.AlignCenter)
+            status_item.setForeground(QColor(state_color))
+            if status.message:
+                status_item.setToolTip(status.message)
+                goal_item.setToolTip(status.message)
+
+            pending_item = QTableWidgetItem(str(status.pending_count))
+            pending_item.setTextAlignment(Qt.AlignCenter)
+
+            last_done_item = QTableWidgetItem(f"{status.days_since_completion}d ago")
+            last_done_item.setTextAlignment(Qt.AlignCenter)
+
+            last_added_item = QTableWidgetItem(f"{status.days_since_added}d ago")
+            last_added_item.setTextAlignment(Qt.AlignCenter)
+
+            p_win = (
+                f"{goal.plan_window_days}d"
+                if goal.plan_window_days is not None
+                else f"({settings.plan_window_days}d)"
+            )
+            w_win = (
+                f"{goal.progress_window_days}d"
+                if goal.progress_window_days is not None
+                else f"({settings.progress_window_days}d)"
+            )
+            windows_item = QTableWidgetItem(f"{p_win} / {w_win}")
+            windows_item.setTextAlignment(Qt.AlignCenter)
+            windows_item.setToolTip(
+                "Plan window / Progress window (parentheses = global default)"
+            )
+
+            snoozed_text = (
+                goal.snooze_until.isoformat()
+                if is_snoozed(goal, current_day) and goal.snooze_until
+                else "—"
+            )
+            snoozed_item = QTableWidgetItem(snoozed_text)
+            snoozed_item.setTextAlignment(Qt.AlignCenter)
+            rem_info = [
+                f"Remind due: {'yes' if status.should_remind else 'no'}",
+                f"Last reminded: {goal.last_reminded_at.isoformat() if goal.last_reminded_at else 'never'}",
             ]
-            return settings, rows
+            snoozed_item.setToolTip("\n".join(rem_info))
 
-        def _apply(payload) -> None:
-            if gen != getattr(self, "_refresh_generation", 0):
-                return
-            self._goals_refreshing = False
-            settings, rows = payload
-            self.goals_table.setRowCount(len(rows))
-            self.goals_table.setVisible(bool(rows))
-            self.goals_empty.setVisible(not rows)
-            for row, (goal, status, snoozed) in enumerate(rows):
-                state_label, state_color = _goal_state_display().get(
-                    status.state, (status.state.value.upper(), "#edf0f5")
-                )
-
-                goal_item = QTableWidgetItem(goal.text)
-                goal_item.setData(Qt.UserRole, goal.id)
-                if str(goal.notes or "").strip():
-                    first_line = goal.notes.strip().splitlines()[0]
-                    goal_item.setToolTip(
-                        first_line if len(first_line) <= 80 else first_line[:77] + "…"
-                    )
-
-                impact_item = QTableWidgetItem(f"{goal.impact}/5")
-                impact_item.setTextAlignment(Qt.AlignCenter)
-
-                status_item = QTableWidgetItem(state_label)
-                status_item.setTextAlignment(Qt.AlignCenter)
-                status_item.setForeground(QColor(state_color))
-                if status.message:
-                    status_item.setToolTip(status.message)
-                    notes_tip = goal_item.toolTip()
-                    goal_item.setToolTip(
-                        f"{status.message}\n{notes_tip}" if notes_tip else status.message
-                    )
-
-                pending_item = QTableWidgetItem(str(status.pending_count))
-                pending_item.setTextAlignment(Qt.AlignCenter)
-
-                last_done_item = QTableWidgetItem(f"{status.days_since_completion}d ago")
-                last_done_item.setTextAlignment(Qt.AlignCenter)
-
-                last_added_item = QTableWidgetItem(f"{status.days_since_added}d ago")
-                last_added_item.setTextAlignment(Qt.AlignCenter)
-
-                p_win = (
-                    f"{goal.plan_window_days}d"
-                    if goal.plan_window_days is not None
-                    else f"({settings.plan_window_days}d)"
-                )
-                w_win = (
-                    f"{goal.progress_window_days}d"
-                    if goal.progress_window_days is not None
-                    else f"({settings.progress_window_days}d)"
-                )
-                windows_item = QTableWidgetItem(f"{p_win} / {w_win}")
-                windows_item.setTextAlignment(Qt.AlignCenter)
-                windows_item.setToolTip(
-                    "Plan window / Progress window (parentheses = global default)"
-                )
-
-                snoozed_text = (
-                    goal.snooze_until.isoformat()
-                    if snoozed and goal.snooze_until
-                    else "—"
-                )
-                snoozed_item = QTableWidgetItem(snoozed_text)
-                snoozed_item.setTextAlignment(Qt.AlignCenter)
-                rem_info = [
-                    f"Remind due: {'yes' if status.should_remind else 'no'}",
-                    f"Last reminded: {goal.last_reminded_at.isoformat() if goal.last_reminded_at else 'never'}",
-                ]
-                snoozed_item.setToolTip("\n".join(rem_info))
-
-                self.goals_table.setItem(row, 0, goal_item)
-                self.goals_table.setItem(row, 1, impact_item)
-                self.goals_table.setItem(row, 2, status_item)
-                self.goals_table.setItem(row, 3, pending_item)
-                self.goals_table.setItem(row, 4, last_done_item)
-                self.goals_table.setItem(row, 5, last_added_item)
-                self.goals_table.setItem(row, 6, windows_item)
-                self.goals_table.setItem(row, 7, snoozed_item)
-
-        def _fail(error: str) -> None:
-            if gen != getattr(self, "_refresh_generation", 0):
-                return
-            self._goals_refreshing = False
-            self.status_label.setText(f"Could not load goals: {error}")
-
-        run_in_background(_compute, on_result=_apply, on_error=_fail)
+            self.goals_table.setItem(row, 0, goal_item)
+            self.goals_table.setItem(row, 1, impact_item)
+            self.goals_table.setItem(row, 2, status_item)
+            self.goals_table.setItem(row, 3, pending_item)
+            self.goals_table.setItem(row, 4, last_done_item)
+            self.goals_table.setItem(row, 5, last_added_item)
+            self.goals_table.setItem(row, 6, windows_item)
+            self.goals_table.setItem(row, 7, snoozed_item)
 
     def _selected_goal_id(self) -> str | None:
         row = self.goals_table.currentRow()
@@ -3268,32 +2934,18 @@ class GoalsManagerWindow(QWidget):
             self.status_label.setText("Goal text is required.")
             return
         impact = int(self.impact_combo.currentData() or 3)
+        try:
+            created = add_goal(text, impact, embedder=self._embedder)
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.status_label.setText(f"Could not add goal: {exc}")
+            return
         self.goal_input.clear()
         _select_combo_value(self.impact_combo, 3)
-        self.add_goal_button.setEnabled(False)
-        self.status_label.setText(f"Adding goal '{text}'…")
-        self._pending_goal_ops = getattr(self, "_pending_goal_ops", 0) + 1
-
-        def _create():
-            with _mutation_lock:
-                return add_goal(text, impact, embedder=self._embedder)
-
-        def _done(created) -> None:
-            self._pending_goal_ops = max(0, getattr(self, "_pending_goal_ops", 1) - 1)
-            self.add_goal_button.setEnabled(True)
-            self.status_label.setText(
-                f"Added goal '{created.text}' (impact {created.impact}/5)."
-            )
-            self.refresh_goals()
-            self.goals_changed.emit()
-
-        def _fail(exc: str) -> None:
-            self._pending_goal_ops = max(0, getattr(self, "_pending_goal_ops", 1) - 1)
-            self.add_goal_button.setEnabled(True)
-            self.status_label.setText(f"Could not add goal: {exc}")
-            show_toast(self, f"Could not add goal: {exc}", level="warning", title="Goals")
-
-        run_in_background(_create, on_result=_done, on_error=_fail)
+        self.status_label.setText(
+            f"Added goal '{created.text}' (impact {created.impact}/5)."
+        )
+        self.refresh_goals()
+        self.goals_changed.emit()
 
     def _on_edit_goal(self) -> None:
         goal_id = self._selected_goal_id()
@@ -3343,17 +2995,10 @@ class GoalsManagerWindow(QWidget):
         prog_row.addWidget(QLabel(f"(default {g_settings.progress_window_days}d)"))
         prog_row.addStretch(1)
 
-        goal_notes_edit = QPlainTextEdit(str(goal.notes or ""))
-        goal_notes_edit.setPlaceholderText(
-            "Persistent notepad for this goal (context, links, thoughts)…"
-        )
-        goal_notes_edit.setMinimumHeight(90)
-
         form.addRow("Goal:", text_edit)
         form.addRow("Impact (1–5):", impact_combo)
         form.addRow("Plan window (days):", plan_row_w)
         form.addRow("Progress window (days):", prog_row_w)
-        form.addRow("Notes:", goal_notes_edit)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
@@ -3369,71 +3014,22 @@ class GoalsManagerWindow(QWidget):
         new_impact = int(impact_combo.currentData() or goal.impact)
         new_plan = plan_spin.value() if plan_override_check.isChecked() else None
         new_prog = prog_spin.value() if prog_override_check.isChecked() else None
-        new_notes = goal_notes_edit.toPlainText()
-        self.status_label.setText(f"Updating '{new_text}'…")
-        self._pending_goal_ops = getattr(self, "_pending_goal_ops", 0) + 1
-
-        def _update():
-            with _mutation_lock:
-                return update_goal(
-                    goal_id,
-                    text=new_text,
-                    impact=new_impact,
-                    plan_window_days=new_plan,
-                    progress_window_days=new_prog,
-                    notes=new_notes,
-                    embedder=self._embedder,
-                )
-
-        def _done(updated) -> None:
-            self._pending_goal_ops = max(0, getattr(self, "_pending_goal_ops", 1) - 1)
+        try:
+            updated = update_goal(
+                goal_id,
+                text=new_text,
+                impact=new_impact,
+                plan_window_days=new_plan,
+                progress_window_days=new_prog,
+                embedder=self._embedder,
+            )
             self.status_label.setText(
                 f"Updated '{updated.text}' (impact {updated.impact}/5)."
             )
             self.refresh_goals()
             self.goals_changed.emit()
-
-        def _fail(exc: str) -> None:
-            self._pending_goal_ops = max(0, getattr(self, "_pending_goal_ops", 1) - 1)
-            self.status_label.setText(f"Could not update goal: {exc}")
-            show_toast(self, f"Could not update goal: {exc}", level="warning", title="Goals")
-
-        run_in_background(_update, on_result=_done, on_error=_fail)
-
-    def _on_goal_notes(self) -> None:
-        """Open the selected goal's persistent notepad."""
-        goal_id = self._selected_goal_id()
-        if not goal_id:
-            return
-        goal = next((g for g in load_goals() if g.id == goal_id), None)
-        if goal is None:
-            self.status_label.setText("Goal not found.")
-            return
-        dialog = QDialog(_dialog_parent(self))
-        dialog.setWindowTitle("Goal Notes")
-        dialog.setModal(True)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(goal.text))
-        editor = QPlainTextEdit(str(goal.notes or ""))
-        editor.setPlaceholderText(
-            "Your persistent notepad for this goal — context, links, thoughts…"
-        )
-        editor.setMinimumSize(QSize(480, 260))
-        layout.addWidget(editor, stretch=1)
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        if dialog.exec() != QDialog.Accepted:
-            return
-        try:
-            update_goal(goal_id, notes=editor.toPlainText(), embedder=self._embedder)
         except (ValueError, OSError) as exc:
-            self.status_label.setText(f"Could not save notes: {exc}")
-            return
-        self.status_label.setText("Notes saved.")
-        self.refresh_goals()
-        self.goals_changed.emit()
+            self.status_label.setText(f"Could not update goal: {exc}")
 
     def _on_view_goal_tasks(self) -> None:
         goal_id = self._selected_goal_id()
@@ -3720,7 +3316,6 @@ class BatchProposalDialog(QDialog):
 
         # Header label
         header = QLabel(f"Review {len(tasks)} task(s) extracted from document:")
-        header.setObjectName("batchHeader")
         self._header = header
         self._style_header(tokens)
         root.addWidget(header)
@@ -3839,11 +3434,6 @@ class BatchProposalDialog(QDialog):
         effect.setXOffset(0)
         effect.setYOffset(6)
         effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
-
-    def refresh_theme(self, tokens: dict | None = None) -> None:
-        """Recolour the header and the duplicate-row tint for a new palette."""
-        tokens = tokens or get_current_theme_tokens()
-        self._style_header(tokens)
         self._duplicate_tint = self._tint_for(tokens)
         for row in self._duplicate_rows:
             for col in range(self.table.columnCount()):
@@ -3881,7 +3471,7 @@ class BatchProposalDialog(QDialog):
                     invalid_deadlines.append(f"Row {row + 1}: invalid date format '{deadline}' (expected YYYY-MM-DD or YYYY-MM-DDTHH:MM)")
 
         if invalid_deadlines:
-            show_toast(self, "\n".join(invalid_deadlines), level="warning", title="Invalid Deadlines")
+            QMessageBox.warning(self, "Invalid Deadlines", "\n".join(invalid_deadlines))
             return
 
         self._decided = True
@@ -3972,7 +3562,6 @@ class GoalBatchProposalDialog(QDialog):
         root.setSpacing(8)
 
         self._header = QLabel(f"Review {len(goals)} goal(s) extracted from the document:")
-        self._header.setObjectName("batchHeader")
         self._style_header(tokens)
         root.addWidget(self._header)
 
@@ -4086,10 +3675,6 @@ class GoalBatchProposalDialog(QDialog):
         effect.setXOffset(0)
         effect.setYOffset(6)
         effect.setColor(QColor(derive_tokens(tokens)["sys_color_shadow"]))
-
-    def refresh_theme(self, tokens: dict | None = None) -> None:
-        tokens = tokens or get_current_theme_tokens()
-        self._style_header(tokens)
         self._duplicate_tint = self._tint_for(tokens)
         for row in self._duplicate_rows:
             for col in range(self.table.columnCount()):
@@ -4140,7 +3725,7 @@ class GoalBatchProposalDialog(QDialog):
     def _on_accept(self) -> None:
         selected = self.get_selected_goals()
         if not selected:
-            show_toast(self, "Select at least one goal.", level="warning", title="No Goals Selected")
+            QMessageBox.warning(self, "No Goals Selected", "Select at least one goal.")
             return
 
         errors = []
@@ -4150,7 +3735,7 @@ class GoalBatchProposalDialog(QDialog):
                     f"Row {row + 1}: impact must be a whole number from 1 to 5."
                 )
         if errors:
-            show_toast(self, "\n".join(errors), level="warning", title="Invalid Goals")
+            QMessageBox.warning(self, "Invalid Goals", "\n".join(errors))
             return
 
         self._decided = True

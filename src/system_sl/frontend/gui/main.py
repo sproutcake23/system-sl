@@ -266,12 +266,19 @@ class _ActivitySupportWorker(QObject):
         self.finished.emit(support, status)
 
 
-SIDEBAR_BUTTON_SIZE = 34
-SIDEBAR_RAIL_RIGHT_MARGIN = 4
-SIDEBAR_VERTICAL_MARGIN = 9
+SIDEBAR_BUTTON_SIZE = 36
+# Horizontal inset of the rail's contents when collapsed. The rail card has a
+# 14px radius and a 1px border, so the buttons need ~6px of horizontal and
+# ~12px of vertical clearance for their own 8px-radius corners never to clip
+# against the rail's rounded corners (including the first/last buttons).
+SIDEBAR_RAIL_RIGHT_MARGIN = 6
+SIDEBAR_VERTICAL_MARGIN = 12
 SIDEBAR_SPACING = 10
 SETTINGS_SECTION_GAP = 12
 UNCONSTRAINED_WIDTH = 16777215  # QWIDGETSIZE_MAX
+RAIL_COLLAPSED_WIDTH = 52
+RAIL_EXPANDED_WIDTH = 196
+PANEL_RADIUS = 14
 
 
 def _clean_aw_url(raw: str) -> str | None:
@@ -457,6 +464,24 @@ class MainWindow(QMainWindow):
         self.tab_workspace = TabWorkspace(self._create_tab_page, self)
         self.tab_workspace.tabs.currentChanged.connect(self._sync_sidebar_active)
         self._sync_sidebar_active()
+        # Persistent Hide/Show Agent toggle: a real corner widget on the tab
+        # widget, so it stays visible at the true top-right of the window even
+        # when the dock itself is hidden or the window is at its 700px minimum.
+        self.dock_corner_toggle = QPushButton("Hide Agent")
+        self.dock_corner_toggle.setObjectName("dockToggle")
+        self.dock_corner_toggle.setIcon(get_icon("agent"))
+        self.dock_corner_toggle.setFixedHeight(28)
+        self.dock_corner_toggle.setCursor(Qt.PointingHandCursor)
+        self.dock_corner_toggle.setToolTip("Hide Agent")
+        self.dock_corner_toggle.setAccessibleName("Hide Agent")
+        self.dock_corner_toggle.clicked.connect(self._on_dock_toggle_clicked)
+        self.tab_workspace.tabs.setCornerWidget(
+            self.dock_corner_toggle, Qt.Corner.TopRightCorner
+        )
+        # setCornerWidget reparents into the tab widget's layout, which hides
+        # the widget — show it again right after mounting so it is always
+        # visible, dock collapsed or not.
+        self.dock_corner_toggle.show()
         self.agent_dock_panel = self._create_tab_page(AGENT)
         self.agent_dock_panel.setObjectName("agentDockPanel")
         self.agent_dock_panel.set_docked(True)
@@ -471,30 +496,33 @@ class MainWindow(QMainWindow):
 
         self.agent_dock = QFrame()
         self.agent_dock.setObjectName("agentDock")
+        self.agent_dock.setMinimumWidth(280)
+        self.agent_dock.setMaximumWidth(440)
         dock_layout = QVBoxLayout(self.agent_dock)
         dock_layout.setContentsMargins(0, 0, 0, 0)
         dock_layout.setSpacing(0)
 
+        # Minimal dock header: only the in-dock toggle button
         dock_header = QFrame()
         dock_header.setObjectName("chatCommandBar")
         dock_header_layout = QHBoxLayout(dock_header)
-        dock_header_layout.setContentsMargins(10, 6, 10, 6)
-        dock_label = QLabel("Agent & Search")
-        dock_label.setStyleSheet("font-weight: 600; font-size: 12px;")
-        dock_header_layout.addWidget(dock_label)
+        dock_header_layout.setContentsMargins(10, 4, 10, 4)
+        dock_header_layout.setSpacing(6)
         dock_header_layout.addStretch(1)
-        self.dock_toggle = QPushButton()
-        self.dock_toggle.setIcon(get_icon("sidebar_collapse"))
-        self.dock_toggle.setFixedSize(SIDEBAR_BUTTON_SIZE, SIDEBAR_BUTTON_SIZE)
-        self.dock_toggle.setToolTip("Collapse Agent dock")
-        self.dock_toggle.setAccessibleName("Collapse Agent dock")
-        self.dock_toggle.clicked.connect(self._toggle_agent_dock)
+        self.dock_toggle = QPushButton("Hide Agent")
+        self.dock_toggle.setObjectName("dockToggle")
+        self.dock_toggle.setIcon(get_icon("agent"))
+        self.dock_toggle.setFixedHeight(28)
+        self.dock_toggle.setToolTip("Hide Agent")
+        self.dock_toggle.setAccessibleName("Hide Agent")
+        self.dock_toggle.clicked.connect(self._on_dock_toggle_clicked)
         dock_header_layout.addWidget(self.dock_toggle)
         dock_layout.addWidget(dock_header)
         dock_layout.addWidget(self.agent_dock_panel, stretch=1)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, main_container)
         self.splitter.setObjectName("mainSplitter")
+        self.splitter.setHandleWidth(5)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self.tab_workspace)
         self.splitter.addWidget(self.agent_dock)
@@ -505,10 +533,15 @@ class MainWindow(QMainWindow):
             "agent_dock_collapsed", False, type=bool
         )
         self._dock_was_visible_before_narrow = False
-        if self._agent_dock_user_collapsed:
-            self.agent_dock.setVisible(False)
-            self.dock_toggle.setIcon(get_icon("sidebar_expand"))
-            self.dock_toggle.setToolTip("Expand Agent dock")
+        # Restore the saved dock state through the single visibility helper so
+        # the dock, both toggle buttons and the splitter all agree. This must
+        # run after the dock panel was added to the dock layout (addWidget
+        # hides a widget) — visibility is applied last, here. user_action=True
+        # re-persists the restored preference through the helper itself so the
+        # settings write lives in exactly one place.
+        self._set_dock_visible(
+            not self._agent_dock_user_collapsed, user_action=True
+        )
 
         layout.addWidget(self._sidebar)
         layout.addWidget(self.splitter, stretch=1)
@@ -605,38 +638,17 @@ class MainWindow(QMainWindow):
 
         ws = self.tab_workspace
 
-        def _tab_bar():
-            tabs = getattr(ws, "tabs", None)
-            bar = tabs.tabBar() if tabs is not None and hasattr(tabs, "tabBar") else None
-            return bar or tabs or ws
+        def _corner_toggle():
+            return getattr(self, "dock_corner_toggle", None) or ws
 
-        def _active_panel():
-            try:
-                return ws.active_chat_panel()
-            except Exception:
-                return None
-
-        def _ensure_agent_tab():
-            # Focus an existing Agent tab rather than spawning a duplicate
-            # when another page (e.g. Tasks) happens to be current.
-            panels = ws.chat_panels()
-            if panels:
-                panel = panels[0]
-                thread_id = getattr(panel, "_thread_id", "") or ""
-                if thread_id:
-                    ws.new_agent_tab(thread_id)
-                    return
-                index = ws.tabs.indexOf(panel)
-                if index >= 0:
-                    ws.tabs.setCurrentIndex(index)
-                    return
-            ws.new_agent_tab()
-
-        def _chat_input():
-            panel = _active_panel()
+        def _dock_input():
+            panel = getattr(self, "agent_dock_panel", None)
             if panel is None:
                 return ws
             return getattr(panel, "input_box", None) or panel
+
+        def _show_dock():
+            self._focus_agent_dock()
 
         def _page(kind):
             try:
@@ -654,12 +666,12 @@ class MainWindow(QMainWindow):
                 lambda: None,
             ),
             TourStep(
-                "Agent tabs",
-                "Each tab is its own conversation with the mentor. The + at "
-                "the end of the tab bar (or Ctrl+T) opens a fresh Agent; "
-                "drag a tab out of the bar to work in a separate window. "
-                "Every tab remembers its own history and model choice.",
-                _tab_bar,
+                "Agent dock",
+                "The mentor lives in the dock on the right. The Hide Agent "
+                "toggle at the top-right corner shows or hides it (Ctrl+T "
+                "also brings it back), and the other tabs can be dragged out "
+                "of the bar to work in a separate window.",
+                _corner_toggle,
             ),
             TourStep(
                 "Chat with the SYSTEM",
@@ -668,14 +680,14 @@ class MainWindow(QMainWindow):
                 "attaches a document (PDF, text…) the SYSTEM can pull "
                 "tasks from. It can also add tasks/goals for you — anything "
                 "it proposes waits for your Yes first.",
-                _chat_input,
-                navigate=_ensure_agent_tab,
+                _dock_input,
+                navigate=_show_dock,
             ),
             TourStep(
                 "Tasks & the Eisenhower matrix",
                 "Your quests, ranked into DO NOW / PLAN / URGENT / BACKLOG. "
                 "Drag a task to another quadrant to pin it there (right-"
-                "click resets it to automatic). The Notes button opens each "
+                "click resets it to automatic). The [edit] button opens each "
                 "task's persistent notepad, and Edit sets its deadline and "
                 "a custom remind time. Empty quadrants hide themselves.",
                 lambda: getattr(_page(TASKS), "matrix", None) or _page(TASKS),
@@ -685,7 +697,7 @@ class MainWindow(QMainWindow):
                 "Goals",
                 "Atomic goals with impact 1–5. Tasks auto-link to goals by "
                 "meaning; stalled goals remind you at startup. Each goal "
-                "has its own notepad too, and Snooze silences a goal's "
+                "has its own [notepad] too, and Snooze silences a goal's "
                 "reminders for a few days.",
                 lambda: getattr(_page(GOALS), "goals_table", None) or _page(GOALS),
                 navigate=lambda: ws.open_or_focus(GOALS),
@@ -980,20 +992,38 @@ class MainWindow(QMainWindow):
             self.tab_workspace.open_or_focus(TASKS)
 
     def _new_agent_tab(self) -> None:
-        """Focus the persistent Agent dock (v1 split-pane layout)."""
-        if self._agent_dock_user_collapsed:
-            self._agent_dock_user_collapsed = False
-        self.agent_dock.setHidden(False)
-        self._apply_splitter_sizes()
-        self.settings.setValue("agent_dock_collapsed", False)
-        self.settings.sync()
+        """Reopen a closed feature tab, or focus the persistent Agent dock.
+
+        Non-blocking: never opens a modal menu (would freeze offscreen tests and
+        Ctrl+T shortcuts).
+        """
+        if self.tab_workspace._recently_closed:
+            self._reopen_closed_tab()
+        else:
+            self._focus_agent_dock()
+
+    def _reopen_closed_tab(self) -> None:
+        """Reopen the most recently closed tab."""
+        recently_closed = self.tab_workspace._recently_closed
+        if recently_closed:
+            entry = recently_closed.pop()
+            self.tab_workspace._restore_entry(entry, detached=bool(entry.get("detached")))
+
+    def _new_chat_in_dock(self) -> None:
+        """Create a fresh chat conversation in the Agent dock."""
+        self._set_dock_visible(True, user_action=True)
+        self.agent_dock_panel._open_thread("")
+
+    def _focus_agent_dock(self) -> None:
+        """Focus the Agent dock and its input box."""
+        self._set_dock_visible(True, user_action=True)
         self.agent_dock_panel.input_box.setFocus()
         self.raise_()
         self.activateWindow()
 
     def _close_current_tab(self) -> None:
         if not self.agent_dock.isHidden():
-            self._toggle_agent_dock()
+            self._set_dock_visible(False, user_action=True)
         elif self.tab_workspace.current_index() >= 0:
             self.tab_workspace.close_tab(self.tab_workspace.current_index())
 
@@ -1022,20 +1052,59 @@ class MainWindow(QMainWindow):
             self.settings.setValue("splitter_sizes", list(self.splitter.sizes()))
             self.settings.sync()
 
-    def _toggle_agent_dock(self) -> None:
-        visible = self.agent_dock.isHidden()
+    # ----- Agent dock visibility -----
+
+    def _dock_toggle_buttons(self) -> list[QPushButton]:
+        """Both Hide/Show Agent buttons: the persistent corner widget and the
+        button inside the dock itself. Tolerates being called while the window
+        is still being built."""
+        buttons = []
+        for attr in ("dock_corner_toggle", "dock_toggle"):
+            button = getattr(self, attr, None)
+            if isinstance(button, QPushButton):
+                buttons.append(button)
+        return buttons
+
+    def _sync_dock_toggle_chrome(self, visible: bool) -> None:
+        """Match both toggle buttons to the dock's visibility."""
+        label = "Hide Agent" if visible else "Show Agent"
+        icon = get_icon("agent")
+        for button in self._dock_toggle_buttons():
+            button.setText(label)
+            button.setIcon(icon)
+            button.setToolTip(label)
+            button.setAccessibleName(label)
+            # The corner widget must stay pinned in the chrome even while the
+            # dock itself is hidden; never let a reparent/layout change hide it.
+            if button is getattr(self, "dock_corner_toggle", None):
+                button.show()
+
+    def _on_dock_toggle_clicked(self, *_args) -> None:
+        """Flip the dock from either the corner button or the in-dock button."""
+        if not hasattr(self, "agent_dock"):
+            return
+        self._set_dock_visible(self.agent_dock.isHidden(), user_action=True)
+
+    def _set_dock_visible(self, visible: bool, *, user_action: bool) -> None:
+        """The single place that mutates Agent-dock visibility.
+
+        Keeps the dock widget, the user-collapsed preference (QSettings), the
+        narrow-window restore bookkeeping, both Hide/Show Agent buttons and
+        the splitter sizes in agreement. ``user_action`` marks a deliberate
+        toggle (button click, Ctrl+T/Ctrl+W, restored preference) so it is
+        persisted, while the narrow-window auto-collapse/restore passes
+        ``user_action=False`` and leaves the saved preference alone. Hiding or
+        showing the dock never touches the chat panel, so a streaming reply
+        keeps running undisturbed.
+        """
+        if user_action:
+            self._agent_dock_user_collapsed = not visible
+            self.settings.setValue("agent_dock_collapsed", not visible)
+            self.settings.sync()
         self.agent_dock.setHidden(not visible)
-        self._agent_dock_user_collapsed = not visible
-        self.settings.setValue("agent_dock_collapsed", not visible)
-        self.settings.sync()
-        self.dock_toggle.setIcon(
-            get_icon("sidebar_expand" if not visible else "sidebar_collapse")
-        )
-        self.dock_toggle.setToolTip(
-            "Expand Agent dock" if not visible else "Collapse Agent dock"
-        )
-        self.dock_toggle.setAccessibleName(self.dock_toggle.toolTip())
+        self._sync_dock_toggle_chrome(visible)
         if visible:
+            self._dock_was_visible_before_narrow = False
             self._apply_splitter_sizes()
 
     def resizeEvent(self, event) -> None:
@@ -1043,18 +1112,20 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if not hasattr(self, "agent_dock"):
             return
-        if self.width() < 1000:
+        if self.width() < 960:
             if not self.agent_dock.isHidden():
-                self._dock_was_visible_before_narrow = not self._agent_dock_user_collapsed
-                self.agent_dock.setHidden(True)
+                # Remember whether the user had it open before this automatic
+                # collapse, so widening the window restores it.
+                self._dock_was_visible_before_narrow = (
+                    not self._agent_dock_user_collapsed
+                )
+                self._set_dock_visible(False, user_action=False)
         elif (
             self._dock_was_visible_before_narrow
             and not self._agent_dock_user_collapsed
             and self.agent_dock.isHidden()
         ):
-            self.agent_dock.setHidden(False)
-            self._dock_was_visible_before_narrow = False
-            self._apply_splitter_sizes()
+            self._set_dock_visible(True, user_action=False)
 
     def _build_general_settings_page(self) -> QWidget:
         """Build the Settings window's General tab."""
@@ -1773,12 +1844,7 @@ class MainWindow(QMainWindow):
         self._revert_web_search_combo("ddgs")
         if cancelled or "cancel" in message.lower():
             self._set_searxng_status_text("SearXNG setup was cancelled.")
-            show_toast(
-                self,
-                "SearXNG setup was cancelled; DDGS remains selected.",
-                level="info",
-                title="SearXNG",
-            )
+            self.notify("SearXNG setup was cancelled; DDGS remains selected.")
         else:
             self._set_searxng_status_text(message)
             show_toast(self, message, level="error", title="SearXNG setup failed")
@@ -1882,6 +1948,7 @@ class MainWindow(QMainWindow):
                     logger.warning("could not clear %s", secret, exc_info=True)
 
         def _after_reset(_res=None) -> None:
+            self.notifications_check.setChecked(load_notifications_enabled())
             self.activitywatch_check.setChecked(get_provider().is_enabled())
             self.auto_update_check.setChecked(load_auto_update_preference())
             self.google_sync_toggle.setChecked(False)
@@ -1891,12 +1958,12 @@ class MainWindow(QMainWindow):
             if hasattr(self, "web_search_combo"):
                 self._revert_web_search_combo("ddgs")
                 self._set_searxng_status_text("", visible=False)
-            show_toast(
-                self,
-                tr("Settings reset to defaults. Restart to apply theme and chat changes."),
-                level="success",
-                title=tr("Settings reset"),
-                duration_ms=5000,
+            self.notify(
+                tr(
+                    "Settings reset to defaults. Restart the app to apply "
+                    "theme and chat provider changes."
+                ),
+                duration_ms=3500,
             )
 
         run_in_background(_cleanup_files_and_secrets, on_result=_after_reset)
@@ -1910,8 +1977,8 @@ class MainWindow(QMainWindow):
             pane = self.tab_workspace.get_page(SETTINGS)
             if pane is not None and hasattr(pane, "select_llm_preset"):
                 pane.select_llm_preset(preset_key)
-        self.raise_()
-        self.activateWindow()
+            self.raise_()
+            self.activateWindow()
 
     def _edit_goals_from_settings(self) -> None:
         self.open_goals_window()
@@ -1933,15 +2000,13 @@ class MainWindow(QMainWindow):
         from system_sl.frontend.gui.motion import motion_enabled
 
         if collapsed:
-            left_margin = (
-                SIDEBAR_RAIL_RIGHT_MARGIN
-                + self.tab_workspace.layout().contentsMargins().left()
-            )
-            collapsed_width = (
-                left_margin + SIDEBAR_BUTTON_SIZE + SIDEBAR_RAIL_RIGHT_MARGIN
-            )
+            collapsed_width = RAIL_COLLAPSED_WIDTH
+            # Symmetric insets keep the icon buttons clear of the rail card's
+            # 14px rounded corners; 52 - 2*6 = 40px fits the 36px toggle and
+            # matches an icon-only nav button's natural width, so the icons
+            # end up centred in the rail.
             self._sidebar_layout.setContentsMargins(
-                left_margin,
+                SIDEBAR_RAIL_RIGHT_MARGIN,
                 SIDEBAR_VERTICAL_MARGIN,
                 SIDEBAR_RAIL_RIGHT_MARGIN,
                 SIDEBAR_VERTICAL_MARGIN,
@@ -1968,10 +2033,10 @@ class MainWindow(QMainWindow):
 
             def _finish() -> None:
                 self._sidebar.setMinimumWidth(0)
-                self._sidebar.setMaximumWidth(UNCONSTRAINED_WIDTH)
+                self._sidebar.setMaximumWidth(RAIL_EXPANDED_WIDTH)
 
             if self.isVisible() and motion_enabled(self.settings):
-                expanded_width = max(220, self._sidebar.width())
+                expanded_width = max(RAIL_EXPANDED_WIDTH, self._sidebar.width())
                 self._sidebar.setMinimumWidth(self._sidebar.width())
                 self._sidebar.setMaximumWidth(expanded_width)
                 animate_width(self._sidebar, expanded_width, _finish)
@@ -2318,8 +2383,8 @@ class MainWindow(QMainWindow):
             self._sync_aw_mode_controls()
             return
         if mode == MODE_EXTERNAL:
-            url = _clean_aw_url(self.aw_url_field.text())
-            if url is None:
+            url = self.aw_url_field.text().strip().rstrip("/")
+            if not url.startswith(("http://", "https://")):
                 show_toast(
                     self,
                     "Enter an http:// or https:// address.",
@@ -2345,11 +2410,10 @@ class MainWindow(QMainWindow):
             return
         url = _clean_aw_url(self.aw_url_field.text())
         if url is None:
-            show_toast(
+            QMessageBox.warning(
                 self,
+                "Invalid address",
                 "Enter an http:// or https:// address.",
-                level="warning",
-                title="Invalid address",
             )
             self._sync_aw_mode_controls()
             return
@@ -2363,12 +2427,11 @@ class MainWindow(QMainWindow):
             MODE_EXTERNAL, url, enabled=self.activitywatch_check.isChecked()
         )
         if not probe_server(url, timeout=2.0):
-            show_toast(
+            QMessageBox.information(
                 self,
-                f"No server answered at {url} yet. "
+                "ActivityWatch server not responding",
+                f"No server answered at {url} yet.\n\n"
                 "Tracking will use it automatically once it is running.",
-                level="info",
-                title="ActivityWatch server not responding",
             )
         self._sync_aw_mode_controls()
 
@@ -2499,11 +2562,10 @@ class MainWindow(QMainWindow):
         url = _clean_aw_url(url) if ok else None
         if url is None:
             if ok:
-                show_toast(
+                QMessageBox.warning(
                     self,
+                    "Invalid address",
                     "Enter an http:// or https:// address.",
-                    level="warning",
-                    title="Invalid address",
                 )
             mark_install_prompt_dismissed()
             set_aw_mode(MODE_MANAGED, enabled=False)
@@ -2681,8 +2743,8 @@ class MainWindow(QMainWindow):
         else:
             text = f"Imported {imported} task(s) from Google Tasks."
             if skipped:
-                text += f" {skipped} already in your quest list were skipped."
-        show_toast(self, text, level="success", title="Google Sync")
+                text += f"\n{skipped} already in your quest list were skipped."
+        self.notify(text, duration_ms=3000)
 
     def _on_google_sync_failed(self, error: str):
         if self._sync_cancel.is_set():
@@ -3124,6 +3186,14 @@ def main():
 
     app = QApplication(sys.argv)
     _mark("QApplication")
+
+    # Register bundled fonts: Geist and JetBrains Mono
+    from PySide6.QtGui import QFontDatabase
+    from pathlib import Path
+    fonts_dir = Path(__file__).parent / "assets" / "fonts"
+    for font_file in fonts_dir.glob("*.ttf"):
+        QFontDatabase.addApplicationFont(str(font_file))
+    _mark("fonts")
 
     initialize_icons()
     get_theme_manager(app).start()

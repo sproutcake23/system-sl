@@ -1,8 +1,8 @@
-"""Painted Petrol Glass ambient backdrop for the main window canvas.
+"""Painted Glass Black ambient backdrop for the main window canvas.
 
 Drawn with QPainter only (no external images, no translucency window flags, no
 new dependencies) so it behaves identically on Wayland, Hyprland, Windows and
-the offscreen test platform. The gradient stops, soft accent wash, fine grid
+the offscreen test platform. The gradient stops, soft specular sheen, fine grid
 and luminous frame all derive from the active theme tokens.
 """
 
@@ -14,7 +14,6 @@ from PySide6.QtGui import (
     QLinearGradient,
     QPainter,
     QPen,
-    QRadialGradient,
 )
 from PySide6.QtWidgets import QWidget
 
@@ -24,7 +23,7 @@ from system_sl.frontend.gui.theme import (
     get_current_theme_tokens,
 )
 
-_FRAME_INSET = 5
+_FRAME_INSET = 8
 _FRAME_RADIUS = 14
 _GRID_STEP = 24
 
@@ -51,7 +50,7 @@ class AmbientBackdrop(QWidget):
         if rect.isEmpty():
             return
 
-        # Base linear petrol gradient (ambient_a -> ambient_b).
+        # Base subtle vertical depth gradient (Glass Black ambient_a -> ambient_b).
         gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
         gradient.setColorAt(0.0, QColor(t["sys_color_ambient_a"]))
         gradient.setColorAt(1.0, QColor(t["sys_color_ambient_b"]))
@@ -59,25 +58,21 @@ class AmbientBackdrop(QWidget):
         painter.setBrush(gradient)
         painter.drawRoundedRect(rect, _FRAME_RADIUS, _FRAME_RADIUS)
 
-        # Broad, low-alpha aqua and coral atmospheric washes (directional
-        # lighting, never a neon glow). Dynamic mode uses its wallust accent.
-        span = max(rect.width(), rect.height()) * 0.72
-        for point, token, alpha in (
-            ((rect.width() * 0.78, rect.height() * 0.14), "sys_color_accent_data", 22),
-            ((rect.width() * 0.12, rect.height() * 0.86), "sys_color_accent_cta", 12),
-        ):
-            wash = QRadialGradient(QPointF(*point), span)
-            color = _parse_css_color(t.get(token, "")) or QColor("#1fe0ff")
-            color.setAlpha(alpha)
-            wash.setColorAt(0.0, color)
-            faded = QColor(color)
-            faded.setAlpha(0)
-            wash.setColorAt(1.0, faded)
-            painter.setBrush(wash)
-            painter.drawRoundedRect(rect, _FRAME_RADIUS, _FRAME_RADIUS)
+        # Subtle top silver specular sheen (Fey "Morning recap" card feel).
+        sheen = QLinearGradient(rect.topLeft(), QPointF(rect.left(), rect.top() + rect.height() * 0.35))
+        sheen.setColorAt(0.0, QColor(t["sys_color_top_highlight"]))
+        sheen.setColorAt(1.0, QColor(t["sys_color_top_highlight"]))
+        sheen.setColorAt(0.0, QColor(t["sys_color_top_highlight"]))
+        fade = QColor(t["sys_color_top_highlight"])
+        fade.setAlpha(0)
+        sheen.setColorAt(0.4, fade)
+        sheen.setColorAt(1.0, fade)
+        painter.setBrush(sheen)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(rect, _FRAME_RADIUS, _FRAME_RADIUS)
 
         # Subtle 24px architectural grid at ~3% alpha, only on the backdrop.
-        grid = _parse_css_color(t["sys_color_edge_light"]) or QColor("#48e4ff")
+        grid = _parse_css_color(t["sys_color_edge_light"]) or QColor("#ffffff")
         grid.setAlpha(8)
         painter.setPen(QPen(grid, 1))
         for x in range(rect.left() + _GRID_STEP, rect.right(), _GRID_STEP):

@@ -97,11 +97,6 @@ def desktop_main_win(tmp_path, monkeypatch):
 def test_desktop_motion_never_blanks_content_or_sticks_sidebar(desktop_main_win):
     from PySide6.QtWidgets import QWidget
 
-    from system_sl.frontend.gui.main import (
-        SIDEBAR_BUTTON_SIZE,
-        SIDEBAR_RAIL_RIGHT_MARGIN,
-    )
-
     win = desktop_main_win
 
     # Force several tab switches so fade_in / animation lifetime is exercised.
@@ -113,13 +108,10 @@ def test_desktop_motion_never_blanks_content_or_sticks_sidebar(desktop_main_win)
     _pump(lambda: win.tab_workspace.current_index() >= 0)
 
     # Collapse the sidebar and let any running animation finish or time out.
+    from system_sl.frontend.gui.main import RAIL_COLLAPSED_WIDTH as _rail
+
     win._toggle_sidebar()
-    expected_width = (
-        SIDEBAR_RAIL_RIGHT_MARGIN
-        + win.tab_workspace.layout().contentsMargins().left()
-        + SIDEBAR_BUTTON_SIZE
-        + SIDEBAR_RAIL_RIGHT_MARGIN
-    )
+    expected_width = _rail
     assert _pump(lambda: win._sidebar.width() == expected_width, 2.0), (
         win._sidebar.width(),
         expected_width,
@@ -139,7 +131,7 @@ def test_desktop_motion_never_blanks_content_or_sticks_sidebar(desktop_main_win)
     # (b) Sidebar settled at exact collapsed rail width.
     assert win._sidebar.minimumWidth() == expected_width
     assert win._sidebar.maximumWidth() == expected_width
-    assert 34 <= expected_width <= 48
+    assert 44 <= expected_width <= 60
 
     # (c) Main window grab renders real (non-blank) content, not a flat void.
     image = win.grab().toImage()

@@ -16,6 +16,11 @@ from __future__ import annotations
 
 import os
 
+try:
+    import shiboken6
+except Exception:  # pragma: no cover - shiboken6 may be missing in some envs
+    shiboken6 = None
+
 from PySide6.QtCore import (
     QEasingCurve,
     QObject,
@@ -31,7 +36,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QWidget,
 )
-from shiboken6 import isValid
 
 REDUCE_MOTION_KEY = "reduce_motion"
 DEFAULT_DURATION_MS = 180
@@ -66,9 +70,9 @@ def _forget(animation: QObject) -> None:
         fallback = getattr(animation, "_fallback_timer", None)
     except RuntimeError:
         fallback = None
-    if fallback is not None and isValid(fallback):
+    if fallback is not None and (shiboken6 is None or shiboken6.isValid(fallback)):
         fallback.stop()
-    if not isValid(animation):
+    if shiboken6 is not None and not shiboken6.isValid(animation):
         return
     # Children of a QParallelAnimationGroup are tracked with their target widget.
     parent = animation.parent()
@@ -147,9 +151,15 @@ def animate_width(
         nonlocal applied
         if applied:
             return
+        # Guard against deleted widget
+        if shiboken6 is not None and not shiboken6.isValid(widget):
+            return
+        try:
+            widget.setMinimumWidth(end_width)
+            widget.setMaximumWidth(end_width)
+        except RuntimeError:
+            return
         applied = True
-        widget.setMinimumWidth(end_width)
-        widget.setMaximumWidth(end_width)
         if on_finished is not None:
             on_finished()
 
@@ -173,15 +183,18 @@ def animate_width(
     fallback.setSingleShot(True)
     group._fallback_timer = fallback  # noqa: SLF001 - tracked for _forget()
 
-    def _on_fallback() -> None:
-        if isValid(group):
-            try:
-                group.stop()
-            except RuntimeError:
-                pass
+    def _fallback_callback() -> None:
+        # Check if group is still valid before stopping
+        if shiboken6 is not None and not shiboken6.isValid(group):
+            _apply_final()
+            return
+        try:
+            group.stop()
+        except RuntimeError:
+            pass
         _apply_final()
 
-    fallback.timeout.connect(_on_fallback)
+    fallback.timeout.connect(_fallback_callback)
     _track(group, widget, _apply_final)
     group.start(QParallelAnimationGroup.DeletionPolicy.DeleteWhenStopped)
     fallback.start(duration_ms + 150)
@@ -200,12 +213,17 @@ def fade_in(widget: QWidget, duration_ms: int = DEFAULT_DURATION_MS) -> None:
         nonlocal finished
         if finished:
             return
+        # Guard against deleted widget
+        if shiboken6 is not None and not shiboken6.isValid(widget):
+            finished = True
+            return
         finished = True
         # Never leave a partially transparent effect on a content pane.
-        if isValid(effect):
+        try:
             effect.setOpacity(1.0)
-        if isValid(widget):
             widget.setGraphicsEffect(None)
+        except RuntimeError:
+            pass
 
     animation = QPropertyAnimation(effect, b"opacity", widget)
     animation.setDuration(duration_ms)
