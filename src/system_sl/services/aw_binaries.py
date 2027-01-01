@@ -559,14 +559,15 @@ def resolve_binary(name: str) -> Path | None:
 
 
 def stale_binaries() -> list[str]:
-    """Installed binaries whose copy no longer matches the bundled one.
+    """Installed binaries that a bundled copy could replace with a newer one.
 
-    After an update the per-user copies in ``installed_bin_dir`` are still the
-    old build until :func:`ensure_binaries` runs again. A supervisor that is
-    already running keeps the old process image, so this is what tells the
-    update path to restart it and pick up the freshly built tracker (for
-    example, an ``aw-server-rust`` that now carries the web UI). An empty list
-    also means "cannot tell": with no manifest there is nothing to compare.
+    A mismatch alone is not actionable: with no bundled replacement (for
+    example a source checkout, or a managed install after the manifest was
+    re-pinned but the download has not run), :func:`ensure_binaries` keeps the
+    working copy and the mismatch would persist forever. Only report entries
+    when there is a real replacement source different from the installed copy.
+    An empty list also means "cannot tell": with no manifest there is nothing
+    to compare.
     """
     if not is_supported_platform():
         return []
@@ -579,6 +580,14 @@ def stale_binaries() -> list[str]:
         if expected is None:
             continue
         destination = binary_path(name)
+        source = find_bundled(name)
+        if source is None:
+            continue
+        try:
+            if source.resolve() == destination.resolve():
+                continue
+        except OSError:
+            continue
         if is_windows():
             fresh = component_matches(destination.parent, name, manifest)
         else:
@@ -586,6 +595,24 @@ def stale_binaries() -> list[str]:
         if not fresh:
             stale.append(name)
     return stale
+
+
+def installed_stamp() -> str:
+    """Stable fingerprint of the on-disk installed binaries.
+
+    Used to tell whether the running ActivityWatch supervisor is older than
+    the copy now on disk. Stat-only so the startup path stays cheap; replacing
+    a binary changes its size and/or mtime.
+    """
+    parts: list[str] = []
+    for name in binary_names():
+        path = binary_path(name)
+        try:
+            info = path.stat()
+            parts.append(f"{name}:{info.st_size}:{info.st_mtime_ns}")
+        except OSError:
+            parts.append(f"{name}:missing")
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
 
 def binary_version(path: Path, name: str | None = None) -> str:

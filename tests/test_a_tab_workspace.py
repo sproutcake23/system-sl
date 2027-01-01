@@ -473,6 +473,64 @@ def test_tab_menu_and_shortcuts(main_win, monkeypatch):
     _check_test_settings_has_no_daily_intel_section(main_win)
 
 
+def test_ctrl_t_toggles_agent_dock_and_ctrl_shift_t_reopens_tab(main_win):
+    workspace = _workspace(main_win)
+    shortcuts = {s.key().toString(): s for s in main_win.findChildren(QShortcut)}
+    assert "Ctrl+T" in shortcuts
+    assert "Ctrl+Shift+T" in shortcuts
+
+    main_win._set_dock_visible(True, user_action=True)
+    shortcuts["Ctrl+T"].activated.emit()
+    QApplication.processEvents()
+    assert main_win.agent_dock.isHidden()
+
+    shortcuts["Ctrl+T"].activated.emit()
+    QApplication.processEvents()
+    assert not main_win.agent_dock.isHidden()
+
+    workspace.close_tab(workspace.current_index())
+    closed_count = workspace.count()
+    shortcuts["Ctrl+Shift+T"].activated.emit()
+    QApplication.processEvents()
+    assert workspace.count() == closed_count + 1
+
+
+def test_general_settings_status_text_wraps_without_clipping(main_win):
+    from PySide6.QtWidgets import QScrollArea
+
+    from system_sl.frontend.gui.settings_window import SettingsPane
+
+    main_win.resize(1000, 700)
+    main_win.show()
+    QApplication.processEvents()
+    main_win.open_settings(SettingsPane.GENERAL_TAB)
+    QApplication.processEvents()
+
+    long_text = (
+        "SearXNG is installing a managed Docker stack and this status message "
+        "is intentionally long enough to need wrapping across several lines "
+        "in the settings panel without being cropped at the right edge."
+    )
+    main_win._set_searxng_status_text(long_text)
+    main_win._on_theme_status(long_text)
+    QApplication.processEvents()
+    QApplication.processEvents()
+
+    for label in (main_win.web_search_status, main_win.theme_status):
+        assert label.isVisible()
+        assert label.minimumWidth() == 0
+        scroll = label.parentWidget()
+        while scroll is not None and not isinstance(scroll, QScrollArea):
+            scroll = scroll.parentWidget()
+        assert scroll is not None
+        viewport = scroll.viewport()
+        assert viewport.width() > 0
+        right = label.mapTo(viewport, label.rect().topRight()).x()
+        assert right <= viewport.width() + 1
+        assert label.height() >= label.heightForWidth(label.width()) - 1
+    main_win.hide()
+
+
 def test_llm_ok_and_cancel_close_settings_tab_apply_does_not(main_win, monkeypatch):
     """OK/Cancel close the embedded Settings tab; Apply saves and stays open."""
     import system_sl.chatbot as chatbot_pkg

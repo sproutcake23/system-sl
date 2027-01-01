@@ -142,6 +142,27 @@ def test_stale_binaries_without_a_manifest_is_empty(bundle):
     assert aw_binaries.stale_binaries() == []
 
 
+def test_stale_binaries_ignores_mismatch_without_a_replacement_source(
+    bundle, monkeypatch
+):
+    """A stale installed copy with no bundled replacement is not actionable."""
+    aw_binaries.ensure_binaries()
+    installed = aw_binaries.installed_bin_dir() / "aw-server-rust"
+    _write_binary(installed, "#!/bin/sh\necho aw-server-rust old\n")
+    monkeypatch.setattr(aw_binaries, "_bundle_roots", lambda: [])
+    monkeypatch.setattr(aw_binaries, "_repo_bin_dir", lambda: None)
+
+    assert aw_binaries.stale_binaries() == []
+
+
+def test_installed_stamp_changes_when_a_binary_is_replaced(bundle):
+    aw_binaries.ensure_binaries()
+    first = aw_binaries.installed_stamp()
+    installed = aw_binaries.installed_bin_dir() / "aw-server-rust"
+    _write_binary(installed, "#!/bin/sh\necho aw-server-rust 10.0\n")
+    assert aw_binaries.installed_stamp() != first
+
+
 @pytest.fixture
 def windows_bundle(tmp_path, monkeypatch):
     data = tmp_path / "localappdata"

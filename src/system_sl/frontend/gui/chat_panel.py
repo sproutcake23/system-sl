@@ -1676,6 +1676,7 @@ class ChatPanel(QWidget):
         self._pending_goal_writes: list[
             tuple[list[dict], Callable[[list[dict]], None]]
         ] = []
+        self._composer_compact = False
         self._goal_write_thread: QThread | None = None
         self._goal_write_worker: "_GoalWriteWorker | None" = None
         self._goal_write_callback: Callable[[list[dict]], None] | None = None
@@ -2002,6 +2003,7 @@ class ChatPanel(QWidget):
         input_row.addWidget(self.send_button)
         input_row.addWidget(self.stop_button)
         input_row.setAlignment(Qt.AlignmentFlag.AlignBottom)
+        self._input_row_layout = input_row
         self._apply_composer_shadow(get_current_theme_tokens())
         root.addWidget(self.composer_card)
 
@@ -2069,13 +2071,34 @@ class ChatPanel(QWidget):
         if self._docked:
             self.input_box.setPlaceholderText("Ask, search, or add a task...")
             self.model_combo.setMinimumWidth(100)
-            self.attach_btn.setFixedWidth(30)
-            self.research_btn.setFixedWidth(30)
         else:
             self.input_box.setPlaceholderText("Ask anything...")
             self.model_combo.setMinimumWidth(140)
-            self.attach_btn.setFixedWidth(36)
-            self.research_btn.setFixedWidth(36)
+        self._apply_composer_compact(self._composer_compact)
+
+    def _apply_composer_compact(self, compact: bool) -> None:
+        """Shrink the composer's fixed controls when the dock gets narrow."""
+        self._composer_compact = bool(compact)
+        if compact:
+            tool_width, send_width = 26, 28
+            margins, spacing = (6, 6, 6, 6), 4
+        elif self._docked:
+            tool_width, send_width = 30, 32
+            margins, spacing = (8, 8, 8, 8), 6
+        else:
+            tool_width, send_width = 36, 32
+            margins, spacing = (8, 8, 8, 8), 6
+        self.attach_btn.setFixedWidth(tool_width)
+        self.research_btn.setFixedWidth(tool_width)
+        self.send_button.setFixedWidth(send_width)
+        self.stop_button.setFixedWidth(send_width)
+        self._input_row_layout.setContentsMargins(*margins)
+        self._input_row_layout.setSpacing(spacing)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().resizeEvent(event)
+        if hasattr(self, "_input_row_layout"):
+            self._apply_composer_compact(self.width() < 280)
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().showEvent(event)

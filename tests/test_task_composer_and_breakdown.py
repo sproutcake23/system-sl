@@ -114,6 +114,34 @@ def test_composer_controls_have_visible_width(gui_env):
     window.close()
 
 
+def test_matrix_compacts_when_narrow_and_restores_when_widened(gui_env):
+    from system_sl.frontend.gui.popup_windows import TasksWindow
+
+    embedder = vc.make_embedder(FakeSentenceTransformer({}))
+    host = QWidget()
+    layout = QVBoxLayout(host)
+    window = TasksWindow(embedder=embedder, parent=host)
+    layout.addWidget(window)
+    host.resize(1200, 700)
+    host.show()
+    _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+    QApplication.processEvents()
+    assert window.axis_corner.width() == 112
+    assert not window.x_axis_header.left_label.isHidden()
+
+    host.resize(700, 600)
+    _pump(lambda: window.axis_corner.width() == 84)
+    assert window.y_axis_rail.width() == 84
+    assert window.x_axis_header.left_label.isHidden()
+    assert window.x_axis_header.right_label.isHidden()
+
+    host.resize(1200, 700)
+    _pump(lambda: window.axis_corner.width() == 112)
+    assert not window.x_axis_header.left_label.isHidden()
+    window.shutdown(timeout_ms=2000)
+    host.close()
+
+
 def test_composer_manual_goal_and_timed_deadline(gui_env):
     from system_sl.frontend.gui.popup_windows import TasksWindow
 

@@ -827,6 +827,7 @@ class _HorizontalAxisHeader(QWidget):
         self._w_u = 0.4
         self._context = "growth"
         self.is_primary = False
+        self._compact = False
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 5, 10, 5)
@@ -847,6 +848,21 @@ class _HorizontalAxisHeader(QWidget):
         layout.addWidget(self.right_label)
 
         self.set_weights(0.6, 0.4, "growth")
+
+    def set_compact(self, compact: bool) -> None:
+        """Drop the long end labels when the matrix column is narrow."""
+        self._compact = bool(compact)
+        for widget in (
+            self.left_label,
+            self.right_label,
+            self.left_line,
+            self.right_line,
+        ):
+            widget.setVisible(not self._compact)
+        self.layout().setContentsMargins(
+            *((6, 4, 6, 4) if self._compact else (10, 5, 10, 5))
+        )
+        self.layout().setSpacing(4 if self._compact else 8)
 
     def set_weights(
         self, w_i: float, w_u: float, context_name: str = "growth"
@@ -1122,6 +1138,7 @@ class TasksWindow(QWidget):
         if parent is None:
             self.setMinimumSize(QSize(860, 480))
         self._embedder = embedder
+        self._matrix_compact = False
         self._active_quadrants: list[str] = []
         self._matrix_style = "side_by_side"
 
@@ -1531,14 +1548,40 @@ class TasksWindow(QWidget):
                 insert_at += 1
                 widget.setVisible(True)
 
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        """Allow the embedded pane to shrink so compact mode can kick in.
+
+        In non-compact mode the composer bar asks for ~910px and the axis
+        frame for ~690px. If that floor were honoured, the parent could never
+        resize the pane below it, so ``resizeEvent`` would never reach the
+        compact breakpoints. Cap the width floor to the main window's minimum
+        workspace instead; the vertical floor is still reported normally.
+        """
+        hint = super().minimumSizeHint()
+        return QSize(min(hint.width(), 420), hint.height())
+
+    def _set_matrix_compact(self, compact: bool) -> None:
+        """Give the quadrant grid more room when the Tasks pane is narrow."""
+        if not hasattr(self, "matrix") or self._matrix_compact == bool(compact):
+            return
+        self._matrix_compact = bool(compact)
+        axis_width = 84 if compact else 112
+        self.axis_corner.setFixedWidth(axis_width)
+        self.y_axis_rail.setFixedWidth(axis_width)
+        self.x_axis_header.set_compact(compact)
+        self.matrix_subtitle_label.setVisible(not compact)
+        self.weight_balance_label.setVisible(not compact)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "bottom_bar"):
             self._set_bar_compact(self.bottom_bar.width() < 940)
+            self._set_matrix_compact(self.width() < 760)
 
     def showEvent(self, event):
         super().showEvent(event)
         self._set_bar_compact(self.bottom_bar.width() < 940)
+        self._set_matrix_compact(self.width() < 760)
         self._refresh_goal_combo()
         self._sync_low_energy_button()
         # If a palette switch happened while this page was hidden (or a refresh

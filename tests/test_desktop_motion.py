@@ -98,6 +98,10 @@ def test_desktop_motion_never_blanks_content_or_sticks_sidebar(desktop_main_win)
     from PySide6.QtWidgets import QWidget
 
     win = desktop_main_win
+    # Use a wide desktop window so the responsive shell leaves the sidebar
+    # expanded; this test exercises the manual toggle animation itself.
+    win.resize(1200, 800)
+    assert _pump(lambda: not win._effective_sidebar_collapsed(), 2.0)
 
     # Force several tab switches so fade_in / animation lifetime is exercised.
     win.task_button.click()
@@ -153,3 +157,38 @@ def test_desktop_motion_never_blanks_content_or_sticks_sidebar(desktop_main_win)
         and w.graphicsEffect().opacity() < 1.0
     ]
     assert stuck_after == []
+
+
+def test_responsive_shell_collapses_and_restores_panels(desktop_main_win, monkeypatch):
+    from PySide6.QtCore import QEvent
+
+    win = desktop_main_win
+    win.resize(1200, 800)
+    assert _pump(lambda: not win.agent_dock.isHidden(), 2.0)
+    assert not win._effective_sidebar_collapsed()
+
+    # Below the dock breakpoint the dock auto-collapses, sidebar stays open.
+    win.resize(900, 800)
+    assert _pump(lambda: win.agent_dock.isHidden(), 2.0)
+    assert not win._effective_sidebar_collapsed()
+
+    # Below the sidebar breakpoint both side panels are rails/hidden.
+    win.resize(800, 800)
+    assert _pump(lambda: win._effective_sidebar_collapsed(), 2.0)
+
+    # Widening restores what the user had open.
+    win.resize(1200, 800)
+    assert _pump(lambda: not win.agent_dock.isHidden(), 2.0)
+    assert _pump(lambda: not win._effective_sidebar_collapsed(), 2.0)
+
+    # Geometry changes while minimised must not collapse the restored panels.
+    monkeypatch.setattr(win, "isMinimized", lambda: True)
+    win.resize(700, 500)
+    QApplication.processEvents()
+    assert not win.agent_dock.isHidden()
+    assert not win._effective_sidebar_collapsed()
+
+    monkeypatch.setattr(win, "isMinimized", lambda: False)
+    QApplication.sendEvent(win, QEvent(QEvent.Type.WindowStateChange))
+    assert _pump(lambda: win.agent_dock.isHidden(), 2.0)
+    assert _pump(lambda: win._effective_sidebar_collapsed(), 2.0)

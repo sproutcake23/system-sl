@@ -137,8 +137,12 @@ def _repair_activitywatch_autostart() -> None:
     windows = sys.platform.startswith("win") or os.name == "nt"
     if not sys.platform.startswith("linux") and not windows:
         return
-    from system_sl.services.aw_binaries import stale_binaries
-    from system_sl.services.aw_daemon import is_aw_user_enabled, is_daemon_running
+    from system_sl.services.aw_binaries import installed_stamp, stale_binaries
+    from system_sl.services.aw_daemon import (
+        is_aw_user_enabled,
+        is_daemon_running,
+        running_binaries_stamp,
+    )
     from system_sl.services.aw_provider import MODE_MANAGED, resolve_mode
 
     # External/off installs are not ours to repair or restart.
@@ -163,9 +167,21 @@ def _repair_activitywatch_autostart() -> None:
 
     paths_changed = repair_paths()
     running = is_daemon_running() or is_active()
-    # stale_binaries() is what catches a source/git update, where the autostart
-    # path is unchanged but the bundled server binary was rebuilt.
-    if running and (paths_changed or stale_binaries()):
+    binaries_changed = False
+    if running:
+        recorded = running_binaries_stamp()
+        if recorded is None:
+            # A supervisor started before stamp tracking (or one not started
+            # by us): only restart it when a real bundled replacement is
+            # waiting, otherwise a permanently mismatched installed copy would
+            # restart the tracker on every launch.
+            binaries_changed = bool(stale_binaries())
+        else:
+            # Restart only when the files on disk actually changed since the
+            # supervisor started. A manifest re-pin with no new binaries leaves
+            # the installed copy's stamp unchanged and needs no restart.
+            binaries_changed = recorded != installed_stamp()
+    if running and (paths_changed or binaries_changed):
         if restart_now():
             print("[cleanup] Restarted ActivityWatch to use the updated tracker")
 

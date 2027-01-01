@@ -61,6 +61,25 @@ def test_no_restart_when_tracking_is_disabled(monkeypatch, tmp_path):
     assert not calls
 
 
+def test_unchanged_installed_binaries_do_not_restart_a_running_tracker(
+    monkeypatch, tmp_path
+):
+    """A manifest mismatch with unchanged files must not restart every launch."""
+    calls = _wire(monkeypatch, tmp_path, running=True, stale=True)
+    monkeypatch.setattr(aw_daemon, "running_binaries_stamp", lambda: "same")
+    monkeypatch.setattr(aw_binaries, "installed_stamp", lambda: "same")
+    install_cleanup._repair_activitywatch_autostart()
+    assert not calls
+
+
+def test_replaced_installed_binaries_restart_a_running_tracker(monkeypatch, tmp_path):
+    calls = _wire(monkeypatch, tmp_path, running=True, stale=False)
+    monkeypatch.setattr(aw_daemon, "running_binaries_stamp", lambda: "old")
+    monkeypatch.setattr(aw_binaries, "installed_stamp", lambda: "new")
+    install_cleanup._repair_activitywatch_autostart()
+    assert calls
+
+
 def test_windows_stale_component_restarts_tracker(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(

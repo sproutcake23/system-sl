@@ -122,6 +122,48 @@ def test_invalid_pid_file_is_removed(daemon):
     assert not daemon.PID_FILE.exists()
 
 
+def test_running_binaries_stamp_round_trips(daemon, monkeypatch):
+    monkeypatch.setattr(daemon.aw_binaries, "installed_stamp", lambda: "stamp-1")
+    daemon.CONFIG_DIR.mkdir(parents=True)
+    daemon.write_running_binaries_stamp()
+    assert daemon.running_binaries_stamp() == "stamp-1"
+
+
+def _wire_enable(daemon, monkeypatch, *, recorded, installed, stale=()):
+    monkeypatch.setattr(daemon, "set_aw_user_enabled", lambda _v: None)
+    monkeypatch.setattr(daemon.aw_autostart, "sync", lambda _enabled: "systemd-user")
+    monkeypatch.setattr(daemon, "ensure_gnome_wayland_extension", lambda: "active")
+    monkeypatch.setattr(daemon, "is_daemon_running", lambda: True)
+    monkeypatch.setattr(daemon, "running_binaries_stamp", lambda: recorded)
+    monkeypatch.setattr(daemon.aw_binaries, "installed_stamp", lambda: installed)
+    monkeypatch.setattr(daemon.aw_binaries, "stale_binaries", lambda: list(stale))
+    restarted = []
+    monkeypatch.setattr(
+        daemon.aw_autostart, "restart_now", lambda: restarted.append(True) or True
+    )
+    return restarted
+
+
+def test_enable_restarts_a_supervisor_running_old_binaries(daemon, monkeypatch):
+    restarted = _wire_enable(daemon, monkeypatch, recorded="old", installed="new")
+    daemon.enable_activitywatch()
+    assert restarted
+
+
+def test_enable_keeps_supervisor_running_current_binaries(daemon, monkeypatch):
+    restarted = _wire_enable(
+        daemon, monkeypatch, recorded="same", installed="same", stale=("x",)
+    )
+    daemon.enable_activitywatch()
+    assert not restarted
+
+
+def test_enable_ignores_stale_list_without_a_replacement_source(daemon, monkeypatch):
+    restarted = _wire_enable(daemon, monkeypatch, recorded=None, installed="new")
+    daemon.enable_activitywatch()
+    assert not restarted
+
+
 def test_instance_lock_is_exclusive(daemon):
     assert daemon._acquire_instance_lock() is not None
     try:

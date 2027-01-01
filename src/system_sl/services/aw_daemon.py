@@ -545,6 +545,40 @@ def is_daemon_running() -> bool:
     return False
 
 
+def _binaries_stamp_path() -> Path:
+    return PID_FILE.with_name("aw_daemon_binaries.json")
+
+
+def write_running_binaries_stamp() -> None:
+    """Record which on-disk binaries this supervisor process is running."""
+    path = _binaries_stamp_path()
+    try:
+        payload = {
+            "pid": os.getpid(),
+            "stamp": aw_binaries.installed_stamp(),
+        }
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(temp, path)
+    except OSError as exc:
+        log.debug("Could not write ActivityWatch binary stamp: %s", exc)
+
+
+def running_binaries_stamp() -> str | None:
+    """Fingerprint of the binaries the running supervisor was started with."""
+    path = _binaries_stamp_path()
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    stamp = data.get("stamp")
+    return stamp if isinstance(stamp, str) and stamp else None
+
+
 def _acquire_instance_lock():
     """Take a non-blocking exclusive lock for the lifetime of the process."""
     global _lock_handle, _lock_kind
@@ -772,6 +806,25 @@ def start_aw_background_process() -> None:
     log.error("Could not start the ActivityWatch background process")
 
 
+def _running_supervisor_is_stale() -> bool:
+    """True when the live supervisor predates the binaries currently on disk.
+
+    A newly downloaded install replaces the per-user binaries while the
+    existing supervisor keeps running the old process image. Comparing the
+    fingerprint recorded at daemon start with the files on disk catches that
+    (and an app update that copied a new bundled pair) without restarting a
+    supervisor that is already running the current files.
+    """
+    if not is_daemon_running():
+        return False
+    recorded = running_binaries_stamp()
+    if recorded is None:
+        # Older supervisor or one not started by us: only act when a real
+        # bundled replacement is waiting, never on a bare manifest mismatch.
+        return bool(aw_binaries.stale_binaries())
+    return recorded != aw_binaries.installed_stamp()
+
+
 def enable_activitywatch() -> str:
     """Turn ActivityWatch ON: persist, enable autostart, start immediately."""
     set_aw_user_enabled(True)
@@ -779,7 +832,10 @@ def enable_activitywatch() -> str:
     dprint("Autostart mechanism: %s", mechanism)
 
     ext_status = ensure_gnome_wayland_extension()
-    start_aw_background_process()
+    if _running_supervisor_is_stale() and aw_autostart.restart_now():
+        dprint("Restarted ActivityWatch supervisor to pick up updated binaries")
+    else:
+        start_aw_background_process()
 
     if mechanism == "manual":
         log.warning(
@@ -979,6 +1035,7 @@ def run_activitywatch_daemon(port: int | None = None) -> int:
 
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+        write_running_binaries_stamp()
         child_env = _child_environment(session)
 
         children: list[_Child] = []

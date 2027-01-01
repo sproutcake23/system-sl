@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 
 from system_sl.frontend.gui.desktop_entry import install_desktop_entry
-from PySide6.QtCore import QSize, QTimer, QSettings, Qt, QObject, Signal
+from PySide6.QtCore import QEvent, QSize, QTimer, QSettings, Qt, QObject, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -282,6 +282,13 @@ UNCONSTRAINED_WIDTH = 16777215  # QWIDGETSIZE_MAX
 RAIL_COLLAPSED_WIDTH = 52
 RAIL_EXPANDED_WIDTH = 196
 PANEL_RADIUS = 14
+# Hysteresis bands for the responsive shell: collapse below the first value,
+# restore only once the window is widened past the second, so dragging near a
+# breakpoint cannot make the sidebar/dock flicker.
+DOCK_COLLAPSE_WIDTH = 960
+DOCK_RESTORE_WIDTH = 1000
+SIDEBAR_COLLAPSE_WIDTH = 840
+SIDEBAR_RESTORE_WIDTH = 880
 
 
 def _clean_aw_url(raw: str) -> str | None:
@@ -345,6 +352,9 @@ class MainWindow(QMainWindow):
         self.sidebar_collapsed = self.settings.value(
             "sidebar_collapsed", False, type=bool
         )
+        self._sidebar_auto_collapsed = False
+        self._sidebar_narrow_override = False
+        self._narrow_sidebar = False
         self.tray_icon = None
         self._setup_tray_icon()
         secure_storage.register_fallback_warning_callback(self._show_fallback_warning)
@@ -546,7 +556,11 @@ class MainWindow(QMainWindow):
         self._agent_dock_user_collapsed = self.settings.value(
             "agent_dock_collapsed", False, type=bool
         )
-        self._dock_was_visible_before_narrow = False
+        self._splitter_ratio = self._load_splitter_ratio()
+        self._applying_splitter_sizes = False
+        self._dock_auto_collapsed = False
+        self._narrow_dock = False
+        self._in_responsive_layout = False
         # Restore the saved dock state through the single visibility helper so
         # the dock, both toggle buttons and the splitter all agree. This must
         # run after the dock panel was added to the dock layout (addWidget
@@ -562,8 +576,13 @@ class MainWindow(QMainWindow):
         self._main_layout = layout
         QTimer.singleShot(0, self._apply_splitter_sizes)
 
-        # Browser-like tab shortcuts. Ctrl+Shift+S (sidebar) is unaffected.
-        QShortcut(QKeySequence("Ctrl+T"), self, activated=self._new_agent_tab)
+        # Browser-like tab shortcuts. Ctrl+T toggles the docked Agent, and
+        # Ctrl+Shift+T restores the browser's reopen-closed-tab behaviour.
+        # Ctrl+Shift+S (sidebar) is unaffected.
+        QShortcut(QKeySequence("Ctrl+T"), self, activated=self._toggle_agent_dock)
+        QShortcut(
+            QKeySequence("Ctrl+Shift+T"), self, activated=self._reopen_closed_tab
+        )
         QShortcut(QKeySequence("Ctrl+W"), self, activated=self._close_current_tab)
         QShortcut(
             QKeySequence("Ctrl+Tab"),
@@ -617,9 +636,17 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):  # noqa: N802 - Qt override
         super().showEvent(event)
+        self._apply_responsive_layout()
         if not self._tour_checked:
             self._tour_checked = True
             QTimer.singleShot(900, self._maybe_start_tour)
+
+    def changeEvent(self, event):  # noqa: N802 - Qt override
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and not self.isMinimized():
+            # Restoring from minimise can keep the same size, so resizeEvent
+            # alone would never run the responsive pass again.
+            QTimer.singleShot(0, self._apply_responsive_layout)
 
     def _maybe_start_tour(self) -> None:
         """Start the first-run guided tour once, unless disabled/done."""
@@ -688,7 +715,7 @@ class MainWindow(QMainWindow):
                 "Agent dock",
                 "The mentor lives in the dock on the right. The Hide Agent "
                 "toggle at the top-right corner shows or hides it (Ctrl+T "
-                "also brings it back), and the other tabs can be dragged out "
+                "also toggles it), and the other tabs can be dragged out "
                 "of the bar to work in a separate window.",
                 _corner_toggle,
             ),
@@ -1039,7 +1066,8 @@ class MainWindow(QMainWindow):
         """Reopen a closed feature tab, or focus the persistent Agent dock.
 
         Non-blocking: never opens a modal menu (would freeze offscreen tests and
-        Ctrl+T shortcuts).
+        shortcuts). Kept for callers that still want the legacy behaviour;
+        Ctrl+T uses :meth:`_toggle_agent_dock` so it can hide the dock too.
         """
         if self.tab_workspace._recently_closed:
             self._reopen_closed_tab()
@@ -1052,6 +1080,15 @@ class MainWindow(QMainWindow):
         if recently_closed:
             entry = recently_closed.pop()
             self.tab_workspace._restore_entry(entry, detached=bool(entry.get("detached")))
+
+    def _toggle_agent_dock(self) -> None:
+        """Show/focus the Agent dock, or hide it when it is already visible."""
+        if not hasattr(self, "agent_dock"):
+            return
+        if self.agent_dock.isHidden():
+            self._focus_agent_dock()
+        else:
+            self._set_dock_visible(False, user_action=True)
 
     def _new_chat_in_dock(self) -> None:
         """Create a fresh chat conversation in the Agent dock."""
@@ -1071,30 +1108,76 @@ class MainWindow(QMainWindow):
         elif self.tab_workspace.current_index() >= 0:
             self.tab_workspace.close_tab(self.tab_workspace.current_index())
 
+    _DEFAULT_SPLITTER_RATIO = 0.30
+
+    def _load_splitter_ratio(self) -> float:
+        """Read the saved dock share, migrating legacy pixel sizes if needed."""
+        raw = self.settings.value("splitter_ratio", None)
+        ratio = None
+        if raw is not None:
+            try:
+                ratio = float(raw)
+            except (TypeError, ValueError):
+                ratio = None
+        if ratio is None:
+            saved = self.settings.value("splitter_sizes", None)
+            if saved:
+                try:
+                    parsed = [int(v) for v in saved]
+                    if len(parsed) == 2 and sum(parsed) > 0:
+                        ratio = parsed[1] / sum(parsed)
+                except (TypeError, ValueError):
+                    ratio = None
+        if ratio is None or not (0.1 <= ratio <= 0.75):
+            ratio = self._DEFAULT_SPLITTER_RATIO
+        return ratio
+
     def _apply_splitter_sizes(self) -> None:
-        """Restore saved 70/30 split, or use proportional defaults."""
+        """Apply the saved dock ratio to the current splitter width."""
         if not hasattr(self, "splitter"):
             return
         total = self.splitter.width()
         if total <= 0:
             return
-        saved = self.settings.value("splitter_sizes", None)
-        sizes = None
-        if saved:
+        if hasattr(self, "agent_dock") and self.agent_dock.isHidden():
+            self._applying_splitter_sizes = True
             try:
-                parsed = [int(v) for v in saved]
-                if len(parsed) == 2 and sum(parsed) > 0:
-                    sizes = parsed
-            except (TypeError, ValueError):
-                sizes = None
-        if sizes is None:
-            sizes = [int(total * 0.7), int(total * 0.3)]
-        self.splitter.setSizes(sizes)
+                self.splitter.setSizes([total, 0])
+            finally:
+                self._applying_splitter_sizes = False
+            return
+        dock_min = max(
+            getattr(getattr(self, "agent_dock", None), "minimumWidth", lambda: 0)(),
+            160,
+        )
+        workspace_min = getattr(
+            getattr(self, "tab_workspace", None), "minimumWidth", lambda: 0
+        )()
+        dock_width = int(round(total * self._splitter_ratio))
+        dock_width = max(dock_min, min(dock_width, max(dock_min, total - workspace_min)))
+        workspace_width = max(0, total - dock_width)
+        if workspace_width < workspace_min:
+            workspace_width = min(workspace_min, total)
+            dock_width = max(0, total - workspace_width)
+        self._applying_splitter_sizes = True
+        try:
+            self.splitter.setSizes([workspace_width, dock_width])
+        finally:
+            self._applying_splitter_sizes = False
 
     def _save_splitter_sizes(self, *_args) -> None:
-        if hasattr(self, "splitter") and not self.agent_dock.isHidden():
-            self.settings.setValue("splitter_sizes", list(self.splitter.sizes()))
-            self.settings.sync()
+        if (
+            getattr(self, "_applying_splitter_sizes", False)
+            or not hasattr(self, "splitter")
+            or self.agent_dock.isHidden()
+        ):
+            return
+        sizes = list(self.splitter.sizes())
+        if len(sizes) == 2 and sum(sizes) > 0:
+            self._splitter_ratio = sizes[1] / sum(sizes)
+        self.settings.setValue("splitter_ratio", float(self._splitter_ratio))
+        self.settings.setValue("splitter_sizes", sizes)
+        self.settings.sync()
 
     # ----- Agent dock visibility -----
 
@@ -1148,31 +1231,91 @@ class MainWindow(QMainWindow):
             self._agent_dock_user_collapsed = not visible
             self.settings.setValue("agent_dock_collapsed", not visible)
             self.settings.sync()
+            if not visible:
+                self._dock_auto_collapsed = False
         self.agent_dock.setHidden(not visible)
         self._sync_dock_toggle_chrome(visible)
         if visible:
-            self._dock_was_visible_before_narrow = False
+            self._dock_auto_collapsed = False
             self._apply_splitter_sizes()
 
-    def resizeEvent(self, event) -> None:
-        """Auto-collapse the Agent dock below ~1000px to avoid clipping."""
-        super().resizeEvent(event)
-        if not hasattr(self, "agent_dock"):
+    @staticmethod
+    def _band_transition(
+        width: int, was_narrow: bool, collapse_below: int, restore_at: int
+    ) -> bool:
+        if width < collapse_below:
+            return True
+        if width >= restore_at:
+            return False
+        return was_narrow
+
+    def _apply_responsive_layout(self) -> None:
+        """Collapse the shell's side panels as the window gets narrow.
+
+        The dock and sidebar collapse independently (with hysteresis) so the
+        central workspace always has room. Automatic collapses are never
+        persisted; widening the window restores what the user had open.
+        """
+        if getattr(self, "_in_responsive_layout", False):
             return
-        if self.width() < 960:
-            if not self.agent_dock.isHidden():
-                # Remember whether the user had it open before this automatic
-                # collapse, so widening the window restores it.
-                self._dock_was_visible_before_narrow = (
-                    not self._agent_dock_user_collapsed
+        if not hasattr(self, "agent_dock") or self.isMinimized():
+            return
+        self._in_responsive_layout = True
+        try:
+            width = self.width()
+            narrow_dock = self._band_transition(
+                width, self._narrow_dock, DOCK_COLLAPSE_WIDTH, DOCK_RESTORE_WIDTH
+            )
+            if narrow_dock != self._narrow_dock:
+                self._narrow_dock = narrow_dock
+                if narrow_dock:
+                    if (
+                        not self.agent_dock.isHidden()
+                        and not self._agent_dock_user_collapsed
+                    ):
+                        self._dock_auto_collapsed = True
+                        self._set_dock_visible(False, user_action=False)
+                else:
+                    if (
+                        self._dock_auto_collapsed
+                        and not self._agent_dock_user_collapsed
+                        and self.agent_dock.isHidden()
+                    ):
+                        self._set_dock_visible(True, user_action=False)
+                    self._dock_auto_collapsed = False
+
+            if hasattr(self, "_sidebar"):
+                narrow_sidebar = self._band_transition(
+                    width,
+                    self._narrow_sidebar,
+                    SIDEBAR_COLLAPSE_WIDTH,
+                    SIDEBAR_RESTORE_WIDTH,
                 )
-                self._set_dock_visible(False, user_action=False)
-        elif (
-            self._dock_was_visible_before_narrow
-            and not self._agent_dock_user_collapsed
-            and self.agent_dock.isHidden()
-        ):
-            self._set_dock_visible(True, user_action=False)
+                if narrow_sidebar != self._narrow_sidebar:
+                    self._narrow_sidebar = narrow_sidebar
+                    if narrow_sidebar:
+                        if (
+                            not self.sidebar_collapsed
+                            and not self._sidebar_narrow_override
+                            and not self._sidebar_auto_collapsed
+                        ):
+                            self._sidebar_auto_collapsed = True
+                            self._apply_sidebar_state(animate=False)
+                    else:
+                        self._sidebar_narrow_override = False
+                        if self._sidebar_auto_collapsed:
+                            self._sidebar_auto_collapsed = False
+                            self._apply_sidebar_state(animate=False)
+
+            if not self.agent_dock.isHidden():
+                self._apply_splitter_sizes()
+        finally:
+            self._in_responsive_layout = False
+
+    def resizeEvent(self, event) -> None:
+        """Keep the shell proportional as the main window is resized."""
+        super().resizeEvent(event)
+        self._apply_responsive_layout()
 
     def _build_general_settings_page(self) -> QWidget:
         """Build the Settings window's General tab."""
@@ -1492,7 +1635,20 @@ class MainWindow(QMainWindow):
                 if isinstance(widget, QPushButton):
                     widget.setMinimumHeight(SIDEBAR_BUTTON_SIZE)
                     widget.setCursor(Qt.PointingHandCursor)
-                page_layout.addWidget(widget, alignment=Qt.AlignmentFlag.AlignLeft)
+                    # Buttons stay compact and left-aligned.
+                    page_layout.addWidget(
+                        widget, alignment=Qt.AlignmentFlag.AlignLeft
+                    )
+                    continue
+                if isinstance(widget, QLabel) and widget.wordWrap():
+                    # Aligning a wrapped label left makes it take its natural
+                    # single-line width, which clips in the non-horizontal
+                    # scroll area. Let it fill the viewport and wrap instead.
+                    widget.setMinimumWidth(0)
+                    widget.setSizePolicy(
+                        QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+                    )
+                page_layout.addWidget(widget)
         page_layout.addStretch(1)
 
         self.install_desktop_btn.setVisible(bool(os.environ.get("APPIMAGE")))
@@ -2038,15 +2194,23 @@ class MainWindow(QMainWindow):
     def _edit_goals_from_settings(self) -> None:
         self.open_goals_window()
 
+    def _effective_sidebar_collapsed(self) -> bool:
+        return bool(self.sidebar_collapsed or self._sidebar_auto_collapsed)
+
     def _toggle_sidebar(self) -> None:
-        self.sidebar_collapsed = not self.sidebar_collapsed
+        self.sidebar_collapsed = not self._effective_sidebar_collapsed()
         self.settings.setValue("sidebar_collapsed", self.sidebar_collapsed)
         self.settings.sync()
+        # A deliberate toggle takes over from the responsive auto-collapse: if
+        # the player expands the sidebar in a narrow window, keep it open until
+        # the window crosses a breakpoint again.
+        self._sidebar_auto_collapsed = False
+        self._sidebar_narrow_override = not self.sidebar_collapsed
         self._apply_sidebar_state()
 
-    def _apply_sidebar_state(self) -> None:
+    def _apply_sidebar_state(self, *, animate: bool = True) -> None:
         """Show the full sidebar, or shrink it to a rail of icon buttons."""
-        collapsed = self.sidebar_collapsed
+        collapsed = self._effective_sidebar_collapsed()
         self._update_profile_hint()
 
         for button, label in self._sidebar_labels.items():
@@ -2082,7 +2246,7 @@ class MainWindow(QMainWindow):
             def _finish() -> None:
                 self._sidebar.setFixedWidth(collapsed_width)
 
-            if self.isVisible() and motion_enabled(self.settings):
+            if animate and self.isVisible() and motion_enabled(self.settings):
                 start = self._sidebar.width()
                 self._sidebar.setMinimumWidth(start)
                 self._sidebar.setMaximumWidth(start)
@@ -2100,7 +2264,7 @@ class MainWindow(QMainWindow):
                 self._sidebar.setMinimumWidth(0)
                 self._sidebar.setMaximumWidth(RAIL_EXPANDED_WIDTH)
 
-            if self.isVisible() and motion_enabled(self.settings):
+            if animate and self.isVisible() and motion_enabled(self.settings):
                 expanded_width = max(RAIL_EXPANDED_WIDTH, self._sidebar.width())
                 self._sidebar.setMinimumWidth(self._sidebar.width())
                 self._sidebar.setMaximumWidth(expanded_width)
@@ -2116,13 +2280,16 @@ class MainWindow(QMainWindow):
         self.sidebar_toggle.setAccessibleName(f"{action} sidebar")
 
     def _update_profile_hint(self) -> None:
-        self.profile_hint.setVisible(self._goals_missing and not self.sidebar_collapsed)
+        self.profile_hint.setVisible(
+            self._goals_missing and not self._effective_sidebar_collapsed()
+        )
 
     def _set_sidebar_button_label(self, button: QPushButton, label: str) -> None:
         """Record a button's label; the collapsed rail shows it as a tooltip."""
         self._sidebar_labels[button] = label
-        button.setText("" if self.sidebar_collapsed else label)
-        button.setToolTip(label if self.sidebar_collapsed else "")
+        collapsed = self._effective_sidebar_collapsed()
+        button.setText("" if collapsed else label)
+        button.setToolTip(label if collapsed else "")
 
     def _tray_pixmap(self, tokens: dict) -> QPixmap:
         """Draw the tray mark with Qt so frozen builds need no SVG plugin."""
