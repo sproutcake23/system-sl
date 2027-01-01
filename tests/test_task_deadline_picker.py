@@ -118,6 +118,66 @@ def test_picker_deadline_value():
     )
     assert _picker_deadline_value(True, datetime(2026, 12, 20, 0, 0)) == "2026-12-20T00:00"
 
+
+# --- batch proposal deadline validation --------------------------------------
+
+
+def test_batch_proposal_accepts_consistent_deadline_formats(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from system_sl.frontend.gui import popup_windows
+    from system_sl.frontend.gui.popup_windows import BatchProposalDialog
+
+    warnings = []
+    monkeypatch.setattr(popup_windows, "load_tasks", lambda: [])
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_a, **_kw: warnings.append(_a))
+    dialog = BatchProposalDialog(
+        [
+            {"title": "Plain date", "category": "study", "deadline": "2026-12-20"},
+            {"title": "T separator", "category": "study", "deadline": "2026-12-20T17:30"},
+            {"title": "Space separator", "category": "study", "deadline": "2026-12-20 17:30"},
+        ],
+    )
+    confirmed = []
+    dialog.confirmed.connect(confirmed.append)
+    dialog._on_accept()
+    assert warnings == []
+    assert [task["deadline"] for task in confirmed[0]] == [
+        "2026-12-20",
+        "2026-12-20T17:30",
+        "2026-12-20 17:30",
+    ]
+    dialog.deleteLater()
+
+
+@pytest.mark.parametrize(
+    "bad_deadline",
+    ["2026-99-99", "2026-02-30", "2026-13-01T09:00", "20/12/2026", "tomorrow"],
+)
+def test_batch_proposal_rejects_impossible_or_malformed_deadlines(
+    qapp, monkeypatch, bad_deadline
+):
+    from PySide6.QtWidgets import QMessageBox
+
+    from system_sl.frontend.gui import popup_windows
+    from system_sl.frontend.gui.popup_windows import BatchProposalDialog
+
+    warnings = []
+    monkeypatch.setattr(popup_windows, "load_tasks", lambda: [])
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda *_a, **_kw: warnings.append(_a[-1])
+    )
+    dialog = BatchProposalDialog(
+        [{"title": "Bad date", "category": "study", "deadline": bad_deadline}],
+    )
+    confirmed = []
+    dialog.confirmed.connect(confirmed.append)
+    dialog._on_accept()
+    assert confirmed == []
+    assert len(warnings) == 1
+    assert bad_deadline in warnings[0]
+    dialog.deleteLater()
+
 # --- confirmation bar wiring (real panel, offscreen) --------------------------
 
 

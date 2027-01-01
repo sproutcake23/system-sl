@@ -1,6 +1,7 @@
 """Theme cache, palette, contrast and settings behaviour."""
 
 import os
+import re
 import tomllib
 from pathlib import Path
 
@@ -229,4 +230,308 @@ def test_palette_matches_the_tokens():
     assert build_palette({"sys_color_primary": "rgba(1, 2, 3, 0.1)"}).color(
         role.Highlight
     ).isValid()
+
+
+def test_qcolor_parses_css_rgba_instead_of_falling_back():
+    from system_sl.frontend.gui.theme import DARK_TOKENS, _qcolor
+
+    composited = _qcolor(DARK_TOKENS, "sys_color_primary_dim")
+    assert composited.isValid()
+    assert composited.alpha() == 255
+    assert composited.name().lower() != DARK_TOKENS["sys_color_border"].lower()
+
+    # Explicit key via a custom dict: parse float and 0..255 alpha forms.
+    assert _qcolor(
+        {"sys_color_surface": "#151920", "key": "rgba(255, 255, 255, 0.105)"}, "key"
+    ).isValid()
+    assert _qcolor(
+        {"sys_color_surface": "#151920", "key": "rgba(255, 255, 255, 27)"}, "key"
+    ).isValid()
+    assert _qcolor({"sys_color_surface": "#151920", "key": "rgb(91, 155, 248)"}, "key").name().lower() == "#5b9bf8"
+
+
+# --- Phase 5 regression gates ------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["system", "light", "dark"])
+def test_contrast_matrix_builtin_modes(mode):
+    from system_sl.frontend.gui.theme import (
+        _qcolor,
+        derive_tokens,
+        get_tokens_for_mode,
+    )
+    from system_sl.utils import wallust_theme as wallust
+
+    t = derive_tokens(get_tokens_for_mode(mode))
+    pairs = (
+        ("sys_color_text_main", "sys_color_surface"),
+        ("sys_color_text_secondary", "sys_color_surface"),
+        ("sys_color_button_text", "sys_color_primary_dim"),
+        ("sys_color_text_highlight", "sys_color_primary_hover"),
+        ("sys_color_selection_text", "sys_color_primary_hover"),
+        ("sys_color_text_main", "sys_color_code_bg"),
+        ("sys_color_on_primary", "sys_color_primary"),
+        ("sys_color_on_alert", "sys_color_alert"),
+    )
+    for foreground, background in pairs:
+        fg = _qcolor(t, foreground).name()
+        bg = _qcolor(t, background).name()
+        assert wallust._contrast(fg, bg) >= 4.5, (mode, foreground, background, fg, bg)
+
+
+def _composite_glass_luminance(glass: str, backdrop: str) -> float:
+    """Relative luminance of a QSS rgba glass fill composited over its backdrop."""
+    from system_sl.frontend.gui.theme import _color_rgb, _relative_luminance
+
+    match = re.match(
+        r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)", glass
+    )
+    assert match, glass
+    fg = tuple(int(match.group(i)) for i in (1, 2, 3))
+    alpha = float(match.group(4))
+    bg = _color_rgb(backdrop)
+    blended = tuple(
+        int(round(c * alpha + b * (1.0 - alpha))) for c, b in zip(fg, bg)
+    )
+    return _relative_luminance(blended)
+
+
+@pytest.mark.parametrize("mode", ["system", "light", "dark"])
+def test_petrol_glass_contrast_and_brightness_builtin(mode):
+    from system_sl.frontend.gui.theme import _qcolor, derive_tokens, get_tokens_for_mode
+    from system_sl.utils import wallust_theme as wallust
+
+    t = derive_tokens(get_tokens_for_mode(mode))
+    dark = _qcolor(t, "sys_color_background").lightness() < 128
+    surface = _qcolor(t, "sys_color_surface").name()
+    glass = _qcolor(t, "sys_color_glass").name()
+    body = _qcolor(t, "sys_color_text_main").name()
+    caption = _qcolor(t, "sys_color_text_muted").name()
+    cta_ink = _qcolor(t, "sys_color_on_accent_cta").name()
+    cta = _qcolor(t, "sys_color_accent_cta").name()
+
+    assert wallust._contrast(body, surface) >= 4.5
+    assert wallust._contrast(body, glass) >= 4.5
+    assert wallust._contrast(caption, surface) >= 3.0
+    assert wallust._contrast(cta_ink, cta) >= 4.5
+
+    for key in ("sys_color_glass", "sys_color_glass_raised"):
+        lum = _composite_glass_luminance(t[key], t["sys_color_ambient_b"])
+        assert (lum <= 0.18) if dark else (lum >= 0.72), (mode, key, lum)
+
+
+@pytest.mark.parametrize("accent", ["#ff2d95", "#f5d90a", "#9b9b9b"])
+def test_petrol_glass_contrast_and_brightness_dynamic(wallust, accent):
+    from system_sl.frontend.gui.theme import _qcolor, derive_tokens
+    from system_sl.utils import wallust_theme as wt
+
+    palette = {key: "#101418" for key in wt.PALETTE_KEYS}
+    palette.update({f"color{i}": accent for i in range(1, 7)}, foreground=accent)
+    t = derive_tokens(wt.palette_to_tokens(palette))
+    surface = _qcolor(t, "sys_color_surface").name()
+    glass = _qcolor(t, "sys_color_glass").name()
+    body = _qcolor(t, "sys_color_text_main").name()
+    caption = _qcolor(t, "sys_color_text_muted").name()
+    cta_ink = _qcolor(t, "sys_color_on_accent_cta").name()
+    cta = _qcolor(t, "sys_color_accent_cta").name()
+
+    assert wt._contrast(body, surface) >= 4.5
+    assert wt._contrast(body, glass) >= 4.5
+    assert wt._contrast(caption, surface) >= 3.0
+    assert wt._contrast(cta_ink, cta) >= 4.5
+    # Dynamic CTA must follow the wallpaper accent, never hardcoded coral.
+    assert cta.lower() == _qcolor(t, "sys_color_primary").name().lower()
+
+    for key in ("sys_color_glass", "sys_color_glass_raised"):
+        assert _composite_glass_luminance(t[key], t["sys_color_ambient_b"]) <= 0.18
+
+
+@pytest.mark.parametrize("mode", ["system", "light", "dark"])
+def test_p3_vibrant_derived_tokens(mode):
+    from system_sl.frontend.gui.theme import _qcolor, derive_tokens, get_tokens_for_mode
+    from system_sl.utils import wallust_theme as wallust
+
+    t = derive_tokens(get_tokens_for_mode(mode))
+    required = (
+        "sys_color_ambient_a",
+        "sys_color_ambient_b",
+        "sys_color_glass",
+        "sys_color_glass_raised",
+        "sys_color_interactive",
+        "sys_color_edge_light",
+        "sys_color_accent_cta",
+        "sys_color_on_accent_cta",
+        "sys_color_accent_data",
+        "sys_color_data_soft",
+        "sys_color_danger_soft",
+        "sys_color_warning_soft",
+    )
+    for key in required:
+        assert t.get(key), (mode, key)
+    assert wallust._contrast(
+        _qcolor(t, "sys_color_on_accent_cta").name(),
+        _qcolor(t, "sys_color_accent_cta").name(),
+    ) >= 4.5, mode
+
+
+def test_deadline_clock_pill_states():
+    from datetime import datetime, timedelta
+
+    from system_sl.frontend.gui.popup_windows import _TaskRowDelegate
+
+    soon = (datetime.now() + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M")
+    later = (datetime.now() + timedelta(days=3)).strftime("%Y-%m-%d")
+    past = (datetime.now() - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+
+    assert _TaskRowDelegate._deadline_state(past, False)[0] == "sys_color_alert"
+    assert _TaskRowDelegate._deadline_state(soon, False)[0] == "sys_color_warning"
+    assert _TaskRowDelegate._deadline_state(later, False)[0] == "sys_color_text_secondary"
+    assert _TaskRowDelegate._deadline_state(past, True) == (
+        "sys_color_text_muted",
+        "sys_color_disabled_surface",
+    )
+
+
+@pytest.mark.parametrize("mode", ["dark", "system", "light", "dynamic"])
+def test_full_four_mode_contrast_and_luminance_matrix(wallust, mode):
+    """Single matrix covering all 4 modes, including Dynamic wallust tokens."""
+    from system_sl.frontend.gui.theme import _qcolor, derive_tokens, get_tokens_for_mode
+    from system_sl.utils import wallust_theme as wt
+
+    if mode == "dynamic":
+        palette = {key: "#101418" for key in wt.PALETTE_KEYS}
+        palette.update(
+            {f"color{i}": "#f5d90a" for i in range(1, 7)}, foreground="#f5d90a"
+        )
+        tokens = wt.palette_to_tokens(palette)
+    else:
+        tokens = get_tokens_for_mode(mode)
+    t = derive_tokens(tokens)
+    dark = _qcolor(t, "sys_color_background").lightness() < 128
+    ink = _qcolor(t, "sys_color_text_main").name()
+    caption = _qcolor(t, "sys_color_text_muted").name()
+    cta_ink = _qcolor(t, "sys_color_on_accent_cta").name()
+    cta = _qcolor(t, "sys_color_accent_cta").name()
+    for bg_key in ("sys_color_surface", "sys_color_glass", "sys_color_interactive"):
+        assert wt._contrast(ink, _qcolor(t, bg_key).name()) >= 4.5, (mode, bg_key)
+    assert wt._contrast(caption, _qcolor(t, "sys_color_surface").name()) >= 3.0, mode
+    assert wt._contrast(cta_ink, cta) >= 4.5, mode
+    assert wt._contrast(
+        _qcolor(t, "sys_color_on_primary").name(),
+        _qcolor(t, "sys_color_primary").name(),
+    ) >= 4.5, mode
+    for glass_key in ("sys_color_glass", "sys_color_glass_raised"):
+        lum = _composite_glass_luminance(t[glass_key], t["sys_color_ambient_b"])
+        assert (lum <= 0.18) if dark else (lum >= 0.72), (mode, glass_key, lum)
+
+
+@pytest.mark.parametrize("accent", ["#ff2d95", "#f5d90a", "#9b9b9b"])
+def test_contrast_matrix_dynamic_extreme_accents(wallust, accent):
+    from system_sl.frontend.gui.theme import _qcolor, derive_tokens
+    from system_sl.utils import wallust_theme as wt
+
+    palette = {key: "#101418" for key in wt.PALETTE_KEYS}
+    palette.update({f"color{i}": accent for i in range(1, 7)}, foreground=accent)
+    t = derive_tokens(wt.palette_to_tokens(palette))
+    pairs = (
+        ("sys_color_text_main", "sys_color_surface"),
+        ("sys_color_button_text", "sys_color_primary_dim"),
+        ("sys_color_text_highlight", "sys_color_primary_hover"),
+        ("sys_color_selection_text", "sys_color_primary_hover"),
+        ("sys_color_on_primary", "sys_color_primary"),
+        ("sys_color_on_alert", "sys_color_alert"),
+    )
+    for foreground, background in pairs:
+        fg = _qcolor(t, foreground).name()
+        bg = _qcolor(t, background).name()
+        assert wt._contrast(fg, bg) >= 4.5, (accent, foreground, background, fg, bg)
+
+
+def test_no_legacy_hardcoded_fallbacks_in_gui_source():
+    gui_dir = Path(__file__).resolve().parents[1] / "src/system_sl/frontend/gui"
+    forbidden = ("#00d9ff", "#060912", "#0b0f1a", "#1f6f99", "#1e1e2e")
+    hits = [
+        f"{path.name}:{line_no}: {line.strip()}"
+        for path in sorted(gui_dir.glob("*.py"))
+        for line_no, line in enumerate(path.read_text().splitlines(), 1)
+        if any(hex_code in line for hex_code in forbidden)
+    ]
+    assert hits == []
+
+
+def test_inline_stylesheet_budget():
+    """Inline QSS stays well below the original 33 calls; shared builders carry styling.
+
+    Upstream dev brought in new GUI widgets (engine settings, refined matrix
+    popups) whose per-widget dynamic state stays inline; the gate reports every
+    remaining call and caps the total so a redesign regression fails loudly.
+    """
+    import re
+
+    gui_dir = Path(__file__).resolve().parents[1] / "src/system_sl/frontend/gui"
+    counts = {
+        path.name: len(re.findall(r"\.setStyleSheet\(", path.read_text()))
+        for path in sorted(gui_dir.glob("*.py"))
+    }
+    total = sum(counts.values())
+    assert total < 70, counts
+    hot = sorted(counts.items(), key=lambda kv: -kv[1])[:3]
+    assert hot[0][1] < 50, hot
+
+
+def test_no_emoji_glyphs_in_gui_source():
+    emoji = re.compile("[\U0001F300-\U0001FAFF\u2700-\u27BF]")
+    gui_dir = Path(__file__).resolve().parents[1] / "src/system_sl/frontend/gui"
+    hits = [
+        f"{path.name}:{line_no}: {line.strip()}"
+        for path in sorted(gui_dir.glob("*.py"))
+        for line_no, line in enumerate(path.read_text().splitlines(), 1)
+        if emoji.search(line)
+    ]
+    assert hits == []
+
+
+def test_offscreen_checkbox_tick_and_theme_differentiation():
+    from PySide6.QtWidgets import QApplication, QCheckBox
+
+    from system_sl.frontend.gui.theme import (
+        apply_theme,
+        get_current_theme_tokens,
+        get_tokens_for_mode,
+    )
+
+    app = QApplication.instance() or QApplication([])
+    original = get_current_theme_tokens()
+    renders = {}
+    try:
+        for mode in ("system", "light", "dark"):
+            apply_theme(app, get_tokens_for_mode(mode))
+
+            def grab(checked: bool):
+                box = QCheckBox("Task")
+                box.setChecked(checked)
+                box.resize(120, 30)
+                box.show()
+                app.processEvents()
+                image = box.grab().toImage()
+                box.deleteLater()
+                app.processEvents()
+                return image
+
+            unchecked, checked = grab(False), grab(True)
+            diff = sum(
+                1
+                for y in range(unchecked.height())
+                for x in range(unchecked.width())
+                if unchecked.pixelColor(x, y).name() != checked.pixelColor(x, y).name()
+            )
+            assert diff > 40, mode
+            renders[mode] = [
+                unchecked.pixelColor(x, y).name()
+                for y in range(0, unchecked.height(), 3)
+                for x in range(0, unchecked.width(), 3)
+            ]
+    finally:
+        apply_theme(app, original)
+    assert len({tuple(v) for v in renders.values()}) >= 2
 

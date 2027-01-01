@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QAbstractItemView,
     QProgressBar,
+    QProgressDialog,
     QFrame,
     QFileDialog,
     QSizePolicy,
@@ -64,12 +65,15 @@ core_remove_goal = None
 core_update_goal = None
 load_goals = None
 
-from system_sl.frontend.gui.theme import get_current_theme_tokens
-from system_sl.frontend.gui.toast import show_toast
+from system_sl.frontend.gui.motion import show_toast
+from system_sl.frontend.gui.theme import (
+    get_chip_stylesheet,
+    get_current_theme_tokens,
+    get_reasoning_stylesheet,
+    get_usage_label_stylesheet,
+)
 from system_sl.frontend.gui.icons import get_icon
-from system_sl.services.background_tasks import get_background_task_manager
 from system_sl.utils.i18n import tr
-from system_sl.utils.worker_threads import new_worker_thread, run_in_background
 
 # Lazy-loaded chatbot imports (moved to functions to avoid startup cost)
 # from system_sl.chatbot import ...
@@ -833,15 +837,15 @@ class LLMSettingsPage(QWidget):
         base_url = self.base_url_edit.text().strip()
 
         if fetch_provider not in ("openrouter", "ollama", "lm_studio"):
-            show_toast(self, f"Model fetching not supported for {fetch_provider}", level="warning", title="Not Supported")
+            QMessageBox.warning(self, "Not Supported", f"Model fetching not supported for {fetch_provider}")
             return
 
         if not api_key:
-            show_toast(self, "Please enter an API key first", level="warning", title="Missing API Key")
+            QMessageBox.warning(self, "Missing API Key", "Please enter an API key first")
             return
 
         if not base_url:
-            show_toast(self, "Please enter a base URL first", level="warning", title="Missing Base URL")
+            QMessageBox.warning(self, "Missing Base URL", "Please enter a base URL first")
             return
 
         # Disable UI during fetch
@@ -891,7 +895,7 @@ class LLMSettingsPage(QWidget):
         """Handle fetch failure."""
         if self.sender() is not self._fetch_worker:
             return
-        show_toast(self, f"Could not fetch models: {error}", level="error", title="Fetch Failed")
+        QMessageBox.critical(self, "Fetch Failed", f"Could not fetch models:\n{error}")
 
     def _cleanup_fetch_thread(self, thread: "QThread | None" = None) -> None:
         if thread is not None and thread is not self._fetch_thread:
@@ -1062,7 +1066,7 @@ class LLMSettingsPage(QWidget):
 
         errors = validate_config(config)
         if errors:
-            show_toast(self, "\n".join(errors), level="warning", title="Invalid Config")
+            QMessageBox.warning(self, "Invalid Config", "\n".join(errors))
             return
 
         if self._test_thread is not None:
@@ -1091,12 +1095,12 @@ class LLMSettingsPage(QWidget):
     def _on_test_succeeded(self, response: str) -> None:
         if self.sender() is not self._test_worker:
             return  # a test abandoned when the dialog closed
-        show_toast(self, f"Connection OK! Response: {response}", level="success", title="LLM Test")
+        QMessageBox.information(self, "Success", f"Connection OK!\nResponse: {response}")
 
     def _on_test_failed(self, error: str) -> None:
         if self.sender() is not self._test_worker:
             return
-        show_toast(self, error, level="error", title="Connection Failed")
+        QMessageBox.critical(self, "Connection Failed", error)
 
     def _cleanup_test_thread(self, thread: "QThread | None" = None) -> None:
         if thread is not None and thread is not self._test_thread:
@@ -1117,7 +1121,7 @@ class LLMSettingsPage(QWidget):
         config = self._collect_config()
         errors = validate_config(config)
         if errors:
-            show_toast(self, "\n".join(errors), level="warning", title="Invalid Config")
+            QMessageBox.warning(self, "Invalid Config", "\n".join(errors))
             return False
         preset_key = self.preset_combo.currentData() or "custom"
         save_config(config, preset_key=preset_key)
@@ -1370,30 +1374,6 @@ class _ChatWorker(QObject):
 # CHAT PANEL
 # =============================================================================
 
-class _TaskEnrichWorker(QObject):
-    """Write an AI description for a newly created task off the GUI thread."""
-
-    finished = Signal(str, str, str)
-
-    def __init__(self, task_id: str, title: str, goal_text: str = ""):
-        super().__init__()
-        self._task_id = task_id
-        self._title = title
-        self._goal_text = goal_text
-
-    def run(self) -> None:
-        from system_sl.chatbot.task_enrichment import enrich_task_description
-
-        try:
-            outcome = enrich_task_description(
-                self._task_id, self._title, goal_text=self._goal_text
-            )
-        except Exception:
-            return
-        if outcome.status == "enriched" and outcome.description:
-            self.finished.emit(self._task_id, self._title, outcome.description)
-
-
 class _GoalWriteWorker(QObject):
     """Run goal writes off the GUI thread.
 
@@ -1498,6 +1478,7 @@ class ChatPanel(QWidget):
     settings_requested = Signal()
     busy_changed = Signal(bool)
     goals_changed = Signal()
+    tasks_changed = Signal()
     # Emitted when the tab's conversation changes, so the tab bar can follow
     # the title and remember the thread id in the saved session.
     conversation_titled = Signal(str)
@@ -1595,7 +1576,7 @@ class ChatPanel(QWidget):
         self._dots_start: int | None = None
         self._dots_frame: int = 0
         _initial_tokens = get_current_theme_tokens()
-        self._dots_bright: str = _initial_tokens.get("sys_color_primary", "#00d9ff")
+        self._dots_bright: str = _initial_tokens.get("sys_color_primary", "#5b9bf8")
         self._dots_dim: str = _initial_tokens.get("sys_color_text_secondary", "#9ab8e5")
         self._dots_timer = QTimer(self)
         self._dots_timer.setInterval(200)
@@ -1615,7 +1596,6 @@ class ChatPanel(QWidget):
         # so they are flushed from _cleanup_thread().
         self._pending_confirmations: list[tuple] = []
         self._pending_goal_confirmations: list[tuple] = []
-        self._pending_knowledge_confirmations: list[tuple] = []
         # Goal writes run on their own thread so MiniLM loading cannot freeze
         # the confirmation bar. One write batch at a time on the thread;
         # further confirmed batches wait in this FIFO queue instead of being
@@ -1638,80 +1618,54 @@ class ChatPanel(QWidget):
 
         root = QVBoxLayout(self)
 
-        # --- Header with Model Selector ---
-        header = QHBoxLayout()
-        header.addWidget(QLabel("Model:"))
+        # --- Unified command bar: compact status + model on left, new chat + overflow on right ---
+        command_bar_frame = QFrame()
+        command_bar_frame.setObjectName("chatCommandBar")
+        command_bar_frame.setFixedHeight(36)
+        header = QHBoxLayout(command_bar_frame)
+        header.setContentsMargins(8, 4, 8, 4)
+        header.setSpacing(6)
+
+        # Left: status dot + "Agent" + model combo (elided, stretch)
+        self.dock_status_dot = QLabel()
+        self.dock_status_dot.setFixedSize(8, 8)
+        self.dock_status_dot.setStyleSheet(
+            "background-color: rgba(72, 228, 255, 0.9); border-radius: 4px;"
+        )
+        header.addWidget(self.dock_status_dot)
+        self.dock_title = QLabel("Agent")
+        self.dock_title.setStyleSheet("font-weight: 600; font-size: 12px;")
+        header.addWidget(self.dock_title)
 
         self.model_combo = QComboBox()
-        self.model_combo.setMinimumWidth(250)
+        self.model_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.model_combo.setMinimumWidth(100)
+        self.model_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.model_combo.setToolTip("Model for this conversation")
+        self.model_combo.setAccessibleName("Model for this conversation")
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
         header.addWidget(self.model_combo, stretch=1)
 
-        # Refresh button
-        self.refresh_btn = QPushButton()
-        self.refresh_btn.setIcon(get_icon("refresh"))
-        self.refresh_btn.setFixedWidth(36)
-        self.refresh_btn.setToolTip("Refresh model list")
-        self.refresh_btn.setAccessibleName("Refresh model list")
-        self.refresh_btn.setAccessibleDescription("Fetch the latest available models from the configured provider")
-        self.refresh_btn.clicked.connect(self._refresh_models)
-        header.addWidget(self.refresh_btn)
-
-        # Settings button
-        self.settings_btn = QPushButton()
-        self.settings_btn.setIcon(get_icon("settings"))
-        self.settings_btn.setFixedWidth(36)
-        self.settings_btn.setToolTip("LLM Settings")
-        self.settings_btn.setAccessibleName("LLM Settings")
-        self.settings_btn.setAccessibleDescription("Open the LLM provider and model configuration dialog")
-        self.settings_btn.clicked.connect(self._open_settings)
-        header.addWidget(self.settings_btn)
-
-        # Model choice is per-conversation. Saving it as the default is an
-        # explicit action, never a side effect of browsing the dropdown.
-        self.default_model_btn = QPushButton("Set as default")
-        self.default_model_btn.setToolTip(
-            "Use this model for new conversations from now on"
-        )
-        self.default_model_btn.setAccessibleName("Set as default model")
-        self.default_model_btn.setAccessibleDescription("Save the currently selected model as the default for new conversations")
-        self.default_model_btn.setEnabled(False)
-        self.default_model_btn.clicked.connect(self._set_model_as_default)
-        header.addWidget(self.default_model_btn)
-
-        root.addLayout(header)
-
-        # --- Conversation row: reopen a past chat, or start a new one ---
-        chat_row = QHBoxLayout()
-        chat_row.addWidget(QLabel("Chat:"))
-        self.history_combo = QComboBox()
-        self.history_combo.setMinimumWidth(220)
-        self.history_combo.setToolTip("Reopen a past conversation")
-        self.history_combo.setAccessibleName("Conversation history")
-        self.history_combo.setAccessibleDescription("Select a previous conversation to reopen")
-        self.history_combo.currentIndexChanged.connect(self._on_history_changed)
-        chat_row.addWidget(self.history_combo, stretch=1)
-
+        # Right: New chat + Overflow menu (⋯) containing Refresh, Settings, Set default, History
         self.new_chat_btn = QPushButton()
-        self.new_chat_btn.setIcon(get_icon("add"))
-        self.new_chat_btn.setFixedWidth(36)
+        self.new_chat_btn.setIcon(get_icon("new_chat"))
+        self.new_chat_btn.setFixedSize(28, 28)
         self.new_chat_btn.setToolTip("Start a new conversation")
         self.new_chat_btn.setAccessibleName("New conversation")
         self.new_chat_btn.setAccessibleDescription("Start a fresh conversation with a new thread ID")
         self.new_chat_btn.clicked.connect(self._on_new_chat)
-        chat_row.addWidget(self.new_chat_btn)
+        header.addWidget(self.new_chat_btn)
 
-        self.delete_chat_btn = QPushButton()
-        self.delete_chat_btn.setIcon(get_icon("delete_chat"))
-        self.delete_chat_btn.setFixedWidth(36)
-        self.delete_chat_btn.setToolTip("Delete this conversation")
-        self.delete_chat_btn.setAccessibleName("Delete conversation")
-        self.delete_chat_btn.setAccessibleDescription(
-            "Permanently delete the open conversation and its history"
-        )
-        self.delete_chat_btn.clicked.connect(self._on_delete_chat)
-        chat_row.addWidget(self.delete_chat_btn)
-        root.addLayout(chat_row)
+        # Overflow menu button
+        self.overflow_btn = QPushButton("⋯")
+        self.overflow_btn.setFixedSize(28, 28)
+        self.overflow_btn.setToolTip("More options")
+        self.overflow_btn.setAccessibleName("More options")
+        self.overflow_btn.setStyleSheet("font-size: 16px; font-weight: 500;")
+        self._build_overflow_menu()
+        header.addWidget(self.overflow_btn)
+
+        root.addWidget(command_bar_frame)
 
         # --- Transcript ---
         self.transcript = QTextBrowser()
@@ -1765,6 +1719,7 @@ class ChatPanel(QWidget):
         # Only shown while a reasoning model is thinking; cleared as soon as
         # real answer text starts arriving.
         self.reasoning_view = QTextEdit()
+        self.reasoning_view.setObjectName("reasoningView")
         self.reasoning_view.setReadOnly(True)
         self.reasoning_view.setVisible(False)
         self.reasoning_view.setMaximumHeight(96)
@@ -1850,12 +1805,17 @@ class ChatPanel(QWidget):
         root.addWidget(self.attach_chips_container)
         self.attach_chips_container.setVisible(False)
 
-        # --- Input Row ---
-        input_row = QHBoxLayout()
+        # --- Elevated Composer Card ---
+        self.composer_card = QFrame()
+        self.composer_card.setObjectName("composerCard")
+        input_row = QHBoxLayout(self.composer_card)
+        input_row.setContentsMargins(8, 8, 8, 8)
+        input_row.setSpacing(6)
         self.input_box = QTextEdit()
-        self.input_box.setPlaceholderText("Speak, Player...")
-        self.input_box.setMaximumHeight(100)
-        self.input_box.setMinimumHeight(44)
+        self.input_box.setObjectName("composerInput")
+        self.input_box.setPlaceholderText("Ask, search web, or add a task...")
+        self.input_box.setMaximumHeight(120)
+        self.input_box.setMinimumHeight(36)
         self.input_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.input_box.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.input_box.installEventFilter(self)
@@ -1863,9 +1823,10 @@ class ChatPanel(QWidget):
         self.input_box.setAccessibleDescription("Type your message here. Press Enter to send, Shift+Enter for a new line")
         # Paperclip button for attachments
         self.attach_btn = QPushButton()
+        self.attach_btn.setObjectName("composerToggle")
         self.attach_btn.setIcon(get_icon("attach"))
-        self.attach_btn.setFixedWidth(36)
-        self.attach_btn.setFixedHeight(36)
+        self.attach_btn.setFixedWidth(30)
+        self.attach_btn.setFixedHeight(30)
         self.attach_btn.setToolTip("Attach document (PDF, DOCX, HTML, TXT, MD, CSV...)")
         self.attach_btn.setAccessibleName("Attach document")
         self.attach_btn.setAccessibleDescription("Attach a file to include in your message")
@@ -1874,12 +1835,15 @@ class ChatPanel(QWidget):
         # worker binary, downloaded on first enable in frozen builds.
         self._research_thread: QThread | None = None
         self._research_worker: _ResearchWorkerInstallWorker | None = None
+        self._research_dialog: QProgressDialog | None = None
         self._browser_worker: _ResearchBrowserInstallWorker | None = None
         self._browser_thread: QThread | None = None
+        self._browser_dialog: QProgressDialog | None = None
         self.research_btn = QPushButton()
+        self.research_btn.setObjectName("composerToggle")
         self.research_btn.setIcon(get_icon("research"))
-        self.research_btn.setFixedWidth(36)
-        self.research_btn.setFixedHeight(36)
+        self.research_btn.setFixedWidth(30)
+        self.research_btn.setFixedHeight(30)
         self.research_btn.setCheckable(True)
         self.research_btn.setAccessibleName("Toggle Deep Research")
         self.research_btn.setAccessibleDescription(
@@ -1888,18 +1852,20 @@ class ChatPanel(QWidget):
         self._sync_research_button_from_config()
         self.research_btn.toggled.connect(self._on_deep_research_toggled)
         self.send_button = QPushButton()
-        self.send_button.setIcon(get_icon("send"))
-        self.send_button.setFixedWidth(36)
-        self.send_button.setFixedHeight(36)
+        self.send_button.setObjectName("composerSend")
+        self.send_button.setIcon(get_icon("send_up"))
+        self.send_button.setFixedWidth(34)
+        self.send_button.setFixedHeight(34)
         self.send_button.setToolTip("Send message (Enter)")
         self.send_button.setAccessibleName("Send message")
         self.send_button.setAccessibleDescription("Send the typed message to the assistant")
         self.send_button.clicked.connect(self._on_send)
         self.stop_button = QPushButton()
+        self.stop_button.setObjectName("composerStop")
         self.stop_button.setIcon(get_icon("stop"))
-        self.stop_button.setFixedWidth(36)
-        self.stop_button.setFixedHeight(36)
-        self.stop_button.setEnabled(False)
+        self.stop_button.setFixedWidth(34)
+        self.stop_button.setFixedHeight(34)
+        self.stop_button.setVisible(False)
         self.stop_button.setToolTip("Interrupt the reply")
         self.stop_button.setAccessibleName("Stop reply")
         self.stop_button.setAccessibleDescription("Interrupt the currently streaming assistant reply")
@@ -1910,7 +1876,8 @@ class ChatPanel(QWidget):
         input_row.addWidget(self.send_button)
         input_row.addWidget(self.stop_button)
         input_row.setAlignment(Qt.AlignmentFlag.AlignBottom)
-        root.addLayout(input_row)
+        self._apply_composer_shadow(get_current_theme_tokens())
+        root.addWidget(self.composer_card)
 
         # Queue badge: shows how many messages are waiting to be sent.
         # Placed under the input row so it never competes with the input
@@ -1925,6 +1892,24 @@ class ChatPanel(QWidget):
         self.queue_badge.setCursor(Qt.CursorShape.PointingHandCursor)
         self.queue_badge.clicked.connect(self._on_queue_badge_clicked)
         root.addWidget(self.queue_badge)
+
+        # Streaming status and "Jump to latest" pill (shown only while streaming).
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(2, 0, 2, 0)
+        self.streaming_label = QLabel("Streaming...")
+        self.streaming_label.setObjectName("usageLabel")
+        self.streaming_label.setVisible(False)
+        self.jump_to_latest = _ClickableLabel("Jump to latest")
+        self.jump_to_latest.setObjectName("queueBadge")
+        self.jump_to_latest.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.jump_to_latest.setAccessibleName("Jump to latest message")
+        self.jump_to_latest.setVisible(False)
+        self.jump_to_latest.clicked.connect(self._scroll_to_bottom)
+        status_row.addWidget(self.streaming_label, alignment=Qt.AlignmentFlag.AlignLeft)
+        status_row.addStretch(1)
+        status_row.addWidget(self.jump_to_latest, alignment=Qt.AlignmentFlag.AlignRight)
+        root.addLayout(status_row)
+        self.transcript.verticalScrollBar().valueChanged.connect(self._on_transcript_scrolled)
 
         # Enable drag & drop on the panel itself
         self.setAcceptDrops(True)
@@ -1949,7 +1934,22 @@ class ChatPanel(QWidget):
 
         # The local-server scan is a background worker; the dropdown is filled
         # on first show (or as soon as a result arrives).
+        self._docked = False
         self._start_discovery()
+
+    def set_docked(self, docked: bool) -> None:
+        """Compact layout for the persistent right-hand Agent dock."""
+        self._docked = bool(docked)
+        if self._docked:
+            self.input_box.setPlaceholderText("Ask, search, or add a task...")
+            self.model_combo.setMinimumWidth(100)
+            self.attach_btn.setFixedWidth(30)
+            self.research_btn.setFixedWidth(30)
+        else:
+            self.input_box.setPlaceholderText("Ask anything...")
+            self.model_combo.setMinimumWidth(140)
+            self.attach_btn.setFixedWidth(36)
+            self.research_btn.setFixedWidth(36)
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().showEvent(event)
@@ -2216,11 +2216,11 @@ class ChatPanel(QWidget):
             choice, config, active_override=self._provider_override
         )
         if effective is None:
-            show_toast(
+            QMessageBox.information(
                 self,
-                f"An API key is required for {choice.preset}. Add one in Settings → LLM to use this model.",
-                level="warning",
-                title="API key needed",
+                "API key needed",
+                f"An API key is required for {choice.preset}.\n"
+                "Add one in Settings → LLM to use this model.",
             )
             self._select_model_in_combo(self._current_model or config.system_model)
             self.settings_preset_requested.emit(choice.preset)
@@ -2284,7 +2284,63 @@ class ChatPanel(QWidget):
             and current.provider == saved.provider
             and current.base_url == saved.base_url
         )
-        self.default_model_btn.setEnabled(bool(self._current_model) and not is_default)
+        self._overflow_set_default_action.setEnabled(bool(self._current_model) and not is_default)
+
+    def _build_overflow_menu(self) -> None:
+        """Build the ⋯ overflow menu with Refresh, Settings, Set default, History, Delete."""
+        from PySide6.QtWidgets import QMenu
+
+        self._overflow_menu = QMenu(self)
+        self._overflow_menu.setObjectName("chatOverflowMenu")
+
+        self._overflow_refresh_action = self._overflow_menu.addAction(
+            get_icon("refresh"), "Refresh Models", self._refresh_models
+        )
+        self._overflow_menu.addSeparator()
+
+        self._overflow_settings_action = self._overflow_menu.addAction(
+            get_icon("settings"), "LLM Settings", self._open_settings
+        )
+        self._overflow_set_default_action = self._overflow_menu.addAction(
+            get_icon("check"), "Set as Default Model", self._set_model_as_default
+        )
+        self._overflow_menu.addSeparator()
+
+        self._overflow_history_action = self._overflow_menu.addAction(
+            get_icon("history"), "Conversation History…", self._show_history_dialog
+        )
+        self._overflow_delete_action = self._overflow_menu.addAction(
+            get_icon("delete_chat"), "Delete This Conversation", self._on_delete_chat
+        )
+
+        self.overflow_btn.setMenu(self._overflow_menu)
+
+    def _show_history_dialog(self) -> None:
+        """Show a dialog to pick from conversation history."""
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QListWidget, QDialogButtonBox
+        from system_sl.chatbot.memory import list_conversations
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Conversation History")
+        dialog.resize(400, 300)
+        layout = QVBoxLayout(dialog)
+        list_widget = QListWidget()
+        for entry in list_conversations():
+            title = (entry.get("title") or "").strip() or "New conversation"
+            updated = entry.get("updated") or entry.get("created") or ""
+            model = entry.get("last_model") or "default model"
+            list_widget.addItem(f"{title}\n  {updated} · {model}")
+            list_widget.item(list_widget.count() - 1).setData(Qt.UserRole, entry["id"])
+        layout.addWidget(list_widget)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.Accepted:
+            current_item = list_widget.currentItem()
+            if current_item:
+                thread_id = current_item.data(Qt.UserRole)
+                self._open_conversation(thread_id)
 
     def _set_model_as_default(self) -> None:
         """Persist the current model/provider as the default, on explicit request."""
@@ -2400,35 +2456,8 @@ class ChatPanel(QWidget):
         return title or "New conversation"
 
     def _refresh_history_combo(self) -> None:
-        """Rebuild the conversation dropdown, keeping the open one selected."""
-        from system_sl.chatbot.memory import list_conversations
-
-        self.history_combo.blockSignals(True)
-        self.history_combo.clear()
-        selected = -1
-        for entry in list_conversations():
-            self.history_combo.addItem(
-                self._conversation_label(entry), entry["id"]
-            )
-            updated = entry.get("updated") or entry.get("created") or ""
-            model = entry.get("last_model") or "default model"
-            index = self.history_combo.count() - 1
-            self.history_combo.setItemData(
-                index,
-                f"{self._conversation_label(entry)}\nlast used {updated}\nmodel: {model}",
-                Qt.ItemDataRole.ToolTipRole,
-            )
-            if entry["id"] == self._thread_id:
-                selected = index
-        if selected < 0 and self._thread_id:
-            # A new chat has no index entry until its first message. Without a
-            # row of its own, the combo would show (and "select") the most
-            # recent conversation, which then could not be picked to reopen.
-            self.history_combo.insertItem(0, "New conversation", self._thread_id)
-            selected = 0
-        if selected >= 0:
-            self.history_combo.setCurrentIndex(selected)
-        self.history_combo.blockSignals(False)
+        """No-op: conversation history is now accessed via the ⋯ overflow menu dialog."""
+        pass
 
     def _on_new_chat(self) -> None:
         """Start a new conversation with a fresh thread id."""
@@ -2493,31 +2522,22 @@ class ChatPanel(QWidget):
         # Settle anything still tied to this conversation before it goes.
         self._clear_proposals()
         self._session = None
-        doomed_id = self._thread_id
-
-        def _delete_and_list():
-            delete_conversation(doomed_id)
-            return list_conversations()
-
-        def _done(remaining: list) -> None:
-            if remaining:
-                self._open_conversation(remaining[0]["id"])
-            else:
-                self._on_new_chat()
-
-        def _fail(error: str) -> None:
-            logger.warning("could not delete conversation %s: %s", doomed_id, error)
+        try:
+            delete_conversation(self._thread_id)
+        except Exception:
+            logger.warning("could not delete conversation %s", self._thread_id, exc_info=True)
             self._append_alert("could not delete this conversation")
+            return
 
-        run_in_background(_delete_and_list, on_result=_done, on_error=_fail)
+        remaining = list_conversations()
+        if remaining:
+            self._open_conversation(remaining[0]["id"])
+        else:
+            self._on_new_chat()
 
     def _on_history_changed(self, index: int) -> None:
-        """Reopen the conversation picked in the dropdown."""
-        if index < 0 or self.is_busy():
-            return
-        thread_id = self.history_combo.itemData(index)
-        if thread_id and thread_id != self._thread_id:
-            self._open_conversation(thread_id)
+        """No-op: conversation history is now accessed via the ⋯ overflow menu dialog."""
+        pass
 
     def _open_conversation(self, thread_id: str) -> None:
         """Show a stored conversation and make it the active one."""
@@ -2574,9 +2594,9 @@ class ChatPanel(QWidget):
             active_key = self._override_preset or "custom"
             self.model_combo.insertItem(
                 0,
-                f"✦ {model_name}",
+                model_name,
                 ModelChoice(
-                    f"✦ {model_name}",
+                    model_name,
                     model_name,
                     preset=active_key,
                     use_active_config=True,
@@ -2632,6 +2652,10 @@ class ChatPanel(QWidget):
         # Render the first screenful now and the rest in small batches so a
         # long history never blocks the event loop for hundreds of ms. Short
         # conversations are cheap enough to draw in one pass.
+        if not shown:
+            self._render_empty_state()
+            return
+
         if not chunked or len(shown) <= 60:
             self.transcript.setUpdatesEnabled(False)
             for message in shown:
@@ -2646,6 +2670,41 @@ class ChatPanel(QWidget):
         self.transcript.setUpdatesEnabled(True)
         self._redraw_queue = list(shown[40:])
         self._redraw_timer.start()
+
+    def _render_empty_state(self) -> None:
+        """Calm empty transcript with minimal prompt and styled starter pills."""
+        from system_sl.frontend.gui.theme import derive_tokens, get_current_theme_tokens
+
+        t = derive_tokens(get_current_theme_tokens())
+        starters = (
+            "Summarize today's focus session",
+            "Prioritize my open tasks",
+            "Review goal neglect",
+        )
+        # Pill button style: 6px 12px padding, 999px radius, 1px border, 8px gap
+        pill_style = (
+            f'background-color:{t["sys_color_data_soft"]};'
+            f'border:1px solid {t["sys_color_edge_light"]};'
+            'border-radius:999px; padding:6px 12px;'
+            f'color:{t["sys_color_text_highlight"]};'
+            'text-decoration:none; font-size:12px; font-weight:500;'
+            'margin-right:8px;'
+        )
+        # Pills spaced 8px apart (the last pill's trailing margin is invisible
+        # inside the centered block).
+        pills = [
+            f'<a href="starter:{html.escape(prompt)}" style="{pill_style}">{html.escape(prompt)}</a>'
+            for prompt in starters
+        ]
+        chips_html = "".join(pills)
+        self.transcript.setHtml(
+            '<div style="text-align:center; margin-top:48px;">'
+            f'<div style="font-size:15px; font-weight:400; letter-spacing:0.3px; '
+            f'color:{t["sys_color_text_secondary"]}; margin-bottom:16px;">'
+            "Ask about tasks, goals, schedule, or codebase.</div>"
+            f'<div style="margin-top:16px;">{chips_html}</div>'
+            "</div>"
+        )
 
     def _drain_redraw_queue(self) -> None:
         """Draw the next batch of a long history without blocking a frame."""
@@ -2818,35 +2877,18 @@ class ChatPanel(QWidget):
         self._update_research_button_tooltip()
 
     def _update_research_button_tooltip(self) -> None:
+        from system_sl.chatbot.deep_research import worker_status
+
         state = "ON" if self.research_btn.isChecked() else "OFF"
+        status = worker_status()
+        worker_note = "worker installed" if status["installed"] else "worker downloads on first enable"
+        if not getattr(sys, "frozen", False) and not status["installed"]:
+            worker_note = "source-checkout worker"
         self.research_btn.setToolTip(
             f"Deep Research: {state}\n"
-            "Click to toggle. Recursively crawls websites (minutes, many pages)."
+            "Click to toggle. Recursively crawls websites (minutes, many pages).\n"
+            f"Browser: {status['browser']}\n{worker_note.capitalize()}"
         )
-
-        def _probe():
-            from system_sl.chatbot.deep_research import worker_status
-
-            return worker_status()
-
-        def _apply(status: dict) -> None:
-            if not status:
-                return
-            current_state = "ON" if self.research_btn.isChecked() else "OFF"
-            worker_note = (
-                "worker installed"
-                if status.get("installed")
-                else "worker downloads on first enable"
-            )
-            if not getattr(sys, "frozen", False) and not status.get("installed"):
-                worker_note = "source-checkout worker"
-            self.research_btn.setToolTip(
-                f"Deep Research: {current_state}\n"
-                "Click to toggle. Recursively crawls websites (minutes, many pages).\n"
-                f"Browser: {status.get('browser', 'unknown')}\n{worker_note.capitalize()}"
-            )
-
-        run_in_background(_probe, on_result=_apply)
 
     def _on_deep_research_toggled(self, checked: bool) -> None:
         """Persist the Deep Research toggle, downloading the worker first if needed."""
@@ -2903,62 +2945,76 @@ class ChatPanel(QWidget):
             self._start_research_browser_download()
 
     def _start_research_browser_download(self) -> None:
-        manager = get_background_task_manager()
-        job_id = "research-browser-install"
-        if manager.is_running(job_id):
-            show_toast(self, "Browser download is already running.", level="info", title="Deep Research")
+        self._browser_worker = _ResearchBrowserInstallWorker()
+        self._browser_thread = QThread(self)
+        self._browser_worker.moveToThread(self._browser_thread)
+        self._browser_thread.started.connect(self._browser_worker.run)
+        self._browser_worker.finished.connect(self._on_research_browser_ready)
+        self._browser_worker.failed.connect(self._on_research_browser_failed)
+        self._browser_worker.progress.connect(self._on_research_browser_progress)
+        self._browser_worker.finished.connect(self._browser_thread.quit)
+        self._browser_worker.failed.connect(self._browser_thread.quit)
+        thread = self._browser_thread
+        thread.finished.connect(lambda: self._cleanup_research_browser_thread(thread))
+        dialog = QProgressDialog(
+            "Downloading Chrome Headless Shell...", "Cancel", 0, 0, self
+        )
+        dialog.setWindowTitle("Deep Research browser")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._browser_worker.cancel)
+        dialog.show()
+        self._browser_dialog = dialog
+        self._browser_thread.start()
+
+    def _on_research_browser_progress(self, done: int, total: int) -> None:
+        if self.sender() is not self._browser_worker or self._browser_dialog is None:
             return
-        host = self.window() or self
+        if total > 0:
+            self._browser_dialog.setMaximum(total)
+            self._browser_dialog.setValue(done)
+        else:
+            self._browser_dialog.setMaximum(0)
 
-        def _job(ctx):
-            from system_sl.research.browser_install import (
-                BrowserInstallError,
-                ensure_installed,
-            )
+    def _close_research_browser_dialog(self) -> None:
+        if self._browser_dialog is not None:
+            self._browser_dialog.close()
+            self._browser_dialog.deleteLater()
+            self._browser_dialog = None
 
-            try:
-                return str(
-                    ensure_installed(
-                        progress_cb=lambda done, total: ctx.report_bytes(
-                            done, total, prefix="Downloading "
-                        ),
-                        cancel_event=ctx.cancel_event,
-                    )
-                )
-            except BrowserInstallError as exc:
-                raise RuntimeError(str(exc)) from exc
-
-        def _done(_path: str) -> None:
-            self._update_research_button_tooltip()
-            show_toast(
-                host,
-                "Chrome Headless Shell is installed. Deep Research can now render JS-heavy pages.",
-                level="success",
-                title="Optional browser ready",
-            )
-
-        def _failed(error: str, cancelled: bool) -> None:
-            if cancelled or "cancel" in error.lower():
-                show_toast(host, "Browser download cancelled.", level="info", title="Deep Research browser")
-            else:
-                show_toast(host, error, level="warning", title="Optional browser download failed")
-
-        manager.start_job(
-            job_id,
-            "Downloading Deep Research browser",
-            _job,
-            kind="download",
-            status_text="Downloading Chrome Headless Shell…",
-            cancellable=True,
-            on_done=_done,
-            on_error=_failed,
+    def _on_research_browser_ready(self, _path: str) -> None:
+        if self.sender() is not self._browser_worker:
+            return
+        self._close_research_browser_dialog()
+        self._update_research_button_tooltip()
+        QMessageBox.information(
+            self,
+            "Optional browser ready",
+            "Chrome Headless Shell is installed. Deep Research can now render "
+            "JavaScript-heavy pages.",
         )
-        show_toast(
-            host,
-            "Downloading Chrome Headless Shell in the background. You can keep using the app.",
-            level="info",
-            title="Deep Research browser",
-        )
+
+    def _on_research_browser_failed(self, error: str) -> None:
+        if self.sender() is not self._browser_worker:
+            return
+        self._close_research_browser_dialog()
+        if "cancel" in error.lower():
+            QMessageBox.information(
+                self, "Deep Research browser", "Browser download cancelled."
+            )
+        else:
+            QMessageBox.warning(self, "Optional browser download failed", error)
+
+    def _cleanup_research_browser_thread(self, thread: QThread | None = None) -> None:
+        if thread is not None and thread is not self._browser_thread:
+            return
+        self._close_research_browser_dialog()
+        if self._browser_worker is not None:
+            self._browser_worker.deleteLater()
+            self._browser_worker = None
+        if self._browser_thread is not None:
+            self._browser_thread.deleteLater()
+            self._browser_thread = None
 
     def _ensure_research_worker_prompt(self) -> bool:
         """True if a worker is runnable now; otherwise prompt/download and False."""
@@ -2968,21 +3024,13 @@ class ChatPanel(QWidget):
         status = worker_status()
         if status["runnable"]:
             return True
-        if get_background_task_manager().is_running("research-worker-install"):
-            show_toast(
-                self,
-                "Deep Research worker is already downloading in the background.",
-                level="info",
-                title="Deep Research",
-            )
-            return False
         info = installer_status()
         if not info["configured"]:
-            show_toast(
+            QMessageBox.warning(
                 self,
-                "The research worker download has not been published for this build yet.",
-                level="warning",
-                title="Deep Research unavailable",
+                "Deep Research unavailable",
+                "The research worker download has not been published for this "
+                "build yet. Deep Research will become available in a later release.",
             )
             return False
         size = info.get("download_size")
@@ -3001,79 +3049,98 @@ class ChatPanel(QWidget):
         return False
 
     def _start_research_worker_download(self) -> None:
-        manager = get_background_task_manager()
-        job_id = "research-worker-install"
-        if manager.is_running(job_id):
-            show_toast(self, "Research worker is already downloading.", level="info", title="Deep Research")
-            return
         self.research_btn.setEnabled(False)
-        host = self.window() or self
+        self._research_worker = _ResearchWorkerInstallWorker()
+        self._research_thread = QThread(self)
+        self._research_worker.moveToThread(self._research_thread)
+        self._research_thread.started.connect(self._research_worker.run)
+        self._research_worker.finished.connect(self._on_research_worker_ready)
+        self._research_worker.failed.connect(self._on_research_worker_failed)
+        self._research_worker.progress.connect(self._on_research_worker_progress)
+        self._research_worker.finished.connect(self._research_thread.quit)
+        self._research_worker.failed.connect(self._research_thread.quit)
+        thread = self._research_thread
+        thread.finished.connect(lambda: self._cleanup_research_thread(thread))
 
-        def _job(ctx):
-            from system_sl.services.research_installer import (
-                ResearchInstallError,
-                ensure_installed,
-            )
-
-            try:
-                return str(
-                    ensure_installed(
-                        progress_cb=lambda done, total: ctx.report_bytes(
-                            done, total, prefix="Downloading "
-                        ),
-                        cancel_event=ctx.cancel_event,
-                    )
-                )
-            except ResearchInstallError as exc:
-                raise RuntimeError(str(exc)) from exc
-
-        def _done(_path: str) -> None:
-            from system_sl.chatbot import load_config, reload_agent, save_config
-
-            self.research_btn.setEnabled(True)
-            config = load_config()
-            config.deep_research_enabled = True
-            save_config(config)
-            run_in_background(reload_agent)
-            self._session = None
-            self.research_btn.setChecked(True)
-            self._update_research_button_tooltip()
-            self._maybe_offer_browser_download()
-            show_toast(
-                host,
-                "The research worker is installed and Deep Research is now on.",
-                level="success",
-                title="Deep Research ready",
-            )
-
-        def _failed(error: str, cancelled: bool) -> None:
-            self.research_btn.setEnabled(True)
-            self.research_btn.setChecked(False)
-            self._update_research_button_tooltip()
-            if cancelled or "cancel" in error.lower():
-                show_toast(host, "Research worker download cancelled.", level="info", title="Deep Research")
-            else:
-                show_toast(host, error, level="error", title="Research worker download failed")
-
-        manager.start_job(
-            job_id,
-            "Downloading Deep Research worker",
-            _job,
-            kind="download",
-            status_text="Downloading Deep Research worker…",
-            cancellable=True,
-            on_done=_done,
-            on_error=_failed,
+        dialog = QProgressDialog(
+            "Downloading the Deep Research worker...", "Cancel", 0, 0, self
         )
+        dialog.setWindowTitle("Deep Research")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._research_worker.cancel)
+        dialog.show()
+        self._research_dialog = dialog
+        self._research_thread.start()
+
+    def _on_research_worker_progress(self, done: int, total: int) -> None:
+        if self.sender() is not self._research_worker or self._research_dialog is None:
+            return
+        if total > 0:
+            self._research_dialog.setMaximum(total)
+            self._research_dialog.setValue(done)
+        else:
+            self._research_dialog.setMaximum(0)
+
+    def _close_research_dialog(self) -> None:
+        if self._research_dialog is not None:
+            self._research_dialog.close()
+            self._research_dialog.deleteLater()
+            self._research_dialog = None
+
+    def _on_research_worker_ready(self, _path: str) -> None:
+        if self.sender() is not self._research_worker:
+            return
+        self._close_research_dialog()
+        from system_sl.chatbot import load_config, reload_agent, save_config
+
+        config = load_config()
+        config.deep_research_enabled = True
+        save_config(config)
+        reload_agent()
+        self._session = None
+        self.research_btn.setChecked(True)
+        self._update_research_button_tooltip()
+        self._maybe_offer_browser_download()
         show_toast(
-            host,
-            "Downloading the Deep Research worker in the background. You can keep using the app.",
-            level="info",
-            title="Deep Research",
+            self,
+            "Research worker installed — Deep Research is on",
+            duration_ms=3000,
         )
+
+    def _on_research_worker_failed(self, error: str) -> None:
+        if self.sender() is not self._research_worker:
+            return
+        self._close_research_dialog()
+        self.research_btn.setChecked(False)
+        self._update_research_button_tooltip()
+        if "cancel" in error.lower():
+            show_toast(self, "Research worker download cancelled")
+        else:
+            QMessageBox.critical(self, "Research worker download failed", error)
+
+    def _cleanup_research_thread(self, thread: QThread | None = None) -> None:
+        if thread is not None and thread is not self._research_thread:
+            return  # a retired download thread finishing late
+        self._close_research_dialog()
+        if self._research_worker is not None:
+            self._research_worker.deleteLater()
+            self._research_worker = None
+        if self._research_thread is not None:
+            self._research_thread.deleteLater()
+            self._research_thread = None
+        self.research_btn.setEnabled(True)
 
     def eventFilter(self, obj: QObject, event) -> bool:
-        """Handle Enter/Shift+Enter in the input box."""
+        """Handle Enter/Shift+Enter and composer focus styling in the input box."""
+        if obj is self.input_box and event.type() == event.Type.FocusIn:
+            self.composer_card.setProperty("focused", True)
+            self.composer_card.style().unpolish(self.composer_card)
+            self.composer_card.style().polish(self.composer_card)
+        elif obj is self.input_box and event.type() == event.Type.FocusOut:
+            self.composer_card.setProperty("focused", False)
+            self.composer_card.style().unpolish(self.composer_card)
+            self.composer_card.style().polish(self.composer_card)
         if obj is self.input_box and event.type() == event.Type.KeyPress:
             from PySide6.QtCore import Qt
             from PySide6.QtGui import QKeyEvent
@@ -3162,25 +3229,9 @@ class ChatPanel(QWidget):
 
     def _create_attachment_chip(self, path: Path) -> QWidget:
         """Create a chip widget for an attached file."""
-        tokens = get_current_theme_tokens()
-        chip_background = tokens.get("sys_color_surface_raised", "#0e1626")
-        chip_hover = tokens.get("sys_color_primary_dim", "rgba(0, 217, 255, 0.08)")
-        chip_text = tokens.get("sys_color_text_main", "#d6e7ff")
-        alert = tokens.get("sys_color_alert", "#ff6b8a")
-
         chip = QFrame()
         chip.setObjectName("attachmentChip")
         chip.setFrameShape(QFrame.StyledPanel)
-        chip.setStyleSheet(f"""
-            QFrame#attachmentChip {{
-                background-color: {chip_background};
-                border-radius: 12px;
-                padding: 2px 8px;
-            }}
-            QFrame#attachmentChip:hover {{
-                background-color: {chip_hover};
-            }}
-        """)
         layout = QHBoxLayout(chip)
         layout.setContentsMargins(8, 2, 4, 2)
         layout.setSpacing(4)
@@ -3192,23 +3243,14 @@ class ChatPanel(QWidget):
         else:
             size_str = f"{size_kb:.0f} KB"
         label = QLabel(f"{path.name} ({size_str})")
-        label.setStyleSheet(f"color: {chip_text}; font-size: 11px;")
+        label.setObjectName("chipText")
         layout.addWidget(label)
 
         # Remove button
         remove_btn = QPushButton()
+        remove_btn.setObjectName("chipRemove")
         remove_btn.setIcon(get_icon("remove", role="sys_color_text_secondary", size=14))
         remove_btn.setFixedSize(18, 18)
-        remove_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: 9px;
-            }}
-            QPushButton:hover {{
-                background: {alert};
-            }}
-        """)
         remove_btn.setToolTip("Remove attachment")
         remove_btn.setAccessibleName("Remove attachment")
         remove_btn.setAccessibleDescription(f"Remove the attached file {path.name}")
@@ -3335,6 +3377,9 @@ class ChatPanel(QWidget):
         if url_str.startswith("alert-detail:"):
             message_id = url_str.split(":", 1)[1]
             self._handle_alert_detail_link(message_id)
+        elif url_str.startswith("starter:"):
+            self.input_box.setPlainText(url_str.split(":", 1)[1])
+            self._on_send()
         else:
             # External link - open in browser
             from PySide6.QtGui import QDesktopServices
@@ -3381,49 +3426,23 @@ class ChatPanel(QWidget):
 
     def _create_quote_chip(self, quote) -> QWidget:
         """Create a preview chip for one quoted excerpt."""
-        tokens = get_current_theme_tokens()
-        chip_background = tokens.get("sys_color_surface_raised", "#0e1626")
-        chip_hover = tokens.get("sys_color_primary_dim", "rgba(0, 217, 255, 0.08)")
-        chip_text = tokens.get("sys_color_text_main", "#d6e7ff")
-        alert = tokens.get("sys_color_alert", "#ff6b8a")
-
         chip = QFrame()
         chip.setObjectName("quoteChip")
         chip.setFrameShape(QFrame.StyledPanel)
-        chip.setStyleSheet(f"""
-            QFrame#quoteChip {{
-                background-color: {chip_background};
-                border-radius: 12px;
-                border-left: 3px solid {tokens.get("sys_color_primary", "#00d9ff")};
-                padding: 2px 8px;
-            }}
-            QFrame#quoteChip:hover {{
-                background-color: {chip_hover};
-            }}
-        """)
         layout = QHBoxLayout(chip)
         layout.setContentsMargins(8, 2, 4, 2)
         layout.setSpacing(4)
 
         preview = f'↩ {quote.label}: “{_truncate_preview(quote.text)}”'
         label = QLabel(preview)
-        label.setStyleSheet(f"color: {chip_text}; font-size: 11px;")
+        label.setObjectName("chipText")
         label.setToolTip(quote.text)
         layout.addWidget(label)
 
         remove_btn = QPushButton()
+        remove_btn.setObjectName("chipRemove")
         remove_btn.setIcon(get_icon("remove", role="sys_color_text_secondary", size=14))
         remove_btn.setFixedSize(18, 18)
-        remove_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: 9px;
-            }}
-            QPushButton:hover {{
-                background: {alert};
-            }}
-        """)
         remove_btn.setToolTip("Remove this quote")
         remove_btn.setAccessibleName("Remove quote")
         remove_btn.setAccessibleDescription("Remove this quoted excerpt from the message")
@@ -3545,6 +3564,14 @@ class ChatPanel(QWidget):
             widget = widget.parentWidget()
         return False
 
+    def _apply_composer_shadow(self, tokens: dict) -> None:
+        """No drop shadow - clean 1px border via stylesheet provides elevation."""
+        # Remove any existing drop shadow effect
+        effect = self.composer_card.graphicsEffect()
+        if effect is not None:
+            self.composer_card.setGraphicsEffect(None)
+            effect.deleteLater()
+
     def refresh_theme(self, tokens: dict | None = None) -> None:
         """Recolour the panel and the transcript for a new palette.
 
@@ -3580,15 +3607,14 @@ class ChatPanel(QWidget):
             ):
                 for dialog in self.findChildren(cls):
                     dialog.refresh_theme(tokens)
-        self._dots_bright = tokens.get("sys_color_primary", "#00d9ff")
+        self._dots_bright = tokens.get("sys_color_primary", "#5b9bf8")
         self._dots_dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
-        if self.reasoning_view.isVisible():
-            dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
-            self.reasoning_view.setStyleSheet(
-                f"QTextEdit {{ color: {dim}; font-style: italic;"
-                f" border: none; border-left: 2px solid {dim};"
-                f" background: transparent; padding-left: 6px; }}"
-            )
+        self.setStyleSheet(
+            get_chip_stylesheet(tokens)
+            + get_reasoning_stylesheet(tokens)
+            + get_usage_label_stylesheet(tokens)
+        )
+        self._apply_composer_shadow(tokens)
 
     def _is_at_bottom(self, threshold: int = 48) -> bool:
         """Return True when the transcript is scrolled to (or near) the bottom.
@@ -3605,6 +3631,12 @@ class ChatPanel(QWidget):
         """Force the transcript to the end (a deliberate user action)."""
         self.transcript.moveCursor(QTextCursor.MoveOperation.End)
         self.transcript.ensureCursorVisible()
+        self.jump_to_latest.setVisible(False)
+
+    def _on_transcript_scrolled(self, _value: int) -> None:
+        self.jump_to_latest.setVisible(
+            self.is_busy() and not self._is_at_bottom() and self._messages is not None
+        )
 
     @staticmethod
     def _format_timestamp(timestamp: str) -> tuple[str, str]:
@@ -3622,10 +3654,10 @@ class ChatPanel(QWidget):
             return "", ""
 
     def _append_player(self, message: "ChatMessage") -> None:
-        """Append a user (PLAYER) message as a right-aligned bubble, no label."""
+        """Append a user (PLAYER) message as a calm right-aligned row."""
         tokens = self._get_live_tokens()
-        bg = tokens.get("sys_color_primary", "#00d9ff")
-        fg = tokens.get("sys_color_on_primary", "#04121a")
+        bg = tokens.get("sys_color_surface_raised", "#1a1f28")
+        fg = tokens.get("sys_color_text_main", "#edf0f5")
         self._insert_bubble_html(
             self._player_html(message),
             align_right=True,
@@ -3649,12 +3681,12 @@ class ChatPanel(QWidget):
 
     @staticmethod
     def _attachment_summary_html(paths: list[str], documents: list[str] = ()) -> str:
-        """The "📎 Attached:" preview shown inside a Player message.
+        """The "Attached:" preview shown inside a Player message.
 
         ``documents`` are names only (a message reopened from history: the
         text was read when it was sent).
         """
-        attach_lines = ["📎 Attached:"]
+        attach_lines = ["Attached:"]
         for path_str in paths:
             path = Path(path_str)
             try:
@@ -3688,7 +3720,7 @@ class ChatPanel(QWidget):
     def _append_bot(self, message: "ChatMessage") -> None:
         """Append a complete SYSTEM message as a left-aligned bubble, no label."""
         tokens = self._get_live_tokens() or self._stream_tokens
-        body_color = tokens.get("sys_color_text_main", "#d6e7ff")
+        body_color = tokens.get("sys_color_text_main", "#edf0f5")
         bg = tokens.get("sys_color_surface", "#2a2a40")
         self._append_markdown_bubble(
             message.text,
@@ -3736,8 +3768,8 @@ class ChatPanel(QWidget):
         # Block format for alignment (right for user, left for system)
         block_fmt = QTextBlockFormat()
         block_fmt.setAlignment(Qt.AlignmentFlag.AlignRight if align_right else Qt.AlignmentFlag.AlignLeft)
-        block_fmt.setTopMargin(4)
-        block_fmt.setBottomMargin(4)
+        block_fmt.setTopMargin(8)
+        block_fmt.setBottomMargin(8)
         cursor.insertBlock(block_fmt)
         start = cursor.block().position()
 
@@ -3825,15 +3857,24 @@ class ChatPanel(QWidget):
     def _enhance_markdown_html(self, html: str, text_color: str, bg_color: str) -> str:
         """Post-process markdown HTML to improve code blocks and tables."""
         import re
-        
-        # Enhance code blocks: add monospace, background, padding
+
+        from system_sl.frontend.gui.theme import derive_tokens, get_current_theme_tokens
+
+        derived = derive_tokens(get_current_theme_tokens())
+        code_bg = derived["sys_color_code_bg"]
+        code_border = derived["sys_color_edge_light"]
+        aqua = derived["sys_color_accent_data"]
+
+        # Enhance code blocks: rounded card with a subtle aqua top/left accent.
         # Qt markdown produces <pre><code>...</code></pre>
         def enhance_code_block(match):
             code_content = match.group(1)
             return (
-                f'<pre style="background:#1e1e2e; color:#d6e7ff; padding:8px 12px; '
+                f'<pre style="background:{code_bg}; color:{text_color}; '
+                f'border:1px solid {code_border}; border-top:2px solid {aqua}; '
+                f'border-left:2px solid {aqua}; border-radius:8px; padding:8px 12px; '
                 f'overflow-x:auto; font-family:\'JetBrains Mono\',\'Fira Code\',\'Consolas\',monospace; '
-                f'font-size:12px; line-height:1.5; margin:4px 0;">{code_content}</pre>'
+                f'font-size:12px; line-height:1.5; margin:6px 0;">{code_content}</pre>'
             )
         
         # Match <pre><code>...</code></pre> patterns
@@ -3882,7 +3923,7 @@ class ChatPanel(QWidget):
     def _append_alert_bubble(self, text: str, message_id: str | None = None, timestamp: str = "") -> None:
         safe = html.escape(text).replace("\n", "<br>")
         tokens = self._get_live_tokens()
-        alert_color = tokens.get("sys_color_alert", "#ff6b8a")
+        alert_color = tokens.get("sys_color_alert", "#f87171")
         alert_text = tokens.get("sys_color_on_alert", "#ffffff")
         self._append_bubble(
             safe,
@@ -3905,7 +3946,7 @@ class ChatPanel(QWidget):
         """Draw an alert whose raw error is kept on the message."""
         friendly = message.text
         tokens = self._get_live_tokens()
-        alert_color = tokens.get("sys_color_alert", "#ff6b8a")
+        alert_color = tokens.get("sys_color_alert", "#f87171")
         alert_text = tokens.get("sys_color_on_alert", "#ffffff")
         dim_text = tokens.get("sys_color_text_secondary", "#9ab8e5")
 
@@ -4070,7 +4111,7 @@ class ChatPanel(QWidget):
 
         fmt = self._stream_char_format(
             self._stream_tokens.get("sys_color_surface", "#2a2a40"),
-            self._stream_tokens.get("sys_color_text_main", "#d6e7ff"),
+            self._stream_tokens.get("sys_color_text_main", "#edf0f5"),
         )
 
         cursor = QTextCursor(doc)
@@ -4134,7 +4175,7 @@ class ChatPanel(QWidget):
         answer is always rendered from the complete markdown.
         """
         tokens = self._stream_tokens or self._get_live_tokens()
-        body_color = tokens.get("sys_color_text_main", "#d6e7ff")
+        body_color = tokens.get("sys_color_text_main", "#edf0f5")
         self._stream_tokens = tokens
         if final and self._answer_start is not None:
             self._stream_tail_start = self._answer_start
@@ -4167,7 +4208,7 @@ class ChatPanel(QWidget):
                     tail_html = _colorize_markdown_html(body, body_color)
 
         if self._answer_stopped:
-            alert = tokens.get("sys_color_alert", "#ff6b8a")
+            alert = tokens.get("sys_color_alert", "#f87171")
             on_alert = tokens.get("sys_color_on_alert", "#ffffff")
             tail_html += (
                 '<div style="margin-top:4px;">'
@@ -4219,13 +4260,13 @@ class ChatPanel(QWidget):
             ASSISTANT, "", streaming=True
         ).id
 
-        self._dots_bright = tokens.get("sys_color_primary", "#00d9ff")
+        self._dots_bright = tokens.get("sys_color_primary", "#5b9bf8")
         self._dots_dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
 
         # Loading dots live in the answer block until the first token arrives.
         cursor.setCharFormat(self._stream_char_format(
             tokens.get("sys_color_surface", "#2a2a40"),
-            tokens.get("sys_color_text_main", "#d6e7ff"),
+            tokens.get("sys_color_text_main", "#edf0f5"),
         ))
         cursor.insertText(" " + _DOT_CHAR * _DOT_COUNT)
 
@@ -4270,13 +4311,6 @@ class ChatPanel(QWidget):
         if self._reasoning_shown:
             return
         self._reasoning_shown = True
-        tokens = self._stream_tokens or self._get_live_tokens()
-        dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
-        self.reasoning_view.setStyleSheet(
-            f"QTextEdit {{ color: {dim}; font-style: italic;"
-            f" border: none; border-left: 2px solid {dim};"
-            f" background: transparent; padding-left: 6px; }}"
-        )
         self.reasoning_view.setVisible(True)
 
     def _on_reasoning(self, delta: str) -> None:
@@ -4501,15 +4535,6 @@ class ChatPanel(QWidget):
             self.confirm_bar.setVisible(True)
             return
 
-        if proposal.get("type") == "knowledge_file":
-            self.confirm_deadline_check.setVisible(False)
-            self.confirm_deadline_edit.setVisible(False)
-            self.confirm_label.setText(self._knowledge_proposal_label(proposal) + suffix)
-            self.confirm_yes.setEnabled(True)
-            self.confirm_no.setEnabled(True)
-            self.confirm_bar.setVisible(True)
-            return
-
         title = str(proposal.get("title") or "(untitled)")
         category = str(proposal.get("category") or "none")
         raw_deadline = proposal.get("deadline")
@@ -4532,20 +4557,6 @@ class ChatPanel(QWidget):
         self.confirm_deadline_check.setVisible(True)
         self.confirm_deadline_edit.setVisible(True)
         self.confirm_bar.setVisible(True)
-
-    @staticmethod
-    def _knowledge_proposal_label(proposal: dict) -> str:
-        """One-line description of a proposed knowledge-folder write/edit."""
-        action = proposal.get("action")
-        path = str(proposal.get("path") or "(note)")
-        if action == "write":
-            return f'Write knowledge note "{path}"?'
-        if action == "edit":
-            old = str(proposal.get("old_text") or "").strip().splitlines()
-            preview = old[0][:60] if old else ""
-            suffix = f' ("{preview}…")' if preview else ""
-            return f'Edit knowledge note "{path}"{suffix}?'
-        return f"Update knowledge note \"{path}\"?"
 
     @staticmethod
     def _goal_proposal_label(proposal: dict) -> str:
@@ -4593,10 +4604,6 @@ class ChatPanel(QWidget):
             self._confirm_goal_proposal(proposal)
             return
 
-        if proposal is not None and proposal.get("type") == "knowledge_file":
-            self._confirm_knowledge_proposal(proposal)
-            return
-
         if proposal is not None:
             session = proposal.get("_session")
             title = str(proposal.get("title") or "").strip()
@@ -4635,44 +4642,7 @@ class ChatPanel(QWidget):
                         self._append_confirmation, f'Added "{title}" to {category}.'
                     )
                     self._record_task_confirmation(added=[(title, category)], session=session)
-                    self._maybe_enrich_added_tasks([title])
-
-    def _maybe_enrich_added_tasks(self, titles: list[str]) -> None:
-        """Start background AI descriptions for new tasks when enabled."""
-        if not titles:
-            return
-        try:
-            from system_sl.chatbot.config import load_config
-
-            if not load_config().task_enrichment_enabled:
-                return
-            from system_sl.core import load_tasks as _load_tasks
-            from system_sl.core.goals import load_goals as _load_goals
-
-            goals = {g.id: g.text for g in _load_goals()}
-        except Exception:
-            return
-        lookup = {
-            str(t.get("title", "")): t
-            for t in _load_tasks()
-            if isinstance(t, dict)
-        }
-        for title in titles:
-            task = lookup.get(title)
-            if not task or str(task.get("description") or "").strip():
-                continue
-            worker = _TaskEnrichWorker(
-                str(task["id"]), title, goals.get(task.get("goal_id"), "")
-            )
-            worker.finished.connect(self._on_task_enriched_from_chat)
-            new_worker_thread(worker).start()
-
-    def _on_task_enriched_from_chat(
-        self, task_id: str, title: str, description: str
-    ) -> None:
-        self._show_after_turn(
-            self._append_confirmation, f'AI added a description for "{title}".'
-        )
+                    self.tasks_changed.emit()
 
         self._show_next_proposal()
 
@@ -4775,71 +4745,8 @@ class ChatPanel(QWidget):
 
         self._show_next_proposal()
 
-    def _confirm_knowledge_proposal(self, proposal: dict) -> None:
-        """Apply a confirmed knowledge-folder write/edit and record the outcome."""
-        session = proposal.get("_session")
-        path = str(proposal.get("path") or "(note)")
-        self._current_proposal = None
-        try:
-            from system_sl.knowledge.files import apply_knowledge_proposal
-
-            summary = apply_knowledge_proposal(proposal)
-        except Exception as exc:  # KnowledgePathError, OSError, ...
-            self._show_after_turn(
-                self._append_alert, f"could not update knowledge note: {exc}"
-            )
-            self._record_knowledge_confirmation(failed=[path], session=session)
-        else:
-            self._show_after_turn(
-                self._append_confirmation,
-                f'Knowledge note updated: "{path}" ({summary}).',
-            )
-            self._record_knowledge_confirmation(applied=[path], session=session)
-        self._show_next_proposal()
-
-    def _record_knowledge_confirmation(
-        self, *, applied=(), declined=(), failed=(), session=None
-    ) -> None:
-        """Tell the conversation what happened to a proposed knowledge change."""
-        applied = list(applied or [])
-        declined = list(declined or [])
-        failed = list(failed or [])
-        if not (applied or declined or failed):
-            return
-        session = session if session is not None else self._session
-        if session is None:
-            logger.warning("knowledge outcome dropped: no conversation to record it in")
-            return
-        payload = (session, applied, declined, failed)
-        if self.is_busy():
-            self._pending_knowledge_confirmations.append(payload)
-            return
-        session.record_knowledge_confirmation(
-            applied=applied, declined=declined, failed=failed
-        )
-
-    def _flush_pending_knowledge_confirmations(self) -> None:
-        """Write the knowledge outcomes queued while the reply was streaming."""
-        pending, self._pending_knowledge_confirmations = (
-            self._pending_knowledge_confirmations,
-            [],
-        )
-        for session, applied, declined, failed in pending:
-            session.record_knowledge_confirmation(
-                applied=applied, declined=declined, failed=failed
-            )
-
     def _on_confirm_no(self) -> None:
         proposal = self._current_proposal
-        if proposal is not None and proposal.get("type") == "knowledge_file":
-            path = str(proposal.get("path") or "").strip()
-            self._record_knowledge_confirmation(
-                declined=[path] if path else [],
-                session=proposal.get("_session"),
-            )
-            self._current_proposal = None
-            self._show_next_proposal()
-            return
         if proposal is not None and proposal.get("type") == "goal":
             text = str(proposal.get("text") or "").strip()
             self._record_goal_confirmation(
@@ -4981,14 +4888,8 @@ class ChatPanel(QWidget):
         # One note per conversation that proposed something, split by kind.
         by_session: dict[int, tuple[object, list[tuple[str, str]]]] = {}
         goals_by_session: dict[int, tuple[object, list[str]]] = {}
-        knowledge_by_session: dict[int, tuple[object, list[str]]] = {}
         for proposal in queue:
             session = proposal.get("_session") or self._session
-            if proposal.get("type") == "knowledge_file":
-                path = str(proposal.get("path") or "").strip()
-                if path:
-                    knowledge_by_session.setdefault(id(session), (session, []))[1].append(path)
-                continue
             if proposal.get("type") == "goal":
                 text = str(proposal.get("text") or "").strip()
                 if text:
@@ -5002,8 +4903,6 @@ class ChatPanel(QWidget):
             self._record_task_confirmation(declined=declined, session=session)
         for session, declined in goals_by_session.values():
             self._record_goal_confirmation(declined=declined, session=session)
-        for session, declined in knowledge_by_session.values():
-            self._record_knowledge_confirmation(declined=declined, session=session)
 
         self._pending_proposals.clear()
         self._current_proposal = None
@@ -5051,7 +4950,7 @@ class ChatPanel(QWidget):
             self._show_after_turn(
                 self._append_confirmation, f"Added {added} task(s) from document."
             )
-            self._maybe_enrich_added_tasks([title for title, _ in added_tasks])
+            self.tasks_changed.emit()
         # One summarizing note for the whole batch: which were added, which
         # were skipped in the dialog, and which failed (duplicates, save errors).
         self._record_task_confirmation(
@@ -5233,7 +5132,7 @@ class ChatPanel(QWidget):
             text,
             align_right=False,
             bg_color=tokens.get("sys_color_surface", "#2a2a40"),
-            text_color=tokens.get("sys_color_primary", "#00d9ff"),
+            text_color=tokens.get("sys_color_primary", "#5b9bf8"),
             message_id=message_id,
             timestamp=timestamp,
         )
@@ -5419,6 +5318,11 @@ class ChatPanel(QWidget):
     # ----- Input Flow -----
 
     def _set_busy(self, busy: bool) -> None:
+        self.send_button.setVisible(not busy)
+        self.stop_button.setVisible(busy)
+        self.streaming_label.setVisible(busy)
+        if not busy:
+            self.jump_to_latest.setVisible(False)
         self.send_button.setEnabled(not busy)
         # Toggling mid-turn would rebuild the agent under the running worker.
         self.research_btn.setEnabled(not busy and self._research_thread is None)
@@ -5426,12 +5330,8 @@ class ChatPanel(QWidget):
         # compose the next message and queue it.
         self.input_box.setEnabled(True)
         self.model_combo.setEnabled(not busy)
-        self.refresh_btn.setEnabled(not busy)
-        self.settings_btn.setEnabled(not busy)
-        # Switching conversations mid-reply would orphan the running turn.
-        self.history_combo.setEnabled(not busy)
         self.new_chat_btn.setEnabled(not busy)
-        self.delete_chat_btn.setEnabled(not busy)
+        self.overflow_btn.setEnabled(not busy)
         self.stop_button.setEnabled(busy)
         self.busy_changed.emit(busy)
 
@@ -5865,7 +5765,7 @@ class ChatPanel(QWidget):
         colour = tokens.get("sys_color_text_secondary", "#9ab8e5")
         if self._context_tokens and getattr(self, "_usage_context_ratio", 0) >= 0.8:
             # Nearly full: older turns are about to be trimmed or summarised.
-            colour = tokens.get("sys_color_alert", "#ff6b8a")
+            colour = tokens.get("sys_color_alert", "#f87171")
         self.usage_label.setStyleSheet(f"color: {colour}; font-size: 11px;")
         self.usage_label.setText("  ·  ".join(parts))
         self.usage_label.setVisible(True)
@@ -5959,7 +5859,6 @@ class ChatPanel(QWidget):
             append(text)
         self._flush_pending_confirmations()
         self._flush_pending_goal_confirmations()
-        self._flush_pending_knowledge_confirmations()
         if self._theme_redraw_pending:
             self._redraw_for_theme()
         self.stop_button.setToolTip("Interrupt the reply")
@@ -6013,6 +5912,7 @@ class ChatPanel(QWidget):
                 research_worker.cancel()
             except Exception:
                 logger.debug("could not cancel the research worker download", exc_info=True)
+        self._close_research_dialog()
         if research_thread is not None:
             _retire_thread(research_thread, research_worker)
         else:
@@ -6056,7 +5956,6 @@ class ChatPanel(QWidget):
         else:
             self._flush_pending_confirmations()
             self._flush_pending_goal_confirmations()
-            self._flush_pending_knowledge_confirmations()
 
     def worker_stopped(self) -> bool:
         """False when a reply worker is still running after ``shutdown``.

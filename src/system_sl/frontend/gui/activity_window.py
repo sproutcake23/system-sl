@@ -18,7 +18,7 @@ import time
 from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -45,7 +45,7 @@ from system_sl.frontend.gui.activity_charts import (
     app_color,
 )
 from system_sl.frontend.gui.icons import get_icon
-from system_sl.frontend.gui.theme import get_current_theme_tokens
+from system_sl.frontend.gui.theme import get_activity_stylesheet, get_current_theme_tokens
 from system_sl.frontend.gui.toast import show_toast
 from system_sl.services import activity_store
 from system_sl.services.background_tasks import get_background_task_manager
@@ -61,11 +61,17 @@ def _format_day(day: date) -> str:
     return day.strftime("%A, %d %B %Y")
 
 
-def _label(text: str, name: str = "", wrap: bool = False) -> QLabel:
+def _label(
+    text: str, name: str = "", wrap: bool = False, tabular: bool = False
+) -> QLabel:
     label = QLabel(text)
     if name:
         label.setObjectName(name)
     label.setWordWrap(wrap)
+    if tabular:
+        font = QFont(label.font())
+        font.setFeature(QFont.Tag("tnum"), 1)
+        label.setFont(font)
     return label
 
 
@@ -128,7 +134,7 @@ class ActivityWindow(QWidget):
 
         self._tokens = get_current_theme_tokens()
         self._dark = (
-            QColor(str(self._tokens.get("sys_color_background") or "#060912")).lightness()
+            QColor(str(self._tokens.get("sys_color_background") or "#0c0e12")).lightness()
             < 128
         )
         self._day = date.today()
@@ -205,60 +211,56 @@ class ActivityWindow(QWidget):
         heading_row.addWidget(
             _label("Local only · never sent to a model", "activityPrivacy")
         )
+        self.refresh_button = QPushButton("Refresh")
+        heading_row.addWidget(self.refresh_button)
+        self.refresh_button.setIcon(get_icon("refresh"))
+        self.refresh_button.clicked.connect(lambda: self._start_sync(force=True))
         root.addLayout(heading_row)
 
-        controls = QHBoxLayout()
-        controls.setSpacing(6)
+        date_row = QHBoxLayout()
+        date_row.setSpacing(6)
         self.previous_button = QPushButton()
         self.previous_button.setIcon(get_icon("previous"))
         self.previous_button.setToolTip("Previous day")
         self.previous_button.clicked.connect(lambda: self._shift_day(-1))
-        controls.addWidget(self.previous_button)
+        date_row.addWidget(self.previous_button)
 
-        self.date_label = _label("", "activityDate")
-        controls.addWidget(self.date_label)
+        self.date_block = QVBoxLayout()
+        self.date_block.setSpacing(2)
+        self.date_label = _label("", "activityDate", tabular=True)
+        self.date_block.addWidget(self.date_label)
+        self.date_range_label = _label("", "activityMeta", tabular=True)
+        self.date_block.addWidget(self.date_range_label)
+        date_row.addLayout(self.date_block)
 
         self.next_button = QPushButton()
         self.next_button.setIcon(get_icon("next"))
         self.next_button.setToolTip("Next day")
         self.next_button.clicked.connect(lambda: self._shift_day(1))
-        controls.addWidget(self.next_button)
+        date_row.addWidget(self.next_button)
 
         self.today_button = QPushButton("Today")
         self.today_button.clicked.connect(lambda: self._set_day(date.today()))
-        controls.addWidget(self.today_button)
+        date_row.addWidget(self.today_button)
 
-        controls.addStretch(1)
+        date_row.addStretch(1)
 
-        self.refresh_button = QPushButton("Refresh")
-        self.refresh_button.setIcon(get_icon("refresh"))
-        self.refresh_button.clicked.connect(lambda: self._start_sync(force=True))
-        controls.addWidget(self.refresh_button)
-
-        self.delete_button = QPushButton("Delete")
-        self.delete_button.setIcon(get_icon("trash"))
-        self.delete_button.setToolTip("Delete all recorded activity data")
-        self.delete_button.clicked.connect(self._delete_history)
-        controls.addWidget(self.delete_button)
-        root.addLayout(controls)
-
+        self.focus_label = _label("Focus —", "activityKpiFocus", tabular=True)
+        self.active_label = _label("Active —", "activityKpi", tabular=True)
+        self.longest_label = _label("Longest —", "activityKpi", tabular=True)
+        self.breaks_label = _label("Breaks 0", "activityKpi", tabular=True)
+        self.range_label = _label("", "activityMeta", tabular=True)
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(6)
-        self.focus_label = _label("Focus —", "activityKpiFocus")
-        self.active_label = _label("Active —", "activityKpi")
-        self.longest_label = _label("Longest —", "activityKpi")
-        self.breaks_label = _label("Breaks 0", "activityKpi")
-        for widget in (
-            self.focus_label,
-            self.active_label,
-            self.longest_label,
-            self.breaks_label,
-        ):
-            kpi_row.addWidget(widget)
+        kpi_row.addWidget(self.focus_label)
+        kpi_row.addWidget(self.active_label)
+        kpi_row.addWidget(self.longest_label)
+        kpi_row.addWidget(self.breaks_label)
         kpi_row.addStretch(1)
-        self.range_label = _label("", "activityMeta")
-        kpi_row.addWidget(self.range_label)
-        root.addLayout(kpi_row)
+        date_row.addLayout(kpi_row)
+        root.addLayout(date_row)
+
+        self.range_label.setVisible(False)
 
         self.banner = QFrame()
         self.banner.setObjectName("activityBanner")
@@ -274,10 +276,11 @@ class ActivityWindow(QWidget):
         self.banner.setVisible(False)
         root.addWidget(self.banner)
 
-        body = QSplitter(Qt.Orientation.Horizontal)
+        bento = QSplitter(Qt.Orientation.Horizontal)
 
         left = QFrame()
         left.setObjectName("activityPanel")
+        left.setMinimumWidth(260)
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(12, 10, 12, 10)
         left_layout.setSpacing(7)
@@ -285,8 +288,9 @@ class ActivityWindow(QWidget):
 
         self.donut = DonutChart(self._tokens)
         self.donut.setMinimumHeight(190)
+        self.donut.setMaximumWidth(240)
         self.donut.app_selected.connect(self._on_donut_app)
-        left_layout.addWidget(self.donut)
+        left_layout.addWidget(self.donut, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Application", "Focus", ""])
@@ -312,7 +316,7 @@ class ActivityWindow(QWidget):
         self.table.setColumnWidth(2, 74)
         self.table.itemSelectionChanged.connect(self._on_app_selected)
         left_layout.addWidget(self.table, stretch=1)
-        body.addWidget(left)
+        bento.addWidget(left)
 
         right_split = QSplitter(Qt.Orientation.Vertical)
 
@@ -325,7 +329,7 @@ class ActivityWindow(QWidget):
         timeline_head.setSpacing(6)
         timeline_head.addWidget(_label("Day at a glance", "activitySection"))
         timeline_head.addStretch(1)
-        self.timeline_range = _label("", "activityMeta")
+        self.timeline_range = _label("", "activityMeta", tabular=True)
         timeline_head.addWidget(self.timeline_range)
         timeline_layout.addLayout(timeline_head)
 
@@ -346,7 +350,7 @@ class ActivityWindow(QWidget):
         self.detail_heading = _label("Sessions", "activitySection")
         detail_head.addWidget(self.detail_heading)
         detail_head.addStretch(1)
-        self.detail_meta = _label("", "activityMeta")
+        self.detail_meta = _label("", "activityMeta", tabular=True)
         detail_head.addWidget(self.detail_meta)
         detail_layout.addLayout(detail_head)
 
@@ -371,13 +375,14 @@ class ActivityWindow(QWidget):
 
         right_split.setStretchFactor(0, 1)
         right_split.setStretchFactor(1, 2)
-        right_split.setSizes([280, 380])
-        body.addWidget(right_split)
+        right_split.setSizes([160, 340])
+        bento.addWidget(right_split)
 
-        body.setStretchFactor(0, 0)
-        body.setStretchFactor(1, 1)
-        body.setSizes([330, 700])
-        root.addWidget(body, stretch=1)
+        bento.setStretchFactor(0, 5)
+        bento.setStretchFactor(1, 7)
+        bento.setSizes([400, 560])
+        self._body_splitter = bento
+        root.addWidget(bento, stretch=1)
 
         self.footer_label = _label("", "activityFooter")
         root.addWidget(self.footer_label)
@@ -385,159 +390,22 @@ class ActivityWindow(QWidget):
         self._update_date_controls()
         self._update_footer()
 
-    def _apply_styles(self) -> None:
-        tokens = self._tokens
-        self.setStyleSheet(
-            f"""
-            QWidget#activityRoot {{
-                background-color: {tokens.get("sys_color_background", "#060912")};
-            }}
-            QLabel#activityHeading {{
-                color: {tokens.get("sys_color_primary", "#00d9ff")};
-                font-size: 15px;
-                font-weight: 700;
-                letter-spacing: 2px;
-            }}
-            QLabel#activitySub, QLabel#activityFooter {{
-                color: {tokens.get("sys_color_text_muted", "#3d4d68")};
-                font-size: 11px;
-            }}
-            QLabel#activityPrivacy {{
-                color: {tokens.get("sys_color_success", "#4ade80")};
-                font-size: 11px;
-            }}
-            QLabel#activityDate {{
-                color: {tokens.get("sys_color_text_main", "#d6e7ff")};
-                font-size: 13px;
-                font-weight: 600;
-                padding: 0 4px;
-            }}
-            QLabel#activityKpi, QLabel#activityKpiFocus {{
-                color: {tokens.get("sys_color_text_secondary", "#b3d4ff")};
-                background-color: {tokens.get("sys_color_surface_raised", "#0e1626")};
-                border: 1px solid {tokens.get("sys_color_border_muted", "#1a2638")};
-                border-radius: 6px;
-                padding: 4px 10px;
-                font-size: 12px;
-            }}
-            QLabel#activityKpiFocus {{
-                color: {tokens.get("sys_color_primary", "#00d9ff")};
-                font-weight: 700;
-            }}
-            QLabel#activityMeta {{
-                color: {tokens.get("sys_color_text_muted", "#3d4d68")};
-                font-size: 11px;
-            }}
-            QLabel#activitySection {{
-                color: {tokens.get("sys_color_primary", "#00d9ff")};
-                font-size: 10px;
-                font-weight: 700;
-                letter-spacing: 1px;
-            }}
-            QFrame#activityPanel {{
-                background-color: {tokens.get("sys_color_surface", "#0b0f1a")};
-                border: 1px solid {tokens.get("sys_color_border_muted", "#1a2638")};
-                border-radius: 8px;
-            }}
-            QFrame#activityBanner {{
-                background-color: {tokens.get("sys_color_primary_dim", "rgba(0,217,255,0.08)")};
-                border: 1px solid {tokens.get("sys_color_border", "#1f6f99")};
-                border-radius: 6px;
-            }}
-            QLabel#activityBannerText {{
-                color: {tokens.get("sys_color_text_main", "#d6e7ff")};
-                font-size: 12px;
-            }}
-            QLabel#activityEmpty {{
-                color: {tokens.get("sys_color_text_muted", "#3d4d68")};
-                font-size: 12px;
-                padding: 18px;
-            }}
-            QLabel#activityTitleName {{
-                color: {tokens.get("sys_color_text_main", "#d6e7ff")};
-                font-size: 12px;
-            }}
-            QLabel#activityTitleTime {{
-                color: {tokens.get("sys_color_text_secondary", "#b3d4ff")};
-                font-size: 12px;
-                font-weight: 600;
-            }}
-            QLabel#activityTitleMeta {{
-                color: {tokens.get("sys_color_text_muted", "#3d4d68")};
-                font-size: 10px;
-            }}
-            QLabel#activityShort {{
-                color: {tokens.get("sys_color_text_muted", "#3d4d68")};
-                font-size: 11px;
-            }}
-            QToolButton#activityExpander {{
-                color: {tokens.get("sys_color_text_secondary", "#b3d4ff")};
-                background: transparent;
-                border: none;
-                padding: 1px 0;
-                font-size: 11px;
-            }}
-            QToolButton#activityExpander:hover {{
-                color: {tokens.get("sys_color_primary", "#00d9ff")};
-            }}
-            QToolButton#activityExpander:checked,
-            QToolButton#activityExpander:pressed {{
-                background: transparent;
-                border: none;
-            }}
-            QLabel#activitySpan {{
-                color: {tokens.get("sys_color_text_secondary", "#b3d4ff")};
-                font-size: 11px;
-                padding: 1px 0;
-            }}
-            QFrame#activityCard {{
-                background-color: {tokens.get("sys_color_surface_raised", "#0e1626")};
-                border: 1px solid {tokens.get("sys_color_border_muted", "#1a2638")};
-                border-radius: 7px;
-            }}
-            QFrame#activityCardActive {{
-                background-color: {tokens.get("sys_color_surface_raised", "#0e1626")};
-                border: 1px solid {tokens.get("sys_color_primary", "#00d9ff")};
-                border-radius: 7px;
-            }}
-            QTableWidget {{
-                background: transparent;
-                color: {tokens.get("sys_color_text_main", "#d6e7ff")};
-                border: none;
-                gridline-color: transparent;
-            }}
-            QHeaderView {{
-                background-color: {tokens.get("sys_color_surface", "#0b0f1a")};
-                border: none;
-            }}
-            QHeaderView::section {{
-                background-color: {tokens.get("sys_color_surface", "#0b0f1a")};
-                color: {tokens.get("sys_color_text_muted", "#3d4d68")};
-                border: none;
-                padding: 2px 4px;
-                font-size: 10px;
-                letter-spacing: 1px;
-            }}
-            QTableCornerButton::section {{
-                background-color: {tokens.get("sys_color_surface", "#0b0f1a")};
-                border: none;
-            }}
-            QTableWidget::item:selected {{
-                background-color: {tokens.get("sys_color_primary_dim", "rgba(0,217,255,0.10)")};
-                color: {tokens.get("sys_color_text_main", "#d6e7ff")};
-            }}
-            QProgressBar {{
-                background-color: {tokens.get("sys_color_disabled_surface", "rgba(255,255,255,0.02)")};
-                border: none;
-                border-radius: 2px;
-                max-height: 4px;
-            }}
-            QProgressBar::chunk {{
-                background-color: {tokens.get("sys_color_primary", "#00d9ff")};
-                border-radius: 2px;
-            }}
-            """
+    def resizeEvent(self, event) -> None:
+        """Collapse the two-column bento to a single column on narrow windows."""
+        super().resizeEvent(event)
+        splitter = getattr(self, "_body_splitter", None)
+        if splitter is None:
+            return
+        vertical = self.width() < 860
+        wanted = (
+            Qt.Orientation.Vertical if vertical else Qt.Orientation.Horizontal
         )
+        if splitter.orientation() != wanted:
+            splitter.setOrientation(wanted)
+            self.timeline.setMinimumHeight(160 if vertical else 210)
+
+    def _apply_styles(self) -> None:
+        self.setStyleSheet(get_activity_stylesheet(self._tokens))
 
     def _update_footer(self) -> None:
         self.footer_label.setText(
@@ -791,9 +659,11 @@ class ActivityWindow(QWidget):
             bar.setAttribute(
                 Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
             )
+            bright = color.lighter(135).name()
             bar.setStyleSheet(
-                f"QProgressBar::chunk {{ background-color: {color.name()}; "
-                "border-radius: 2px; }"
+                f"QProgressBar::chunk {{ background-color: qlineargradient("
+                f"x1:0, y1:0, x2:1, y2:0, stop:0 {color.name()}, "
+                f"stop:1 {bright}); border-radius: 5px; }}"
             )
             bar.setToolTip(
                 f"{float(entry.get('share') or 0.0) * 100:.0f}% of focus time"
@@ -890,6 +760,29 @@ class ActivityWindow(QWidget):
             if value and scroll is not None:
                 QTimer.singleShot(0, lambda: scroll.setValue(value))
 
+    def _empty_card(
+        self, message: str, hint: str = "", *, show_action: bool = False
+    ) -> QFrame:
+        """Calm no-data card with one optional hint/CTA."""
+        card = QFrame()
+        card.setObjectName("activityEmptyCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(6)
+        title = _label(message, "activityEmpty")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+        if hint:
+            sub = _label(hint, "activitySub", wrap=True)
+            sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(sub)
+        if show_action:
+            button = QPushButton("Open Settings")
+            button.setIcon(get_icon("settings"))
+            button.clicked.connect(self.settings_requested.emit)
+            layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignCenter)
+        return card
+
     def _render_detail_content(self) -> None:
         self._clear_detail()
         app = self._selected_app
@@ -897,7 +790,12 @@ class ActivityWindow(QWidget):
             self.detail_heading.setText("Sessions")
             self.detail_meta.setText("")
             self.detail_layout.addWidget(
-                _label("No activity recorded for this day.", "activityEmpty")
+                self._empty_card(
+                    "No activity recorded for this day.",
+                    "Enable local ActivityWatch tracking in Settings to see "
+                    "where your focus goes.",
+                    show_action=True,
+                )
             )
             self.detail_layout.addStretch(1)
             return
@@ -948,10 +846,7 @@ class ActivityWindow(QWidget):
 
         if not sessions:
             self.detail_layout.addWidget(
-                _label(
-                    "No sessions recorded for this application.",
-                    "activityEmpty",
-                )
+                self._empty_card("No sessions recorded for this application.")
             )
             self.detail_layout.addStretch(1)
             return
@@ -1274,7 +1169,7 @@ class ActivityWindow(QWidget):
         """Recolour the dashboard when the app palette changes."""
         self._tokens = tokens or get_current_theme_tokens()
         self._dark = (
-            QColor(str(self._tokens.get("sys_color_background") or "#060912")).lightness()
+            QColor(str(self._tokens.get("sys_color_background") or "#0c0e12")).lightness()
             < 128
         )
         self.donut.set_tokens(self._tokens)

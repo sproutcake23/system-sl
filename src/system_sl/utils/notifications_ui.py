@@ -203,7 +203,7 @@ class SystemNotification(QWidget):
         self.container = QFrame()
         self.container.setObjectName("systemWindow")
         self.container_layout = QVBoxLayout(self.container)
-        self.container_layout.setContentsMargins(28, 24, 28, 20)
+        self.container_layout.setContentsMargins(24, 20, 24, 20)
         self.container_layout.setSpacing(12)
 
         # Centred outlined title box (DISMISS lives at the bottom now).
@@ -227,6 +227,7 @@ class SystemNotification(QWidget):
         self.dismiss_btn = QPushButton(tr("DISMISS"))
         self.dismiss_btn.setObjectName("dismissButton")
         self.dismiss_btn.setMinimumWidth(220)
+        self.dismiss_btn.setFixedHeight(36)
         self.dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dismiss_btn.clicked.connect(self.hide)
 
@@ -242,7 +243,7 @@ class SystemNotification(QWidget):
         self.content_area = QFrame()
         self.content_layout = QVBoxLayout(self.content_area)
         self.content_layout.setContentsMargins(0, 0, 0, 0)
-        self.content_layout.setSpacing(12)
+        self.content_layout.setSpacing(10)
 
         self._task_group = QButtonGroup(self)
         self._task_group.setExclusive(True)
@@ -271,7 +272,7 @@ class SystemNotification(QWidget):
             self.header_frame, alignment=Qt.AlignmentFlag.AlignHCenter
         )
         self.container_layout.addWidget(self.context_strip)
-        self.container_layout.addWidget(self.content_area)
+        self.container_layout.addWidget(self.content_area, stretch=1)
         self.container_layout.addWidget(self.reason_label)
         self.container_layout.addWidget(self.hint_label)
         self.container_layout.addWidget(
@@ -279,11 +280,12 @@ class SystemNotification(QWidget):
         )
 
         button_layout = QHBoxLayout()
-        button_layout.setContentsMargins(0, 0, 0, 0)
-        button_layout.setSpacing(4)
+        button_layout.setContentsMargins(0, 2, 0, 0)
+        button_layout.setSpacing(8)
         button_layout.addStretch(1)
         self.snooze_1h_btn = QPushButton(tr("SNOOZE 1H"))
         self.snooze_1h_btn.setObjectName("snoozeButton")
+        self.snooze_1h_btn.setFixedHeight(36)
         self.snooze_1h_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.snooze_1h_btn.setToolTip(tr("Stop reminding about the selected task for 1 hour"))
         self.snooze_1h_btn.clicked.connect(lambda: self._snooze_selected(hours=1))
@@ -291,6 +293,7 @@ class SystemNotification(QWidget):
 
         self.snooze_tomorrow_btn = QPushButton(tr("SNOOZE TOMORROW"))
         self.snooze_tomorrow_btn.setObjectName("snoozeButton")
+        self.snooze_tomorrow_btn.setFixedHeight(36)
         self.snooze_tomorrow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.snooze_tomorrow_btn.setToolTip(tr("Stop reminding about the selected task until tomorrow"))
         self.snooze_tomorrow_btn.clicked.connect(lambda: self._snooze_selected(tomorrow=True))
@@ -298,6 +301,7 @@ class SystemNotification(QWidget):
 
         self.mute_btn = QPushButton(tr("MUTE TASK"))
         self.mute_btn.setObjectName("snoozeButton")
+        self.mute_btn.setFixedHeight(36)
         self.mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mute_btn.setToolTip(tr("Never remind about the selected task again (until you unmute it)"))
         self.mute_btn.clicked.connect(lambda: self._snooze_selected(indefinite=True))
@@ -325,7 +329,7 @@ class SystemNotification(QWidget):
         # Clicking a task lets the user focus the card and press C.
 
     def refresh_theme(self, tokens=None) -> None:
-        """Re-apply the compact stylesheet using the current theme tokens."""
+        """Re-apply the calm card stylesheet using the current theme tokens."""
         if tokens is None:
             tokens = get_current_theme_tokens()
 
@@ -334,64 +338,66 @@ class SystemNotification(QWidget):
         on_primary = tokens.get("sys_color_on_primary", "#04121a")
         text_main = tokens.get("sys_color_text_main", "#d6e7ff")
         text_secondary = tokens.get("sys_color_text_secondary", "#8fa3bf")
-        border = tokens.get("sys_color_border", "#243247")
+        surface = tokens.get("sys_color_surface", "#0b0f1a")
+        # Subtle hairline border instead of a bright primary outline.
+        hairline = tokens.get("sys_color_border_hairline", "rgba(255,255,255,0.10)")
 
         self.setStyleSheet(f"""
             QWidget {{
                 background: transparent;
-                font-family: 'Montserrat', sans-serif;
+                font-family: 'Inter', 'Segoe UI', 'Noto Sans', 'DejaVu Sans', sans-serif;
             }}
             #systemWindow {{
                 background-color: {bg};
-                border: 1px solid {primary};
-                border-radius: 9px;
+                border: 1px solid {hairline};
+                border-radius: 14px;
             }}
             #notifHeaderBox {{
-                border: 1px solid {primary};
-                border-radius: 2px;
+                border: 1px solid {hairline};
+                border-radius: 6px;
                 background: transparent;
             }}
             #headerText {{
-                color: {text_main};
-                font-size: 17px;
+                color: {primary};
+                font-size: 15px;
                 font-weight: 600;
-                letter-spacing: 5px;
+                letter-spacing: 3px;
             }}
             #notifContext {{
-                font-size: 13px;
-                font-weight: 700;
+                font-size: 11px;
+                font-weight: 600;
                 color: {text_secondary};
             }}
             #notifReason {{
-                font-size: 12px;
+                font-size: 11px;
                 color: {text_secondary};
             }}
             #notifHint {{
-                font-size: 12px;
+                font-size: 11px;
                 color: {text_secondary};
             }}
             #snoozeButton {{
-                border: 1px solid {border};
+                border: 1px solid {hairline};
                 color: {text_secondary};
-                background: transparent;
-                padding: 5px 10px;
-                font-size: 10px;
-                font-weight: 700;
-                border-radius: 4px;
+                background: {surface};
+                padding: 8px 16px;
+                font-size: 12px;
+                font-weight: 500;
+                border-radius: 8px;
+                min-width: 120px;
             }}
             #snoozeButton:hover {{
                 border-color: {primary};
                 color: {primary};
             }}
             #dismissButton {{
-                border: 1px solid {primary};
+                border: 1px solid {hairline};
                 color: {primary};
-                background: transparent;
-                padding: 10px 34px;
-                font-size: 13px;
-                font-weight: 700;
-                letter-spacing: 1px;
-                border-radius: 2px;
+                background: {surface};
+                padding: 8px 16px;
+                font-size: 12px;
+                font-weight: 500;
+                border-radius: 8px;
             }}
             #dismissButton:hover {{
                 background: {primary};
@@ -403,7 +409,7 @@ class SystemNotification(QWidget):
                 border: none;
                 padding: 12px 14px 5px 16px;
                 text-align: left;
-                font-size: 15px;
+                font-size: 13px;
                 font-weight: 600;
             }}
             #taskRow:hover {{
@@ -470,6 +476,7 @@ class SystemNotification(QWidget):
         tokens = tokens or get_current_theme_tokens()
         is_dark = self._is_dark_theme(tokens)
         primary = tokens.get("sys_color_primary", "#00d9ff")
+        hairline = tokens.get("sys_color_border_hairline", "rgba(255,255,255,0.10)")
         meta = getattr(row, "task_meta", None) or {}
         quad = str(meta.get("quadrant") or "")
         accent = quadrant_accent(quad, is_dark=is_dark) if quad else primary
@@ -484,8 +491,8 @@ class SystemNotification(QWidget):
         card = getattr(row, "card_widget", None)
         if card is not None:
             card.setStyleSheet(
-                f"QFrame#notifTaskCard {{ background: {tint}; border: none;"
-                f" border-left: 3px solid {accent}; }}"
+                f"QFrame#notifTaskCard {{ background: {tint}; border: 1px solid {hairline};"
+                f" border-left: 3px solid {accent}; border-radius: 8px; }}"
             )
         meta_row = getattr(row, "meta_widget", None)
         if meta_row is not None:
@@ -600,7 +607,7 @@ class SystemNotification(QWidget):
             ctx_color = CONTEXT_COLORS.get(ctx_name, "#22c55e")
             self.context_strip.setText(banner)
             self.context_strip.setStyleSheet(
-                f"font-size: 13px; font-weight: 700; color: {ctx_color};"
+                f"font-size: 11px; font-weight: 600; color: {ctx_color};"
             )
             self.context_strip.setVisible(True)
         else:

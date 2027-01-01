@@ -45,6 +45,13 @@ def test_notification_is_the_centred_window_with_a_dismiss_button():
     assert window.snooze_1h_btn.isVisible()
     assert window.snooze_tomorrow_btn.isVisible()
     assert window.mute_btn.isVisible()
+    # Calm styling: hairline border, 14px radius, Inter font, 36px buttons.
+    qss = window.styleSheet()
+    assert "sys_color_border_hairline" in qss or "rgba(255,255,255,0.10)" in qss
+    assert "border-radius: 14px" in qss
+    assert "'Inter'" in qss
+    assert window.dismiss_btn.height() == 36
+    assert window.snooze_1h_btn.height() == 36
     # It stays open until dismissed: no auto-dismiss timer.
     assert not hasattr(window, "_auto_dismiss")
 
@@ -276,7 +283,7 @@ def test_notification_width_capped_on_narrow_host():
     app.processEvents()
     window = notifications_ui.SystemNotification(host=host)
     window.display_message([{"id": "a1", "title": "In-app task"}])
-    # 400px host minus the centring margins; never the full 560px card.
+    # 400px host minus the centring margins; never the full 760px card.
     assert window.width() < 400
     assert window.width() == window._target_width(host.rect())
     expected = notifications_ui.compute_center_position(

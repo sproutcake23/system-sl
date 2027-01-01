@@ -94,6 +94,17 @@ ICON_MAP = {
     "close": "fa6s.xmark",
     "menu": "fa6s.bars",
     "more": "fa6s.ellipsis",
+    "history": "fa6s.clock-rotate-left",
+
+    # Calm redesign additions: monochrome FA6 glyphs for future UI surfaces
+    "agent": "fa6s.message",
+    "new_chat": "fa6s.pen-to-square",
+    "copy": "fa6s.copy",
+    "privacy": "fa6s.shield-halved",
+    "theme": "fa6s.circle-half-stroke",
+    "send_up": "fa6s.arrow-up",
+    "sliders": "fa6s.sliders",
+    "chart_column": "fa6s.chart-column",
 }
 
 

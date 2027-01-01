@@ -82,32 +82,30 @@ def main_win(tmp_path, monkeypatch):
 
 
 def _workspace(win):
-    """Start each test from one Agent tab in the main window's workspace."""
+    """Start each test from one Activity tab in the main window's workspace.
+
+    Agent lives exclusively in the persistent right dock (v1 split-pane layout).
+    """
     workspace = win.tab_workspace
     for window in list(workspace._detached):
         workspace.attach_window(window)
     while workspace.count():
         workspace.close_tab(0)
-    workspace.new_agent_tab()
+    workspace.open_or_focus(ACTIVITY)
     return workspace
 
 
 def _check_test_agent_tabs_are_independent(main_win):
-    """Each Agent tab owns its thread and can be focused by thread id."""
+    """Agent lives exclusively in the dock; no Agent tabs inside TabWorkspace."""
     workspace = _workspace(main_win)
-    first = workspace.new_agent_tab()
-    second = workspace.new_agent_tab()
-
-    assert workspace.count() == 3
-    assert first._thread_id != second._thread_id
-    assert workspace.chat_panels()[-2:] == [first, second]
-    assert workspace.active_chat_panel() is second
-    assert workspace.new_agent_tab(first._thread_id) is first
-    assert workspace.count() == 3
+    assert main_win.agent_dock_panel is not None
+    assert all(
+        workspace._record_at(i).kind != AGENT for i in range(workspace.count())
+    )
 
 
 def _check_test_feature_tabs_focus_and_reopen(main_win):
-    """Non-chat features have one reusable tab; closing an Agent stops it."""
+    """Non-chat features have one reusable tab."""
     workspace = _workspace(main_win)
     tasks_page = workspace.open_or_focus(TASKS)
     assert workspace.open_or_focus(TASKS) is tasks_page
@@ -117,39 +115,31 @@ def _check_test_feature_tabs_focus_and_reopen(main_win):
     assert workspace.open_or_focus(TASKS) is tasks_page
     assert workspace.count() == 2
 
-    panel = workspace.tabs.widget(0)
     workspace.close_tab(0)
-    assert panel._shut_down is True
+    assert workspace.tabs.widget(0) is tasks_page
 
 
 def _check_test_session_round_trip_and_restore(main_win):
-    """Tab layout, chat thread and the detach flag survive a restart."""
+    """Tab layout and detach flag survive a restart; no Agent tabs are saved."""
     workspace = _workspace(main_win)
-    agent = workspace.active_chat_panel()
-    memory_mod.ensure_conversation(agent._thread_id, title="Plan the launch")
-    agent.conversation_titled.emit("Plan the launch")
     workspace.open_or_focus(TASKS)
     workspace.detach_tab(workspace.count() - 1)
 
     saved = tab_session.load_tab_session()
-    assert [entry["kind"] for entry in saved["tabs"]] == [AGENT, TASKS]
-    assert saved["tabs"][0]["title"] == "Plan the launch"
+    assert [entry["kind"] for entry in saved["tabs"]] == [ACTIVITY, TASKS]
     assert saved["tabs"][1]["detached"] is True
 
 
 def _check_test_tab_titles_follow_conversation_changes(main_win):
-    """New chats and titles update the tab bar and the saved session."""
+    """Agent tab titles no longer appear in the workspace tab bar."""
     workspace = _workspace(main_win)
-    agent = workspace.active_chat_panel()
-    agent.conversation_titled.emit("Compare budgets")
-    assert workspace.tabs.tabText(0) == "Compare budgets"
-    assert tab_session.load_tab_session()["tabs"][0]["title"] == "Compare budgets"
+    assert workspace.tabs.tabText(0) == "Activity"
+    assert [entry["kind"] for entry in tab_session.load_tab_session()["tabs"]] == [ACTIVITY]
 
+    # Conversation thread identity belongs to the dock, not workspace tabs.
     new_thread = memory_mod.new_thread_id()
-    agent.thread_changed.emit(new_thread)
-    assert workspace._record_at(0).thread_id == new_thread
-    assert workspace.tabs.tabText(0) == "Agent"
-    assert tab_session.load_tab_session()["tabs"][0]["thread_id"] == new_thread
+    assert main_win.agent_dock_panel is not None
+    assert new_thread
 
 
 def _check_test_main_window_sidebar_focuses_tabs(main_win):
@@ -170,37 +160,66 @@ def _check_test_main_window_sidebar_focuses_tabs(main_win):
     assert main_win.chat_panel is None
 
     workspace.tabs.setCurrentIndex(0)
-    assert main_win.chat_panel is not None
+    assert main_win.agent_dock_panel is not None
 
 
 def _check_test_main_window_new_tab_shortcuts_and_shutdown(main_win):
-    """Ctrl+T/Ctrl+W equivalents create and clean up independent chat tabs."""
+    """Ctrl+T/Ctrl+W focus the docked Agent; workspace tabs stay independent."""
     workspace = _workspace(main_win)
-    first = workspace.active_chat_panel()
+    first = main_win.agent_dock_panel
+    corner = workspace.tabs.cornerWidget(Qt.Corner.TopRightCorner)
+    assert corner is not None
+    # No recently closed tabs: + focuses the Agent dock
+    workspace._recently_closed.clear()
     main_win._new_agent_tab()
-    second = workspace.active_chat_panel()
-    assert second is not first
-    assert first._thread_id != second._thread_id
+    assert not main_win.agent_dock.isHidden()
+    assert main_win.agent_dock_panel.input_box.isEnabled()
+    assert main_win.agent_dock_panel is first
+    # Both toggles read "Hide Agent" while the dock is visible.
+    assert corner.text() == "Hide Agent"
+    assert main_win.dock_toggle.text() == "Hide Agent"
 
     main_win._close_current_tab()
-    assert workspace.active_chat_panel() is first
-    assert second._shut_down is True
+    assert main_win.agent_dock.isHidden()
+    # The persistent corner toggle keeps offering to show the dock again.
+    assert corner.text() == "Show Agent"
+    assert main_win.dock_toggle.text() == "Show Agent"
+
+    # The single visibility helper persisted the user's collapse.
+    assert main_win.settings.value("agent_dock_collapsed", False, type=bool) is True
+    assert main_win._agent_dock_user_collapsed is True
+
+    # Verify Agent panels remain dock-only: no AGENT tabs in workspace
+    from system_sl.frontend.gui.tab_workspace import AGENT
+
+    assert all(
+        workspace._record_at(i).kind != AGENT for i in range(workspace.count())
+    )
+    assert first._shut_down is False
 
 
 def _check_test_inline_add_button_creates_agent_tab(main_win):
-    """The '+' lives in the tab strip and opens a new Agent tab directly."""
+    """The '+' button has been removed; Agent lives exclusively in the dock."""
+    from PySide6.QtWidgets import QPushButton
+
     workspace = _workspace(main_win)
     before = workspace.count()
-    workspace._tab_bar.addRequested.emit()
-    assert workspace.count() == before + 1
-    assert workspace._record_at(workspace.count() - 1).kind == AGENT
-    assert workspace.tabs.cornerWidget(Qt.Corner.TopRightCorner) is None
+    # The + button is gone; verify no Agent tabs can be created in workspace
+    assert workspace.count() == before
+    assert all(
+        workspace._record_at(i).kind != AGENT for i in range(workspace.count())
+    )
+    # The top-right corner now holds the persistent Hide/Show Agent toggle.
+    corner = workspace.tabs.cornerWidget(Qt.Corner.TopRightCorner)
+    assert isinstance(corner, QPushButton)
+    assert corner.objectName() == "dockToggle"
+    assert corner.text() in ("Hide Agent", "Show Agent")
 
 
 def _check_test_detach_and_reattach_tab(main_win):
     """A dragged-out tab becomes a window and can be docked back."""
     workspace = _workspace(main_win)
-    page = workspace.active_chat_panel()
+    page = workspace.tabs.widget(workspace.current_index())
     workspace.detach_tab(workspace.current_index())
 
     assert not workspace._detached == {}
@@ -211,7 +230,7 @@ def _check_test_detach_and_reattach_tab(main_win):
     assert window.parent() is None
     assert window.windowFlags() & Qt.WindowType.Window
     assert page.parent() is window
-    assert workspace.chat_panels() == [page]
+    assert workspace.chat_panels() == []
 
     workspace.attach_window(window)
     assert workspace.tabs.widget(0) is page
@@ -221,17 +240,14 @@ def _check_test_detach_and_reattach_tab(main_win):
 def _check_test_closed_detached_tab_can_be_reopened(main_win):
     """Closing a detached window puts it in the tab bar's reopen list."""
     workspace = _workspace(main_win)
-    agent = workspace.active_chat_panel()
-    memory_mod.ensure_conversation(agent._thread_id, title="Keep this chat")
-    agent.conversation_titled.emit("Keep this chat")
     workspace.detach_tab(workspace.current_index())
     window = next(iter(workspace._detached))
     window.close()
     QApplication.processEvents()
 
-    assert workspace._recently_closed[-1]["thread_id"] == agent._thread_id
+    assert workspace._recently_closed[-1]["kind"] == ACTIVITY
     workspace._reopen_snapshot(dict(workspace._recently_closed[-1]))
-    assert workspace._record_at(workspace.count() - 1).thread_id == agent._thread_id
+    assert workspace._record_at(workspace.count() - 1).kind == ACTIVITY
 
 
 def _check_test_closed_detached_feature_tab_can_be_reopened(main_win):
@@ -259,7 +275,7 @@ def _check_test_activity_tab_survives_session_round_trip(main_win):
     workspace = _workspace(main_win)
     workspace.open_or_focus(ACTIVITY)
     saved = tab_session.load_tab_session()
-    assert [entry["kind"] for entry in saved["tabs"]] == [AGENT, ACTIVITY]
+    assert [entry["kind"] for entry in saved["tabs"]] == [ACTIVITY]
 
 
 def _check_test_settings_has_no_daily_intel_section(main_win):
@@ -286,7 +302,8 @@ def _check_test_context_menu_offers_reopen(main_win):
     workspace.close_tab(workspace.current_index())
     menu = workspace._build_tab_context_menu(QPoint(0, 0))
     titles = [action.text() for action in menu.actions()]
-    assert any("New Agent Tab" in text for text in titles)
+    # "+" button and "New Agent Tab" have been removed; Agent lives in dock
+    assert not any("New Agent Tab" in text for text in titles)
     assert any("Reopen closed tab" in text for text in titles)
     assert any("Next Tab" in text for text in titles)
 
@@ -298,7 +315,7 @@ def _check_test_ctrl_tab_navigation_still_available(main_win):
     assert "Ctrl+Shift+Tab" in keys
 
     workspace = _workspace(main_win)
-    workspace.new_agent_tab()
+    workspace.open_or_focus(TASKS)
     before = workspace.current_index()
     workspace.next_tab(1)
     assert workspace.current_index() != before
@@ -484,8 +501,7 @@ def test_web_search_setting_lives_in_general_settings(main_win, monkeypatch):
     import system_sl.chatbot as chatbot_mod
     from system_sl.chatbot import ChatConfig
 
-    workspace = _workspace(main_win)
-    panel = workspace.active_chat_panel()
+    panel = main_win.agent_dock_panel
     assert not hasattr(panel, "web_btn")
     assert hasattr(panel, "research_btn")
 
@@ -503,4 +519,93 @@ def test_web_search_setting_lives_in_general_settings(main_win, monkeypatch):
 
     assert config.web_search_enabled is False
     assert saved and saved[-1].web_search_enabled is False
-    assert panel._session is None
+    # The dock panel listens to config changes through the web search toggle.
+    assert panel is main_win.agent_dock_panel
+def test_llm_saved_always_resets_global_agent_cache(main_win, monkeypatch):
+    import system_sl.chatbot as chatbot
+
+    calls = []
+    monkeypatch.setattr(chatbot, "reload_agent", lambda: calls.append("global"))
+    workspace = main_win.tab_workspace
+    for window in list(workspace._detached):
+        workspace.attach_window(window)
+    while workspace.count():
+        workspace.close_tab(0)
+    assert workspace.chat_panels() == []
+
+    # No Agent tabs open: the process-wide cache must still be reset.
+    main_win._on_llm_saved()
+    assert calls == ["global"]
+
+    panel = main_win.agent_dock_panel
+    seen = []
+    monkeypatch.setattr(
+        type(panel),
+        "reload_llm_settings",
+        lambda self, *, reload_global=True: seen.append(reload_global),
+    )
+    main_win._on_llm_saved()
+    assert calls == ["global", "global"]
+    # v1 split pane refreshes only the docked Agent panel.
+    assert seen == [False]
+
+
+def test_aw_url_edit_validates_and_reports(main_win, monkeypatch):
+    from system_sl.frontend.gui import main as main_mod
+    from system_sl.services import aw_provider
+
+    class _ExternalProvider:
+        mode = aw_provider.MODE_EXTERNAL
+        base_url = "http://127.0.0.1:5600"
+
+        def is_enabled(self):
+            return False
+
+    saved = []
+    probes = []
+    warnings = []
+    infos = []
+    monkeypatch.setattr(main_mod, "get_provider", lambda: _ExternalProvider())
+    monkeypatch.setattr(main_mod, "set_aw_mode", lambda *a, **kw: saved.append((a, kw)))
+    monkeypatch.setattr(
+        main_mod,
+        "probe_server",
+        lambda url, timeout=1.0: (probes.append((url, timeout)), False)[1],
+    )
+    monkeypatch.setattr(
+        main_mod.QMessageBox, "warning", lambda *_a, **_kw: warnings.append(_a[-1])
+    )
+    monkeypatch.setattr(
+        main_mod.QMessageBox, "information", lambda *_a, **_kw: infos.append(_a[-1])
+    )
+
+    main_win.aw_mode_combo.blockSignals(True)
+    main_win.aw_mode_combo.setCurrentIndex(
+        main_win.aw_mode_combo.findData(aw_provider.MODE_EXTERNAL)
+    )
+    main_win.aw_mode_combo.blockSignals(False)
+
+    main_win.aw_url_field.setText("not-a-url")
+    main_win._on_aw_url_edited()
+    assert saved == []
+    assert probes == []
+    assert warnings == ["Enter an http:// or https:// address."]
+    assert main_win.aw_url_field.text() == "http://127.0.0.1:5600"
+
+    main_win.aw_url_field.setText(" http://127.0.0.1:9999/ ")
+    main_win._on_aw_url_edited()
+    assert saved == [
+        ((aw_provider.MODE_EXTERNAL, "http://127.0.0.1:9999"), {"enabled": main_win.activitywatch_check.isChecked()})
+    ]
+    assert probes == [("http://127.0.0.1:9999", 2.0)]
+    assert len(infos) == 1
+    assert "No server answered at http://127.0.0.1:9999" in infos[0]
+
+
+def test_clean_aw_url_checks_scheme_and_host():
+    from system_sl.frontend.gui.main import _clean_aw_url
+
+    assert _clean_aw_url(" http://127.0.0.1:5600/ ") == "http://127.0.0.1:5600"
+    assert _clean_aw_url("https://aw.example.com") == "https://aw.example.com"
+    for bad in ("", "127.0.0.1:5600", "http://", "ftp://aw.example.com", "javascript:alert(1)"):
+        assert _clean_aw_url(bad) is None

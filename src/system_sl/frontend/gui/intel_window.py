@@ -891,9 +891,18 @@ class DailyIntelWindow(QWidget):
         self.progress.setVisible(False)
         root.addWidget(self.progress)
 
+        self.state_card = QFrame()
+        self.state_card.setObjectName("intelStateCard")
+        state_card_layout = QVBoxLayout(self.state_card)
+        state_card_layout.setContentsMargins(24, 28, 24, 28)
+        state_card_layout.setSpacing(12)
+        state_card_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
         self.state_label = _label("", "intelState")
+        self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.state_label.setWordWrap(True)
         self.state_label.setVisible(False)
-        root.addWidget(self.state_label)
+        state_card_layout.addWidget(self.state_label)
 
         self.state_actions = QWidget()
         state_layout = QHBoxLayout(self.state_actions)
@@ -904,19 +913,23 @@ class DailyIntelWindow(QWidget):
         self.retry_button.setIcon(get_icon("refresh"))
         self.retry_button.clicked.connect(self._manual_refresh)
         self.enable_button = QPushButton("Enable Daily Intel")
-        self.enable_button.setObjectName("intelAction")
+        self.enable_button.setObjectName("intelEnablePrimary")
+        self.enable_button.setIcon(get_icon("success"))
+        self.enable_button.setCursor(Qt.PointingHandCursor)
         self.enable_button.setIcon(get_icon("success"))
         self.enable_button.clicked.connect(self._enable_daily_intel)
         self.state_preferences_button = QPushButton(_button_text("Sources & Topics"))
         self.state_preferences_button.setObjectName("intelAction")
         self.state_preferences_button.setIcon(get_icon("settings"))
         self.state_preferences_button.clicked.connect(self._open_preferences)
+        state_layout.addStretch(1)
         state_layout.addWidget(self.retry_button)
         state_layout.addWidget(self.enable_button)
         state_layout.addWidget(self.state_preferences_button)
         state_layout.addStretch(1)
         self.state_actions.setVisible(False)
-        root.addWidget(self.state_actions)
+        state_card_layout.addWidget(self.state_actions)
+        root.addWidget(self.state_card)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -1183,16 +1196,34 @@ class DailyIntelWindow(QWidget):
             if widget is not None:
                 widget.deleteLater()
         self._topic_buttons = {}
+        self._topic_order = list(TOPICS)
         preferred = set(self.service.get_config().get("preferred_topics", []))
-        for index, topic in enumerate(TOPICS):
+        for topic in self._topic_order:
             button = QPushButton(_button_text(topic))
             button.setObjectName("intelChip")
             button.setCheckable(True)
             button.setChecked(topic in preferred)
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda checked, name=topic: self._on_topic_toggled(name, checked))
             self._topic_buttons[topic] = button
-            self.topic_grid.addWidget(button, index // 4, index % 4)
+        self._relayout_topics()
+
+    def _relayout_topics(self) -> None:
+        """Wrap compact topic pills according to the available width."""
+        buttons = getattr(self, "_topic_buttons", {})
+        order = getattr(self, "_topic_order", ())
+        if not buttons:
+            return
+        columns = max(2, min(7, self.width() // 115))
+        for index, topic in enumerate(order):
+            button = buttons.get(topic)
+            if button is not None:
+                self.topic_grid.addWidget(button, index // columns, index % columns)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._relayout_topics()
 
     def _on_topic_toggled(self, topic: str, checked: bool) -> None:
         config = self.service.get_config()

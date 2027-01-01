@@ -335,18 +335,20 @@ def test_tab_workspace_retains_surviving_agent_and_deduplicates_shutdown():
         return FakeAgent(thread_id) if kind == AGENT else FakePage()
 
     ws = TabWorkspace(factory)
-    agent = ws.new_agent_tab("t1", "Chat")
+    # Agent tabs are forbidden in TabWorkspace (dock-only); detach a feature tab instead.
+    assert ws.new_agent_tab("t1", "Chat") is None
+    agent = ws.open_or_focus(TASKS)
     ws.detach_tab(ws._index_of_widget(agent))
     window = next(iter(ws._detached))
     window.close()
     QApplication.processEvents()
 
-    assert agent in ws._retired_widgets
+    # Shared feature page survives closing its detached window; shutdown runs once.
     assert agent.parent() is ws.tabs
     assert not agent.isVisible()
 
-    # Shared feature page appears in both _pages and tab records; shutdown runs once.
     page = ws.open_or_focus(TASKS)
+    assert page is agent
     ws.shutdown_all()
     assert page.shutdown_calls == 1
 
