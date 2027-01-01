@@ -44,8 +44,9 @@ log = logging.getLogger(__name__)
 mark_task_completed = None
 
 
-_CARD_WIDTH = 360
-_MAX_CARD_HEIGHT = 360
+_CARD_WIDTH = 760
+_CARD_MIN_WIDTH = 280
+_MAX_CARD_HEIGHT = 640
 
 _FLOATING_FLAGS = (
     Qt.WindowType.FramelessWindowHint
@@ -167,16 +168,28 @@ class SystemNotification(QWidget):
             return None
         return screen.availableGeometry()
 
+    def _target_width(self, bounds: QRect | None) -> int:
+        """Card width capped to the available bounds (host rect or screen)."""
+        if bounds is None:
+            return _CARD_WIDTH
+        return max(_CARD_MIN_WIDTH, min(_CARD_WIDTH, bounds.width() - 32))
+
     def _center_window(self) -> None:
         """Center mathematically inside the host window or the active screen."""
-        self.setFixedWidth(_CARD_WIDTH)
-        hint_h = min(_MAX_CARD_HEIGHT, max(120, self.sizeHint().height()))
-        self.resize(_CARD_WIDTH, hint_h)
-
         if self._in_app_mode and self._host is not None:
             bounds = self._host.rect()
         else:
             bounds = self._active_screen_bounds()
+
+        width = self._target_width(bounds)
+        self.setFixedWidth(width)
+        # Keep the centred header box proportional on narrow cards.
+        header = getattr(self, "header_frame", None)
+        if header is not None:
+            header.setFixedWidth(max(180, min(420, width - 80)))
+        hint_h = min(_MAX_CARD_HEIGHT, max(120, self.sizeHint().height()))
+        self.resize(width, hint_h)
+
         if bounds is None:
             return
         pos = compute_center_position(self.width(), self.height(), bounds)
@@ -190,24 +203,32 @@ class SystemNotification(QWidget):
         self.container = QFrame()
         self.container.setObjectName("systemWindow")
         self.container_layout = QVBoxLayout(self.container)
-        self.container_layout.setContentsMargins(12, 10, 12, 10)
-        self.container_layout.setSpacing(6)
+        self.container_layout.setContentsMargins(28, 24, 28, 20)
+        self.container_layout.setSpacing(12)
 
+        # Centred outlined title box (DISMISS lives at the bottom now).
         self.header_frame = QFrame()
-        self.header_frame.setObjectName("header")
+        self.header_frame.setObjectName("notifHeaderBox")
+        self.header_frame.setFixedWidth(420)
+        self.header_frame.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Maximum
+        )
         header_layout = QHBoxLayout(self.header_frame)
-        header_layout.setContentsMargins(8, 3, 4, 3)
+        header_layout.setContentsMargins(10, 10, 10, 10)
         header_layout.setSpacing(6)
         self.header_text = QLabel(tr("NOTIFICATION"))
         self.header_text.setObjectName("headerText")
+        self.header_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.header_text.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
         header_layout.addWidget(self.header_text)
-        header_layout.addStretch(1)
 
         self.dismiss_btn = QPushButton(tr("DISMISS"))
         self.dismiss_btn.setObjectName("dismissButton")
+        self.dismiss_btn.setMinimumWidth(220)
         self.dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dismiss_btn.clicked.connect(self.hide)
-        header_layout.addWidget(self.dismiss_btn)
 
         self.context_strip = QLabel("")
         self.context_strip.setObjectName("notifContext")
@@ -221,7 +242,7 @@ class SystemNotification(QWidget):
         self.content_area = QFrame()
         self.content_layout = QVBoxLayout(self.content_area)
         self.content_layout.setContentsMargins(0, 0, 0, 0)
-        self.content_layout.setSpacing(5)
+        self.content_layout.setSpacing(12)
 
         self._task_group = QButtonGroup(self)
         self._task_group.setExclusive(True)
@@ -237,7 +258,7 @@ class SystemNotification(QWidget):
         self.reason_label.setVisible(False)
 
         self.hint_label = QLabel(
-            tr("Select a task, then press C to complete it, or snooze it below")
+            tr("Select a task, then press C to mark it completed")
         )
         self.hint_label.setObjectName("notifHint")
         self.hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -246,15 +267,21 @@ class SystemNotification(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
         )
 
-        self.container_layout.addWidget(self.header_frame)
+        self.container_layout.addWidget(
+            self.header_frame, alignment=Qt.AlignmentFlag.AlignHCenter
+        )
         self.container_layout.addWidget(self.context_strip)
         self.container_layout.addWidget(self.content_area)
         self.container_layout.addWidget(self.reason_label)
         self.container_layout.addWidget(self.hint_label)
+        self.container_layout.addWidget(
+            self.dismiss_btn, alignment=Qt.AlignmentFlag.AlignHCenter
+        )
 
         button_layout = QHBoxLayout()
-        button_layout.setContentsMargins(0, 2, 0, 0)
+        button_layout.setContentsMargins(0, 0, 0, 0)
         button_layout.setSpacing(4)
+        button_layout.addStretch(1)
         self.snooze_1h_btn = QPushButton(tr("SNOOZE 1H"))
         self.snooze_1h_btn.setObjectName("snoozeButton")
         self.snooze_1h_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -275,6 +302,7 @@ class SystemNotification(QWidget):
         self.mute_btn.setToolTip(tr("Never remind about the selected task again (until you unmute it)"))
         self.mute_btn.clicked.connect(lambda: self._snooze_selected(indefinite=True))
         button_layout.addWidget(self.mute_btn)
+        button_layout.addStretch(1)
 
         self.container_layout.addLayout(button_layout)
         self.main_layout.addWidget(self.container)
@@ -306,7 +334,6 @@ class SystemNotification(QWidget):
         on_primary = tokens.get("sys_color_on_primary", "#04121a")
         text_main = tokens.get("sys_color_text_main", "#d6e7ff")
         text_secondary = tokens.get("sys_color_text_secondary", "#8fa3bf")
-        surface = tokens.get("sys_color_surface", "#0b0f1a")
         border = tokens.get("sys_color_border", "#243247")
 
         self.setStyleSheet(f"""
@@ -319,36 +346,36 @@ class SystemNotification(QWidget):
                 border: 1px solid {primary};
                 border-radius: 9px;
             }}
-            #header {{
-                border: none;
-                border-bottom: 1px solid {border};
+            #notifHeaderBox {{
+                border: 1px solid {primary};
+                border-radius: 2px;
                 background: transparent;
             }}
             #headerText {{
-                color: {primary};
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 2px;
+                color: {text_main};
+                font-size: 17px;
+                font-weight: 600;
+                letter-spacing: 5px;
             }}
             #notifContext {{
-                font-size: 10px;
+                font-size: 13px;
                 font-weight: 700;
                 color: {text_secondary};
             }}
             #notifReason {{
-                font-size: 10px;
+                font-size: 12px;
                 color: {text_secondary};
             }}
             #notifHint {{
-                font-size: 10px;
+                font-size: 12px;
                 color: {text_secondary};
             }}
             #snoozeButton {{
                 border: 1px solid {border};
                 color: {text_secondary};
-                background: {surface};
-                padding: 4px 6px;
-                font-size: 9px;
+                background: transparent;
+                padding: 5px 10px;
+                font-size: 10px;
                 font-weight: 700;
                 border-radius: 4px;
             }}
@@ -359,35 +386,38 @@ class SystemNotification(QWidget):
             #dismissButton {{
                 border: 1px solid {primary};
                 color: {primary};
-                background: {surface};
-                padding: 2px 8px;
-                font-size: 9px;
+                background: transparent;
+                padding: 10px 34px;
+                font-size: 13px;
                 font-weight: 700;
-                border-radius: 4px;
+                letter-spacing: 1px;
+                border-radius: 2px;
             }}
             #dismissButton:hover {{
                 background: {primary};
                 color: {on_primary};
             }}
             #taskRow {{
-                background: {surface};
+                background: transparent;
                 color: {text_main};
-                border: 1px solid {border};
-                border-radius: 4px;
-                padding: 6px 10px;
+                border: none;
+                padding: 12px 14px 5px 16px;
                 text-align: left;
-                font-size: 11px;
+                font-size: 15px;
                 font-weight: 600;
             }}
             #taskRow:hover {{
-                border-color: {primary};
+                color: {primary};
             }}
             #taskRow:checked {{
-                background: {bg};
                 color: {primary};
-                border-color: {primary};
+                font-weight: 700;
             }}
         """)
+        # Per-task inline styles (accent tint/border, chip colours) are baked
+        # from the tokens at build time; re-apply them on a theme change.
+        for row in getattr(self, "task_rows", []):
+            self._style_task_card(row, tokens)
 
     @staticmethod
     def _normalize_entry(item) -> tuple[str, str, dict]:
@@ -405,6 +435,10 @@ class SystemNotification(QWidget):
 
     def _on_selection_changed(self, _button, _checked: bool) -> None:
         row = self.selected_task()
+        # The tint/accent live on the card frame, so restyle every card
+        # whenever the exclusive selection moves.
+        for task_row in self.task_rows:
+            self._style_task_card(task_row)
         if row is None:
             self.reason_label.setText("")
             self.reason_label.setVisible(False)
@@ -419,15 +453,65 @@ class SystemNotification(QWidget):
         if self.isVisible():
             self._center_window()
 
+    @staticmethod
+    def _badge_color(kind: str, tokens: dict, is_dark: bool) -> str:
+        if kind == "core":
+            return "#4ade80" if is_dark else "#16a34a"
+        if kind in ("suggest", "warn"):
+            return "#f59e0b"
+        if kind == "alert":
+            return "#f87171" if is_dark else "#dc2626"
+        if kind == "goal":
+            return tokens.get("sys_color_primary", "#00d9ff")
+        return tokens.get("sys_color_text_secondary", "#8fa3bf")
+
+    def _style_task_card(self, row: QPushButton, tokens: dict | None = None) -> None:
+        """(Re)apply one task card's accent tint, left bar and chip colours."""
+        tokens = tokens or get_current_theme_tokens()
+        is_dark = self._is_dark_theme(tokens)
+        primary = tokens.get("sys_color_primary", "#00d9ff")
+        meta = getattr(row, "task_meta", None) or {}
+        quad = str(meta.get("quadrant") or "")
+        accent = quadrant_accent(quad, is_dark=is_dark) if quad else primary
+        checked = bool(row.isChecked())
+        c = QColor(accent)
+        if is_dark:
+            alpha = 0.16 if checked else 0.07
+        else:
+            alpha = 0.10 if checked else 0.05
+        tint = f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha:.2f})"
+
+        card = getattr(row, "card_widget", None)
+        if card is not None:
+            card.setStyleSheet(
+                f"QFrame#notifTaskCard {{ background: {tint}; border: none;"
+                f" border-left: 3px solid {accent}; }}"
+            )
+        meta_row = getattr(row, "meta_widget", None)
+        if meta_row is not None:
+            meta_row.setStyleSheet("background: transparent; border: none;")
+        for attr in ("rank_label", "quad_label"):
+            lbl = getattr(row, attr, None)
+            if lbl is not None:
+                lbl.setStyleSheet(
+                    f"font-size: 11px; font-weight: 700; color: {accent};"
+                    f" background: transparent; border: none;"
+                    + (" letter-spacing: 0.4px;" if attr == "quad_label" else "")
+                )
+        for chip, kind in getattr(row, "badge_labels", []):
+            col = self._badge_color(kind, tokens, is_dark)
+            chip.setStyleSheet(
+                f"font-size: 10px; font-weight: 600; color: {col};"
+                f" border: 1px solid {col}; border-radius: 3px; padding: 1px 5px;"
+                " background: transparent;"
+            )
+
     def _build_task_card(
         self, key: str, title: str, meta: dict, tokens: dict
     ) -> tuple[QFrame, QPushButton]:
-        is_dark = self._is_dark_theme(tokens)
-        primary = tokens.get("sys_color_primary", "#00d9ff")
-        text_secondary = tokens.get("sys_color_text_secondary", "#8fa3bf")
-        surface = tokens.get("sys_color_surface", "#0b0f1a")
         quad = str(meta.get("quadrant") or "")
-        accent = quadrant_accent(quad, is_dark=is_dark) if quad else primary
+        badges = compact_task_badges(meta)[:4]
+        rank = meta.get("rank")
 
         card = QFrame()
         card.setObjectName("notifTaskCard")
@@ -447,60 +531,41 @@ class SystemNotification(QWidget):
         row.task_title = title
         row.task_meta = meta
         row.card_widget = card
-        if quad:
-            c = QColor(accent)
-            tint = f"rgba({c.red()}, {c.green()}, {c.blue()}, {0.07 if is_dark else 0.05:.2f})"
-            row.setStyleSheet(
-                f"QPushButton#taskRow {{ border-left: 3px solid {accent}; background: {tint}; }}"
-                f"QPushButton#taskRow:checked {{ border-color: {accent}; color: {primary}; }}"
-            )
+        row.meta_widget = None
+        row.rank_label = None
+        row.quad_label = None
+        row.badge_labels = []
         card_layout.addWidget(row)
 
-        if quad or meta.get("goal_name") or meta.get("suggested_goal_name"):
+        if quad or badges or isinstance(rank, int):
             meta_row = QFrame()
             meta_layout = QHBoxLayout(meta_row)
-            meta_layout.setContentsMargins(8, 2, 6, 3)
-            meta_layout.setSpacing(4)
-            meta_row.setStyleSheet(f"background: {surface}; border: none;")
+            meta_layout.setContentsMargins(16, 2, 10, 10)
+            meta_layout.setSpacing(8)
+            row.meta_widget = meta_row
 
-            rank = meta.get("rank")
             if isinstance(rank, int):
                 rk_lbl = QLabel(f"#{rank}")
-                rk_lbl.setStyleSheet(
-                    f"font-size: 9px; font-weight: 700; color: {accent}; background: transparent;"
-                )
+                rk_lbl.setObjectName("notifRank")
+                row.rank_label = rk_lbl
                 meta_layout.addWidget(rk_lbl)
 
             if quad in QUADRANT_DISPLAY:
                 q_lbl = QLabel(QUADRANT_DISPLAY[quad]["short"])
-                q_lbl.setStyleSheet(
-                    f"font-size: 8px; font-weight: 700; letter-spacing: 0.4px;"
-                    f" color: {accent}; background: transparent;"
-                )
+                q_lbl.setObjectName("notifQuad")
+                row.quad_label = q_lbl
                 meta_layout.addWidget(q_lbl)
 
-            for label, kind in compact_task_badges(meta)[:3]:
-                if kind == "core":
-                    col = "#4ade80" if is_dark else "#16a34a"
-                elif kind in ("suggest", "warn"):
-                    col = "#f59e0b"
-                elif kind == "alert":
-                    col = "#f87171" if is_dark else "#dc2626"
-                elif kind == "goal":
-                    col = primary
-                else:
-                    col = text_secondary
+            for label, kind in badges:
                 chip = QLabel(label)
-                chip.setStyleSheet(
-                    f"font-size: 8px; font-weight: 600; color: {col};"
-                    f" border: 1px solid {col}; border-radius: 3px; padding: 0px 3px;"
-                    " background: transparent;"
-                )
+                chip.setObjectName("notifChip")
+                row.badge_labels.append((chip, kind))
                 meta_layout.addWidget(chip)
 
             meta_layout.addStretch(1)
             card_layout.addWidget(meta_row)
 
+        self._style_task_card(row, tokens)
         return card, row
 
     def display_message(
@@ -535,7 +600,7 @@ class SystemNotification(QWidget):
             ctx_color = CONTEXT_COLORS.get(ctx_name, "#22c55e")
             self.context_strip.setText(banner)
             self.context_strip.setStyleSheet(
-                f"font-size: 10px; font-weight: 700; color: {ctx_color};"
+                f"font-size: 13px; font-weight: 700; color: {ctx_color};"
             )
             self.context_strip.setVisible(True)
         else:
