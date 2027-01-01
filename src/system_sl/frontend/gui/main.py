@@ -1629,12 +1629,7 @@ class MainWindow(QMainWindow):
         self._revert_web_search_combo("ddgs")
         if cancelled or "cancel" in message.lower():
             self._set_searxng_status_text("SearXNG setup was cancelled.")
-            show_toast(
-                self,
-                "SearXNG setup was cancelled; DDGS remains selected.",
-                level="info",
-                title="SearXNG",
-            )
+            self.notify("SearXNG setup was cancelled; DDGS remains selected.")
         else:
             self._set_searxng_status_text(message)
             show_toast(self, message, level="error", title="SearXNG setup failed")
@@ -1738,6 +1733,7 @@ class MainWindow(QMainWindow):
                     logger.warning("could not clear %s", secret, exc_info=True)
 
         def _after_reset(_res=None) -> None:
+            self.notifications_check.setChecked(load_notifications_enabled())
             self.activitywatch_check.setChecked(get_provider().is_enabled())
             self.auto_update_check.setChecked(load_auto_update_preference())
             self.google_sync_toggle.setChecked(False)
@@ -1747,17 +1743,15 @@ class MainWindow(QMainWindow):
             if hasattr(self, "web_search_combo"):
                 self._revert_web_search_combo("ddgs")
                 self._set_searxng_status_text("", visible=False)
-            show_toast(
-                self,
-                tr("Settings reset to defaults. Restart to apply theme and chat changes."),
-                level="success",
-                title=tr("Settings reset"),
-                duration_ms=5000,
+            self.notify(
+                tr(
+                    "Settings reset to defaults. Restart the app to apply "
+                    "theme and chat provider changes."
+                ),
+                duration_ms=3500,
             )
 
         run_in_background(_cleanup_files_and_secrets, on_result=_after_reset)
-
-    def open_settings(
         self, tab: int = SettingsPane.GENERAL_TAB, *, preset_key: str | None = None
     ) -> None:
         """Focus the Settings tab (and optionally the LLM page within it)."""
@@ -2525,10 +2519,9 @@ class MainWindow(QMainWindow):
         else:
             text = f"Imported {imported} task(s) from Google Tasks."
             if skipped:
-                text += f" {skipped} already in your quest list were skipped."
-        show_toast(self, text, level="success", title="Google Sync")
+                text += f"\n{skipped} already in your quest list were skipped."
+        self.notify(text, duration_ms=3000)
 
-    def _on_google_sync_failed(self, error: str):
         if self._sync_cancel.is_set():
             return
         show_toast(self, error, level="warning", title="Google Sync Failed")
@@ -2538,6 +2531,21 @@ class MainWindow(QMainWindow):
         self._set_sidebar_button_label(self.google_button, "Google")
         self._sync_worker = None
         self._sync_thread = None
+
+    def change_notification_sound(self):
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Notification Sound",
+            str(default_sounds_dir()),
+            "Audio Files (*.wav *.mp3)",
+        )
+        if file_path:
+            try:
+                set_sound_setting(file_path)
+                play_sound(file_path)
+                self.notify("Notification sound updated")
+            except Exception as e:
+                QMessageBox.warning(self, "Error", f"Failed to set sound:\n{str(e)}")
 
     def install_desktop_shortcut(self):
         """Move the AppImage to ~/Applications and add a menu entry in the background."""
@@ -2623,6 +2631,7 @@ class MainWindow(QMainWindow):
         next_mode = order[(order.index(current) + 1) % len(order)] if current in order else order[0]
         self.theme_manager.set_mode(next_mode, persist=True)
         self._sync_theme_mode_controls(next_mode)
+        self.notify(f"Theme: {THEME_MODE_LABELS.get(next_mode, next_mode)}")
 
     def _sync_sidebar_active(self, _index: int = -1) -> None:
         """Highlight the sidebar pill matching the active feature tab."""
