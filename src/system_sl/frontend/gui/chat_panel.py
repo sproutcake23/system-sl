@@ -64,8 +64,12 @@ core_remove_goal = None
 core_update_goal = None
 load_goals = None
 
-from system_sl.frontend.gui.theme import get_current_theme_tokens
-from system_sl.frontend.gui.toast import show_toast
+from system_sl.frontend.gui.theme import (
+    get_chip_stylesheet,
+    get_current_theme_tokens,
+    get_reasoning_stylesheet,
+    get_usage_label_stylesheet,
+)
 from system_sl.frontend.gui.icons import get_icon
 from system_sl.services.background_tasks import get_background_task_manager
 from system_sl.utils.i18n import tr
@@ -1765,6 +1769,7 @@ class ChatPanel(QWidget):
         # Only shown while a reasoning model is thinking; cleared as soon as
         # real answer text starts arriving.
         self.reasoning_view = QTextEdit()
+        self.reasoning_view.setObjectName("reasoningView")
         self.reasoning_view.setReadOnly(True)
         self.reasoning_view.setVisible(False)
         self.reasoning_view.setMaximumHeight(96)
@@ -3162,25 +3167,9 @@ class ChatPanel(QWidget):
 
     def _create_attachment_chip(self, path: Path) -> QWidget:
         """Create a chip widget for an attached file."""
-        tokens = get_current_theme_tokens()
-        chip_background = tokens.get("sys_color_surface_raised", "#1a1f28")
-        chip_hover = tokens.get("sys_color_primary_dim", "rgba(0, 217, 255, 0.08)")
-        chip_text = tokens.get("sys_color_text_main", "#edf0f5")
-        alert = tokens.get("sys_color_alert", "#f87171")
-
         chip = QFrame()
         chip.setObjectName("attachmentChip")
         chip.setFrameShape(QFrame.StyledPanel)
-        chip.setStyleSheet(f"""
-            QFrame#attachmentChip {{
-                background-color: {chip_background};
-                border-radius: 12px;
-                padding: 2px 8px;
-            }}
-            QFrame#attachmentChip:hover {{
-                background-color: {chip_hover};
-            }}
-        """)
         layout = QHBoxLayout(chip)
         layout.setContentsMargins(8, 2, 4, 2)
         layout.setSpacing(4)
@@ -3192,23 +3181,14 @@ class ChatPanel(QWidget):
         else:
             size_str = f"{size_kb:.0f} KB"
         label = QLabel(f"{path.name} ({size_str})")
-        label.setStyleSheet(f"color: {chip_text}; font-size: 11px;")
+        label.setObjectName("chipText")
         layout.addWidget(label)
 
         # Remove button
         remove_btn = QPushButton()
+        remove_btn.setObjectName("chipRemove")
         remove_btn.setIcon(get_icon("remove", role="sys_color_text_secondary", size=14))
         remove_btn.setFixedSize(18, 18)
-        remove_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: 9px;
-            }}
-            QPushButton:hover {{
-                background: {alert};
-            }}
-        """)
         remove_btn.setToolTip("Remove attachment")
         remove_btn.setAccessibleName("Remove attachment")
         remove_btn.setAccessibleDescription(f"Remove the attached file {path.name}")
@@ -3381,49 +3361,23 @@ class ChatPanel(QWidget):
 
     def _create_quote_chip(self, quote) -> QWidget:
         """Create a preview chip for one quoted excerpt."""
-        tokens = get_current_theme_tokens()
-        chip_background = tokens.get("sys_color_surface_raised", "#1a1f28")
-        chip_hover = tokens.get("sys_color_primary_dim", "rgba(0, 217, 255, 0.08)")
-        chip_text = tokens.get("sys_color_text_main", "#edf0f5")
-        alert = tokens.get("sys_color_alert", "#f87171")
-
         chip = QFrame()
         chip.setObjectName("quoteChip")
         chip.setFrameShape(QFrame.StyledPanel)
-        chip.setStyleSheet(f"""
-            QFrame#quoteChip {{
-                background-color: {chip_background};
-                border-radius: 12px;
-                border-left: 3px solid {tokens.get("sys_color_primary", "#5b9bf8")};
-                padding: 2px 8px;
-            }}
-            QFrame#quoteChip:hover {{
-                background-color: {chip_hover};
-            }}
-        """)
         layout = QHBoxLayout(chip)
         layout.setContentsMargins(8, 2, 4, 2)
         layout.setSpacing(4)
 
         preview = f'↩ {quote.label}: “{_truncate_preview(quote.text)}”'
         label = QLabel(preview)
-        label.setStyleSheet(f"color: {chip_text}; font-size: 11px;")
+        label.setObjectName("chipText")
         label.setToolTip(quote.text)
         layout.addWidget(label)
 
         remove_btn = QPushButton()
+        remove_btn.setObjectName("chipRemove")
         remove_btn.setIcon(get_icon("remove", role="sys_color_text_secondary", size=14))
         remove_btn.setFixedSize(18, 18)
-        remove_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: 9px;
-            }}
-            QPushButton:hover {{
-                background: {alert};
-            }}
-        """)
         remove_btn.setToolTip("Remove this quote")
         remove_btn.setAccessibleName("Remove quote")
         remove_btn.setAccessibleDescription("Remove this quoted excerpt from the message")
@@ -3582,13 +3536,11 @@ class ChatPanel(QWidget):
                     dialog.refresh_theme(tokens)
         self._dots_bright = tokens.get("sys_color_primary", "#5b9bf8")
         self._dots_dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
-        if self.reasoning_view.isVisible():
-            dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
-            self.reasoning_view.setStyleSheet(
-                f"QTextEdit {{ color: {dim}; font-style: italic;"
-                f" border: none; border-left: 2px solid {dim};"
-                f" background: transparent; padding-left: 6px; }}"
-            )
+        self.setStyleSheet(
+            get_chip_stylesheet(tokens)
+            + get_reasoning_stylesheet(tokens)
+            + get_usage_label_stylesheet(tokens)
+        )
 
     def _is_at_bottom(self, threshold: int = 48) -> bool:
         """Return True when the transcript is scrolled to (or near) the bottom.
@@ -4270,13 +4222,6 @@ class ChatPanel(QWidget):
         if self._reasoning_shown:
             return
         self._reasoning_shown = True
-        tokens = self._stream_tokens or self._get_live_tokens()
-        dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
-        self.reasoning_view.setStyleSheet(
-            f"QTextEdit {{ color: {dim}; font-style: italic;"
-            f" border: none; border-left: 2px solid {dim};"
-            f" background: transparent; padding-left: 6px; }}"
-        )
         self.reasoning_view.setVisible(True)
 
     def _on_reasoning(self, delta: str) -> None:
