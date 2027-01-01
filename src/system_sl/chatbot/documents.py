@@ -408,6 +408,15 @@ def extract_document(path: str | Path) -> DocumentText:
     """
     p = Path(path).expanduser().resolve()
 
+    # ActivityWatch data is private by design. A text export, a copied JSON
+    # file or the database itself must never become a model attachment.
+    from system_sl.utils.private_paths import is_activity_path
+
+    if is_activity_path(p):
+        raise ExtractionError(
+            "ActivityWatch data is private and cannot be attached to a chat."
+        )
+
     if not p.exists():
         raise ValueError(f"File not found: {p}")
     if not p.is_file():

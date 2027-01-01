@@ -13,7 +13,7 @@ def install_desktop_entry() -> int:
     """Move the AppImage to ~/Applications and add a menu entry for it."""
     appimage_path = os.environ.get("APPIMAGE")
     if not appimage_path or not Path(appimage_path).is_file():
-        print("❌ This command only works when running from an AppImage.")
+        print("This command only works when running from an AppImage.")
         return 1
 
     from system_sl.utils.appimage_install import DESKTOP_FILE, install_appimage
@@ -21,8 +21,8 @@ def install_desktop_entry() -> int:
     try:
         installed = install_appimage(Path(appimage_path))
     except OSError as e:
-        print(f"❌ Failed to install the AppImage: {e}")
+        print(f"Failed to install the AppImage: {e}")
         return 1
-    print(f"✅ Installed to: {installed}")
+    print(f"Installed to: {installed}")
     print(f"   Menu entry: {DESKTOP_FILE}")
     return 0

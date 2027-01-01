@@ -33,13 +33,15 @@ import logging
 
 logger = logging.getLogger(__name__)
 import os
+import tempfile
+import threading
 from pathlib import Path
-from typing import Callable, Optional
-
-import keyring
-from cryptography.fernet import Fernet
+from typing import TYPE_CHECKING, Callable, Optional
 
 from system_sl.utils.paths import get_tasks_file_path
+
+if TYPE_CHECKING:
+    from cryptography.fernet import Fernet
 
 
 # All system-sl secrets share one keyring service name so they are grouped
@@ -57,6 +59,35 @@ _FALLBACK_FILE = Path(get_tasks_file_path(".secrets.enc"))
 # Callback for GUI notification when fallback is activated (set by main.py).
 _fallback_warning_callback: Optional[Callable[[], None]] = None
 _fallback_warned = False
+
+# ``keyring`` and ``cryptography`` are imported on first use. Merely importing
+# this module sits on the GUI start-up path (``config`` uses it), and both
+# packages pull in import machinery the window does not need until a secret is
+# actually read or written.
+_keyring_module = None
+
+
+def _keyring():
+    global _keyring_module
+    if _keyring_module is None:
+        import keyring as _keyring_module
+    return _keyring_module
+
+
+# ``_keyring_available()`` does a real set/get/delete round trip (tens of
+# milliseconds), and ``get_secret()`` calls it on every read. A backend does
+# not appear or disappear during one app run, so the result is cached. The
+# lock matters: start-up touches secrets from several threads at once, and
+# without it each racing thread ran its own probe -- on a locked keyring that
+# meant a burst of unlock prompts the user could not dismiss by cancelling
+# the first one.
+_keyring_ready: Optional[bool] = None
+_keyring_ready_lock = threading.Lock()
+
+# ``load_config()`` asks for the same secret from many call sites. Cache the
+# value until something writes or deletes it.
+_secret_cache: dict[str, Optional[str]] = {}
+_secret_cache_lock = threading.Lock()
 
 
 def register_fallback_warning_callback(callback: Callable[[], None]) -> None:
@@ -119,55 +150,94 @@ def _fernet_key() -> bytes:
     return base64.urlsafe_b64encode(digest)
 
 
-def _fallback_fernet() -> Fernet:
+def _fallback_fernet() -> "Fernet":
+    from cryptography.fernet import Fernet
+
     return Fernet(_fernet_key())
+
+
+_fallback_lock = threading.Lock()
 
 
 def _fallback_get(name: str) -> Optional[str]:
     try:
-        if not _FALLBACK_FILE.is_file():
-            return None
-        fernet = _fallback_fernet()
-        blob = _FALLBACK_FILE.read_bytes()
-        plaintext = fernet.decrypt(blob)
+        with _fallback_lock:
+            if not _FALLBACK_FILE.is_file():
+                return None
+            blob = _FALLBACK_FILE.read_bytes()
+        plaintext = _fallback_fernet().decrypt(blob)
         data = json.loads(plaintext.decode("utf-8"))
-        return data.get(name)
+        return data.get(name) if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def _read_fallback_data() -> dict:
+    """Read the decrypted fallback map (caller holds ``_fallback_lock``)."""
+    if not _FALLBACK_FILE.is_file():
+        return {}
+    try:
+        decrypted = _fallback_fernet().decrypt(_FALLBACK_FILE.read_bytes())
+        data = json.loads(decrypted.decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        logger.debug("could not read the encrypted fallback", exc_info=True)
+        return {}
+
+
+def _write_fallback_data(data: dict) -> None:
+    """Atomically write the encrypted fallback map (caller holds lock)."""
+    payload = _fallback_fernet().encrypt(json.dumps(data).encode("utf-8"))
+    parent = _FALLBACK_FILE.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    fd, staging = tempfile.mkstemp(
+        prefix=f".{_FALLBACK_FILE.name}.", suffix=".tmp", dir=str(parent)
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(staging, 0o600)
+        os.replace(staging, _FALLBACK_FILE)
+    except BaseException:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(staging)
+        except OSError:
+            pass
+        raise
 
 
 def _fallback_set(name: str, value: str) -> None:
     _notify_fallback_used()
     try:
-        fernet = _fallback_fernet()
-        data: dict = {}
-        if _FALLBACK_FILE.is_file():
-            try:
-                data = json.loads(
-                    _fallback_fernet().decrypt(_FALLBACK_FILE.read_bytes()).decode("utf-8")
-                )
-            except Exception:
-                logger.debug("could not read the encrypted fallback", exc_info=True)
-                data = {}
-        data[name] = value
-        _FALLBACK_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _FALLBACK_FILE.write_bytes(fernet.encrypt(json.dumps(data).encode("utf-8")))
-        _FALLBACK_FILE.chmod(0o600)
+        with _fallback_lock:
+            data = _read_fallback_data()
+            data[name] = value
+            _write_fallback_data(data)
     except Exception:
-        logger.debug("could not write the encrypted fallback", exc_info=True)
+        logger.error("could not write the encrypted fallback", exc_info=True)
+        raise
 
 
 def _fallback_delete(name: str) -> None:
     try:
-        if not _FALLBACK_FILE.is_file():
-            return
-        _notify_fallback_used()
-        fernet = _fallback_fernet()
-        data = json.loads(fernet.decrypt(_FALLBACK_FILE.read_bytes()).decode("utf-8"))
-        data.pop(name, None)
-        _FALLBACK_FILE.write_bytes(fernet.encrypt(json.dumps(data).encode("utf-8")))
+        with _fallback_lock:
+            if not _FALLBACK_FILE.is_file():
+                return
+            _notify_fallback_used()
+            data = _read_fallback_data()
+            data.pop(name, None)
+            _write_fallback_data(data)
     except Exception:
-        logger.debug("could not delete the encrypted fallback", exc_info=True)
+        logger.error("could not delete the encrypted fallback", exc_info=True)
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -180,10 +250,19 @@ def _keyring_available() -> bool:
 
     Unlike the naive check, this attempts a dummy write/read cycle to
     verify the backend works (some backends exist but fail at runtime,
-    e.g., headless DBus without a session bus).
+    e.g., headless DBus without a session bus). The result is memoized for
+    the process because the probe is deliberately expensive.
     """
+    if _keyring_ready is None:
+        with _keyring_ready_lock:
+            if _keyring_ready is None:
+                globals()["_keyring_ready"] = _probe_keyring()
+    return _keyring_ready
+
+
+def _probe_keyring() -> bool:
     try:
-        kr = keyring.get_keyring()
+        kr = _keyring().get_keyring()
         if kr is None:
             return False
         # Test with a throwaway entry.
@@ -199,6 +278,19 @@ def _keyring_available() -> bool:
         return got == test_value
     except Exception:
         return False
+
+
+def reset_secret_cache(name: Optional[str] = None) -> None:
+    """Forget memoized secrets (all of them, or one).
+
+    The keyring availability probe is kept: it reflects the session's backend,
+    not a value that can change when a secret is written.
+    """
+    with _secret_cache_lock:
+        if name is None:
+            _secret_cache.clear()
+        else:
+            _secret_cache.pop(name, None)
 
 
 # ---------------------------------------------------------------------------
@@ -229,18 +321,33 @@ def set_secret(name: str, value: str) -> None:
     _require_keyring_or_fail()
     try:
         if _keyring_available():
-            keyring.set_password(SERVICE_NAME, name, value)
+            _keyring().set_password(SERVICE_NAME, name, value)
+            reset_secret_cache(name)
             return
     except Exception:
         logger.debug("keyring write failed; using the fallback", exc_info=True)
     _fallback_set(name, value)
+    reset_secret_cache(name)
 
 
 def get_secret(name: str) -> Optional[str]:
     """Retrieve the secret ``name``, or ``None`` if not stored."""
+    if name in _secret_cache:
+        return _secret_cache[name]
+    # Fill under the lock (double-checked): concurrent first reads used to
+    # each hit the keyring -- and each prompt for unlock on a locked one.
+    with _secret_cache_lock:
+        if name in _secret_cache:
+            return _secret_cache[name]
+        value = _read_secret(name)
+        _secret_cache[name] = value
+        return value
+
+
+def _read_secret(name: str) -> Optional[str]:
     try:
         if _keyring_available():
-            value = keyring.get_password(SERVICE_NAME, name)
+            value = _keyring().get_password(SERVICE_NAME, name)
             if value is not None:
                 return value
     except Exception:
@@ -253,14 +360,15 @@ def delete_secret(name: str) -> None:
     try:
         if _keyring_available():
             try:
-                keyring.delete_password(SERVICE_NAME, name)
-            except keyring.errors.PasswordDeleteError:
+                _keyring().delete_password(SERVICE_NAME, name)
+            except _keyring().errors.PasswordDeleteError:
                 logger.debug("secret %s was not in the keyring", name)
     except Exception:
         logger.debug("keyring delete failed; using the fallback", exc_info=True)
     # Always clear the encrypted fallback too: get_secret falls back to it
     # when the keyring has nothing, so a copy left there would come back.
     _fallback_delete(name)
+    reset_secret_cache(name)
 
 
 def set_json_secret(name: str, data: dict) -> None:

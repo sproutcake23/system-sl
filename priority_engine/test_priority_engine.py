@@ -74,16 +74,19 @@ class ModelTests(unittest.TestCase):
 
 class ImportanceAndUrgencyTests(unittest.TestCase):
     def test_importance_floor(self):
-        self.assertAlmostEqual(importance(pt("a"), S), 0.3)                    # no goal
+        self.assertAlmostEqual(importance(pt("a"), S), 0.19)                   # no goal
         self.assertAlmostEqual(importance(pt("a", alignment=0.8), S), 0.8)
-        self.assertAlmostEqual(importance(pt("a", alignment=0.1), S), 0.3)     # weak link
+        self.assertAlmostEqual(importance(pt("a", alignment=0.1), S), 0.19)    # weak link
+        self.assertGreater(importance(pt("impact1", alignment=0.2), S), importance(pt("a"), S))
 
     def test_dated_urgency_curve(self):
         u = lambda days: urgency(pt("a", deadline=NOW + timedelta(days=days)), NOW, S)
         self.assertAlmostEqual(u(0), 1.0)
         self.assertAlmostEqual(u(2), 0.5)
         self.assertAlmostEqual(u(6), 0.25)
-        self.assertAlmostEqual(u(-3), 1.0)     # overdue
+        self.assertAlmostEqual(u(30), 0.10)    # floored at undated_urgency
+        self.assertGreater(u(-1), u(-5))       # recent overdue > stale overdue
+        self.assertLess(u(-3), 1.0)            # decays smoothly below 1.0
 
     def test_undated_urgency_is_flat_no_aging(self):
         old = pt("old", created=NOW - timedelta(days=200))
@@ -91,10 +94,16 @@ class ImportanceAndUrgencyTests(unittest.TestCase):
         self.assertAlmostEqual(urgency(old, NOW, S), 0.10)
         self.assertAlmostEqual(urgency(new, NOW, S), 0.10)
 
-    def test_stalled_goal_boosts_only_undated_tasks(self):
+    def test_stalled_goal_boosts_dated_and_undated_scaled_by_impact(self):
         self.assertAlmostEqual(urgency(pt("a", stalled=True), NOW, S), 0.50)
         dated = pt("b", stalled=True, deadline=NOW + timedelta(days=6))
-        self.assertAlmostEqual(urgency(dated, NOW, S), 0.25)   # unchanged
+        self.assertAlmostEqual(urgency(dated, NOW, S), 0.50)
+        impact1 = PriorityTask(id="i1", cognitive_weight="medium", created_at=NOW,
+                               alignment=0.2, goal_stalled=True, goal_impact=1)
+        impact5 = PriorityTask(id="i5", cognitive_weight="medium", created_at=NOW,
+                               alignment=1.0, goal_stalled=True, goal_impact=5)
+        self.assertAlmostEqual(urgency(impact1, NOW, S), 0.18)
+        self.assertAlmostEqual(urgency(impact5, NOW, S), 0.50)
 
     def test_undated_urgency_is_capped(self):
         big = PrioritySettings(stalled_goal_boost=0.9)
@@ -107,10 +116,10 @@ class ContextTests(unittest.TestCase):
                  pt("b", deadline=NOW + timedelta(hours=20))]
         self.assertEqual(detect_context(tasks, NOW, S), Context.PRESSURE)
 
-    def test_overdue_tasks_do_not_count_as_due_soon(self):
+    def test_overdue_tasks_trigger_pressure_instead_of_growth(self):
         tasks = [pt("a", deadline=NOW - timedelta(days=1)),
                  pt("b", deadline=NOW - timedelta(days=2))]
-        self.assertEqual(detect_context(tasks, NOW, S), Context.GROWTH)
+        self.assertEqual(detect_context(tasks, NOW, S), Context.PRESSURE)
 
     def test_three_overdue_is_recovery(self):
         # The old engine counted overdue as "due soon", so this was unreachable.
@@ -164,12 +173,12 @@ class FitAndQuadrantTests(unittest.TestCase):
 
 
 class RankingTests(unittest.TestCase):
-    def test_deadline_tier_beats_important_undated(self):
+    def test_continuous_score_replaces_hard_deadline_tier(self):
         tasks = [pt("goal", alignment=1.0),
                  pt("due", deadline=NOW + timedelta(hours=20))]   # goal-less, due in 20h
         r = rank_tasks(tasks, NOW, S)
-        self.assertEqual(ids(r), ["due", "goal"])
-        self.assertTrue(r.tasks[0].imminent)
+        self.assertEqual(ids(r), ["goal", "due"])
+        self.assertTrue(r.tasks[1].imminent)
 
     def test_important_undated_rises_immediately_in_growth(self):
         tasks = [pt("undated", alignment=0.8),
@@ -188,8 +197,8 @@ class RankingTests(unittest.TestCase):
         self.assertEqual(r.context, Context.PRESSURE)
         self.assertEqual(ids(r)[2:], ["dated", "undated"])   # flipped vs GROWTH
 
-    def test_stalled_goal_surfaces_undated_task_into_q1(self):
-        tasks = [pt("calm", alignment=0.8), pt("neglected", alignment=0.8, stalled=True)]
+    def test_stalled_goal_surfaces_impact5_task_into_q1_and_caps_flooding(self):
+        tasks = [pt("calm", alignment=1.0), pt("neglected", alignment=1.0, stalled=True)]
         r = rank_tasks(tasks, NOW, S)
         self.assertEqual(ids(r), ["neglected", "calm"])
         top = r.tasks[0]
@@ -198,10 +207,21 @@ class RankingTests(unittest.TestCase):
         self.assertEqual(r.tasks[1].quadrant, Quadrant.Q2)
         self.assertFalse(r.tasks[1].stalled_boost_applied)
 
-    def test_overdue_ties_break_by_how_overdue(self):
+        # Cap per goal (default 2) and total (default 3).
+        flood = [
+            PriorityTask(id=f"g{i}", cognitive_weight="medium", created_at=NOW,
+                         alignment=1.0 - i * 0.05, goal_stalled=True,
+                         goal_impact=5, goal_id="G1")
+            for i in range(4)
+        ]
+        fr = rank_tasks(flood, NOW, S)
+        boosted = [t.task_id for t in fr.tasks if t.stalled_boost_applied]
+        self.assertEqual(boosted, ["g0", "g1"])
+
+    def test_fresh_overdue_outranks_stale_overdue(self):
         tasks = [pt("recent", deadline=NOW - timedelta(hours=2)),
                  pt("ancient", deadline=NOW - timedelta(days=5))]
-        self.assertEqual(ids(rank_tasks(tasks, NOW, S)), ["ancient", "recent"])
+        self.assertEqual(ids(rank_tasks(tasks, NOW, S)), ["recent", "ancient"])
 
     def test_low_energy_prefers_light_task_and_expires(self):
         tasks = [pt("heavy", "heavy", alignment=0.8), pt("light", "light", alignment=0.7)]
@@ -215,12 +235,13 @@ class RankingTests(unittest.TestCase):
         self.assertFalse(expired.low_energy)
         self.assertEqual(ids(expired), ["heavy", "light"])
 
-    def test_low_energy_never_hides_an_imminent_deadline(self):
+    def test_low_energy_keeps_fit_one_for_imminent_deadline(self):
         tasks = [pt("due", "heavy", deadline=NOW + timedelta(hours=5)),
                  pt("easy", "light", alignment=1.0)]
         r = rank_tasks(tasks, NOW, S, low_energy_since=NOW)
-        self.assertEqual(ids(r)[0], "due")
-        self.assertAlmostEqual(r.tasks[0].do_now_score, r.tasks[0].priority)  # f stayed 1
+        due_row = next(t for t in r.tasks if t.task_id == "due")
+        self.assertTrue(due_row.imminent)
+        self.assertAlmostEqual(due_row.do_now_score, due_row.priority)  # f stayed 1
 
     def test_quadrants_ignore_energy_and_context(self):
         tasks = [pt("a", "heavy", alignment=0.8, stalled=True)]

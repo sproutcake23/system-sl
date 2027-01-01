@@ -174,33 +174,21 @@ def test_installing_wallust_later_starts_dynamic(manager, monkeypatch):
     assert probes == [1]
 
 
-def test_unknown_system_scheme_is_probed_off_the_gui_thread(manager, monkeypatch):
+def test_default_theme_is_fixed_and_does_not_follow_the_os(manager, monkeypatch):
     from system_sl.frontend.gui import theme_manager as tm
 
-    manager._mode = "system"
-    monkeypatch.setattr(tm, "qt_color_scheme", lambda: None)
+    expected = tm.get_tokens_for_mode("default")
     called = []
-    monkeypatch.setattr(tm, "get_tokens_for_mode", lambda mode: called.append(mode))
-    started = []
+    monkeypatch.setattr(
+        tm, "get_tokens_for_mode", lambda mode: (called.append(mode), expected)[1]
+    )
+    assert not hasattr(manager, "_scheme_timer")
+    assert not hasattr(tm, "_SchemeThread")
 
-    class FakeThread:
-        def __init__(self, parent):
-            self.tokensReady = self.finished = self
-
-        def connect(self, slot):
-            pass
-
-        def deleteLater(self):
-            pass
-
-        def start(self):
-            started.append(1)
-
-    monkeypatch.setattr(tm, "_SchemeThread", FakeThread)
-    manager._check_system_scheme()
-
-    assert called == []
-    assert started == [1]
+    manager.set_mode("default", persist=False)
+    assert called == ["default"]
+    assert manager.mode == "default"
+    assert manager.tokens == expected
 
 
 def test_chosen_wallpaper_is_used_without_detection(manager, tmp_path, monkeypatch):
@@ -230,6 +218,82 @@ def test_chosen_wallpaper_is_used_without_detection(manager, tmp_path, monkeypat
     manager.set_wallpaper_override(None)
     assert manager.wallpaper_override == ""
     assert probes == [1]
+
+
+def test_probe_requested_during_probe_runs_again(manager, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    manager._probe_running = True
+    manager._probe()
+    assert manager._probe_again
+
+    calls = []
+    monkeypatch.setattr(manager, "_probe", lambda: calls.append(1))
+    manager._on_state(None)
+    QApplication.instance().processEvents()
+
+    assert calls == [1]
+    assert not manager._probe_again
+
+
+def test_stale_extraction_does_not_override_a_newer_wallpaper(manager, monkeypatch):
+    from system_sl.frontend.gui import theme_manager as tm
+    from system_sl.utils.theme_gen import DEFAULT_TOKENS
+    from system_sl.utils.wallust_theme import ExtractionResult
+
+    monkeypatch.setattr(tm, "cached_tokens_for", lambda path: None)
+    monkeypatch.setattr(manager, "_start_extract", lambda state: None)
+    manager._on_state(_state("fp-new", "/walls/new.png"))
+    before = manager.tokens
+
+    manager._on_result(
+        "fp-old",
+        ExtractionResult(tokens=dict(DEFAULT_TOKENS, sys_color_surface="#111111")),
+    )
+
+    assert manager.tokens == before
+    assert manager._failed_fingerprint is None
+
+
+def test_cached_new_wallpaper_is_not_overwritten_by_inflight_extraction(
+    manager, monkeypatch
+):
+    from system_sl.frontend.gui import theme_manager as tm
+    from system_sl.utils.theme_gen import DEFAULT_TOKENS
+    from system_sl.utils.wallust_theme import ExtractionResult
+
+    cached = dict(DEFAULT_TOKENS, sys_color_surface="#222222")
+    monkeypatch.setattr(tm, "cached_tokens_for", lambda path: cached)
+    manager._extract_running = True
+
+    manager._on_state(_state("fp-new", "/walls/new.png"))
+    assert manager.tokens["sys_color_surface"] == "#222222"
+
+    manager._on_result(
+        "fp-old",
+        ExtractionResult(tokens=dict(DEFAULT_TOKENS, sys_color_surface="#111111")),
+    )
+
+    assert manager.tokens["sys_color_surface"] == "#222222"
+    assert not manager._extract_running
+
+
+def test_pending_wallpaper_is_extracted_after_a_stale_result(manager, monkeypatch):
+    from system_sl.frontend.gui import theme_manager as tm
+    from system_sl.utils.wallust_theme import ExtractionResult
+
+    monkeypatch.setattr(tm, "cached_tokens_for", lambda path: None)
+    started = []
+    monkeypatch.setattr(manager, "_start_extract", lambda state: started.append(state))
+    manager._extract_running = True
+    manager._on_state(_state("fp-b", "/walls/b.png"))
+    assert manager._pending_state is not None
+
+    manager._on_result("fp-a", ExtractionResult(tokens=None, error="old"))
+
+    assert [state.fingerprint for state in started] == ["fp-b"]
+    assert not manager._retry_timer.isActive()
+    assert manager._failed_fingerprint is None
 
 
 def test_refresh_forgets_the_failure_backoff(manager, monkeypatch):
@@ -262,5 +326,59 @@ def test_preview_follows_the_palette_and_mode(manager):
     manager.modeChanged.emit("dynamic")
     assert not preview.isHidden()
     assert preview.caption.text() == "Colours from your wallpaper"
-    assert preview.detected_button.isHidden()  # no chosen wallpaper yet
+    assert not hasattr(preview, "choose_button")
+    assert not hasattr(preview, "detected_button")
+    assert preview.refresh_button.text() == "Refresh from wallpaper"
     preview.deleteLater()
+
+
+def test_checked_checkbox_draws_a_tick_not_a_fill(manager):
+    """Checked state is a tick glyph on the surface colour, never a solid fill.
+
+    Regression: the tick used to be an SVG data URI Qt silently failed to
+    render as an indicator image, leaving only the solid primary fill.
+    Pixel-diffing checked vs unchecked offscreen renders catches any
+    return to "filled square" or "tick not drawn".
+    """
+    from PySide6.QtWidgets import QApplication, QCheckBox
+
+    from system_sl.frontend.gui.theme import get_stylesheet
+
+    tokens = manager.tokens
+    stylesheet = get_stylesheet(tokens)
+    checked_rule = stylesheet.split("QCheckBox::indicator:checked {", 1)[1].split("}", 1)[0]
+    assert f"background-color: {tokens['sys_color_primary']}" not in checked_rule
+    assert "image: url(" in checked_rule
+
+    app = QApplication.instance()
+
+    def grab(checked):
+        box = QCheckBox("Task")
+        box.setChecked(checked)
+        box.resize(120, 30)
+        box.show()
+        app.processEvents()
+        image = box.grab().toImage()
+        box.deleteLater()
+        app.processEvents()
+        return image
+
+    unchecked = grab(False)
+    checked = grab(True)
+    diff = sum(
+        1
+        for y in range(unchecked.height())
+        for x in range(unchecked.width())
+        if unchecked.pixelColor(x, y).name() != checked.pixelColor(x, y).name()
+    )
+    assert diff > 40  # the tick strokes themselves, not just a border tint
+
+    primary = tokens["sys_color_primary"].lower()
+    primary_px = sum(
+        1
+        for y in range(checked.height())
+        for x in range(26)
+        if checked.pixelColor(x, y).name() == primary
+    )
+    # Tick strokes + border only; a solid fill would paint ~the whole box.
+    assert primary_px < 250

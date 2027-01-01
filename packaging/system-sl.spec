@@ -16,6 +16,12 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_sub
 ROOT = Path(SPECPATH).parent
 IS_WINDOWS = os.name == "nt"
 
+
+def exe_icon_kwargs():
+    """Embed the Windows application icon when building on Windows."""
+    ico = ROOT / "packaging" / "windows" / "system-sl.ico"
+    return {"icon": str(ico)} if IS_WINDOWS and ico.is_file() else {}
+
 # Parts of Qt the app never uses. Leave Qt6Quick and Qt6Qml in: the app has no
 # QML, but the FFmpeg media plugin links them, and sounds fail without them.
 UNUSED_FILES = re.compile(
@@ -64,6 +70,16 @@ def windows_ocr_files():
 
 
 datas = [(str(ROOT / "src/system_sl/assets"), "assets")]
+# Deep Research (B2): only the worker manifest ships in the app. The
+# worker binary itself is downloaded on first use (see
+# services/research_installer.py), like the ActivityWatch pair.
+datas.append((str(ROOT / "packaging/research/manifest.json"), "research"))
+datas.append((str(ROOT / "packaging/research/browser_manifest.json"), "research"))
+# SearXNG templates for the optional managed local search backend. The stack
+# itself is pulled/downloaded on demand (see services/searxng.py).
+datas.append((str(ROOT / "packaging/searxng"), "searxng"))
+# Pinned wallust download metadata, used only if the bundled binary is absent.
+datas.append((str(ROOT / "packaging/wallust/manifest.json"), "wallust"))
 binaries = []
 hiddenimports = ["pytesseract", "pdf2image", "pdf2image.pdf2image"]
 # system_sl.utils and system_sl.core load their exports lazily through
@@ -95,16 +111,34 @@ if wallust is None:
     )
 elif IS_WINDOWS:
     # Copy the Rust executable untouched; it has no side-by-side DLLs to scan.
-    datas.append((str(wallust), "."))
+    # Share the "wallust" directory with the pinned manifest below: putting the
+    # Linux binary at "." would collide with that directory in the bundle.
+    datas.append((str(wallust), "wallust"))
 else:
-    binaries.append((str(wallust), "."))
+    binaries.append((str(wallust), "wallust"))
 
 # Persona vectors use all-MiniLM-L6-v2 via ONNX Runtime. spaCy is no
 # longer a dependency; exclude it so a build machine that happens to have it
 # cannot add ~100 MB of dead weight to the bundle.
-EXCLUDED_PACKAGES = ["spacy", "spacy_legacy", "thinc", "en_core_web_md"]
+# The Deep Research crawler (B2) is a separate downloadable worker
+# binary, never part of this bundle: keep its stack out even though
+# research.worker imports it lazily. Only the manifest ships here.
+EXCLUDED_PACKAGES = [
+    "spacy",
+    "spacy_legacy",
+    "thinc",
+    "en_core_web_md",
+    "crawl4ai",
+    "playwright",
+    "spider_rs",
+    "patchright",
+    "litellm",
+    "unclecode-litellm",
+]
 
-for package in ("certifi", "pillow_heif"):
+# ddgs and its native primp HTTP backend power web search. primp ships an
+# abi3 .so that PyInstaller's import scanner cannot discover on its own.
+for package in ("certifi", "pillow_heif", "ddgs", "primp"):
     package_datas, package_binaries, package_imports = collect_all(package)
     datas += package_datas
     binaries += package_binaries
@@ -164,13 +198,17 @@ if not IS_WINDOWS:
         datas.append((tessdata, "tessdata"))
 
 # ActivityWatch binaries are no longer bundled: the app downloads the pinned
-# pair on demand (services/aw_installer.py) and verifies it against this
-# manifest. Only the manifest, the GNOME extension and the licenses ship.
+# components on demand (services/aw_installer.py) and verifies them against
+# this manifest. Only the manifest and the licenses ship on both platforms;
+# the GNOME extension is Linux-only.
+aw_root = ROOT / "packaging" / "activitywatch"
+manifest = aw_root / "manifest.json"
+if manifest.is_file():
+    datas.append((str(manifest), "activitywatch"))
+licenses = aw_root / "licenses"
+if licenses.is_dir():
+    datas.append((str(licenses), "activitywatch/licenses"))
 if not IS_WINDOWS:
-    aw_root = ROOT / "packaging" / "activitywatch"
-    manifest = aw_root / "manifest.json"
-    if manifest.is_file():
-        datas.append((str(manifest), "activitywatch"))
     extension = (
         aw_root
         / "gnome-shell-extensions"
@@ -183,9 +221,6 @@ if not IS_WINDOWS:
                 "activitywatch/gnome-shell-extensions/focused-window-dbus@flexagoon.com",
             )
         )
-    licenses = aw_root / "licenses"
-    if licenses.is_dir():
-        datas.append((str(licenses), "activitywatch/licenses"))
 
 a = Analysis(
     [str(ROOT / "src/system_sl/frontend/gui/entry.py")],
@@ -217,6 +252,7 @@ if os.environ.get("SYSTEM_SL_ONEDIR") == "1":
         name="system-sl",
         console=False,
         upx=False,
+        **exe_icon_kwargs(),
     )
     coll = COLLECT(exe, a.binaries, a.datas, name="system-sl", upx=False)
 else:
@@ -228,4 +264,5 @@ else:
         name="system-sl",
         console=False,
         upx=False,
+        **exe_icon_kwargs(),
     )

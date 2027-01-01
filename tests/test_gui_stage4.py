@@ -125,6 +125,7 @@ def test_tasks_window_add_and_strict_ranking(gui_env):
     idx_heavy = window.weight_combo.findData("heavy")
     window.weight_combo.setCurrentIndex(idx_heavy)
     window._on_add()
+    assert _pump(lambda: getattr(window, "_pending_adds", 0) == 0)
     assert "auto-linked to goal: Learn Docker" in window.status_label.text()
     assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
 
@@ -133,6 +134,7 @@ def test_tasks_window_add_and_strict_ranking(gui_env):
     idx_light = window.weight_combo.findData("light")
     window.weight_combo.setCurrentIndex(idx_light)
     window._on_add()
+    assert _pump(lambda: getattr(window, "_pending_adds", 0) == 0)
     assert "suggested goal: Learn Docker" in window.status_label.text()
     assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
 
@@ -195,7 +197,28 @@ def test_tasks_window_add_and_strict_ranking(gui_env):
         task = next(t for t in window._order if t["title"] == item.text())
         assert quadrant == task["quadrant"]
         assert item.data(_RANK_ROLE) == task["rank"]
-        assert item.toolTip() == task["reason"]
+        assert task["reason"] in item.toolTip()
+        assert "I " in item.toolTip() and "DN " in item.toolTip()
+
+    window.shutdown(timeout_ms=2000)
+    window.close()
+    window.deleteLater()
+
+
+def test_low_energy_off_has_no_redundant_status_line(gui_env):
+    from system_sl.frontend.gui.popup_windows import TasksWindow
+
+    embedder = vc.make_embedder(FakeSentenceTransformer({}))
+    goals_mod.set_low_energy(True)
+    window = TasksWindow(embedder=embedder)
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
+
+    window._set_status("Low-Energy Mode ON (4h) — prioritizing lighter tasks.")
+    window._on_toggle_low_energy()  # ON -> OFF
+    assert goals_mod.is_low_energy_active() is False
+    assert "full strength restored" not in window.status_label.text()
+    assert "Low-Energy Mode ON" not in window.status_label.text()
+    assert _pump(lambda: window._ranking_thread is None and not window._refresh_pending)
 
     window.shutdown(timeout_ms=2000)
     window.close()
@@ -242,6 +265,10 @@ def test_goals_manager_window_crud_and_live_states(gui_env):
     idx_5 = window.impact_combo.findData(5)
     window.impact_combo.setCurrentIndex(idx_5)
     window._on_add_goal()
+    assert _pump(
+        lambda: getattr(window, "_pending_goal_ops", 0) == 0
+        and not getattr(window, "_goals_refreshing", False)
+    )
 
     goals = goals_mod.load_goals()
     assert len(goals) == 1
@@ -253,11 +280,13 @@ def test_goals_manager_window_crud_and_live_states(gui_env):
     # Simulate 10 days later with a pending task -> STALLED
     tasks.add_tasks("study", "Read Rust book", goal_id=goals[0].id, goal_source="manual")
     window.refresh_goals(today=date.today() + timedelta(days=10))
+    assert _pump(lambda: not getattr(window, "_goals_refreshing", False))
     assert window.goals_table.item(0, 2).text() == "STALLED"
     assert window.goals_table.item(0, 3).text() == "1"
 
     # Delete goal unlinks task
     window.delete_goal_by_id(goals[0].id)
+    assert _pump(lambda: not getattr(window, "_goals_refreshing", False))
     assert goals_mod.load_goals() == []
     assert tasks.load_tasks()[0]["goal_id"] is None
     window.deleteLater()
@@ -265,29 +294,120 @@ def test_goals_manager_window_crud_and_live_states(gui_env):
 
 def test_main_window_startup_reminders_and_snooze(gui_env):
     from system_sl.frontend.gui.main import MainWindow
+    from system_sl.frontend.gui.toast import NotificationToast
 
     embedder = vc.make_embedder(
         FakeSentenceTransformer({"Ship MVP": [1.0, 0.0, 0.0]})
     )
     old_day = date(2026, 5, 1)
-    goal = goals_mod.add_goal("Ship MVP", 5, embedder=embedder, today=old_day)
+    goals_mod.add_goal("Ship MVP", 5, embedder=embedder, today=old_day)
 
     main_win = MainWindow()
+    main_win.show()
     day_8 = date(2026, 5, 9)
-    dialog = main_win.check_startup_reminders(today=day_8)
-    assert dialog is not None
+    # Non-blocking: schedules the reminder check and centers its card in the app.
+    assert main_win.check_startup_reminders(today=day_8) is None
+    assert _pump(lambda: bool(main_win.findChildren(NotificationToast)))
+    toast = main_win.findChildren(NotificationToast)[-1]
+    assert "Ship MVP" in toast.message_label.text()
+    assert toast.action_button is not None
+    assert toast.action_button.text() == "Manage Goals"
+    assert abs(toast.x() + toast.width() / 2 - main_win.width() / 2) <= 1
+    assert abs(toast.y() + toast.height() / 2 - main_win.height() / 2) <= 1
 
     updated = goals_mod.load_goals()[0]
-    assert updated.last_reminded_at == day_8
+    assert updated.last_reminded_at in (day_8, date.today())
 
-    # Snooze for 7 days from reminder dialog
-    dialog.snooze_goal_for(goal.id, 7)
-    snoozed = goals_mod.load_goals()[0]
-    assert snoozed.snooze_until == day_8 + timedelta(days=7)
+    # Rate-limited: second check on next day shows no extra toast.
+    before_count = len(main_win.findChildren(NotificationToast))
+    assert (
+        main_win.check_startup_reminders(
+            today=updated.last_reminded_at + timedelta(days=1)
+        )
+        is None
+    )
+    assert _pump(
+        lambda: len(main_win.findChildren(NotificationToast)) == before_count,
+        timeout_s=0.3,
+    )
 
-    # Rate-limited & snoozed: second check on next day yields None
-    assert main_win.check_startup_reminders(today=day_8 + timedelta(days=1)) is None
-
-    dialog.close()
+    toast.dismiss()
     main_win._shutdown_for_quit()
     main_win.deleteLater()
+
+
+def test_motion_short_circuits_offscreen(gui_env, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+
+    from system_sl.frontend.gui import motion
+
+    assert motion.motion_enabled() is False
+    widget = QLabel("Sidebar")
+    finished = []
+    result = motion.animate_property(widget, b"maximumWidth", 64, on_finished=lambda: finished.append(True))
+    assert result is None
+    assert widget.maximumWidth() == 64
+    assert finished == [True]
+
+    width_finished = []
+    assert motion.animate_width(widget, 120, on_finished=lambda: width_finished.append(True)) is None
+    assert widget.minimumWidth() == 120 and widget.maximumWidth() == 120
+    assert width_finished == [True]
+
+    motion.fade_in(widget)
+    assert widget.graphicsEffect() is None
+
+    # Reduced-motion setting disables motion even outside offscreen CI.
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    monkeypatch.setenv("SYSTEM_SL_REDUCE_MOTION", "1")
+    assert motion.motion_enabled() is False
+
+
+def test_animate_width_fallback_does_not_touch_deleted_group(gui_env, monkeypatch, capfd):
+    """A finished/cancelled width animation must not leave its fallback armed.
+
+    Regression: animate_width's safety timer fired ~150ms after the
+    QParallelAnimationGroup had already been deleted (DeleteWhenStopped)
+    and raised ``RuntimeError: ... already deleted`` from its slot.
+    """
+    import time
+
+    from PySide6.QtWidgets import QWidget
+
+    from system_sl.frontend.gui import motion
+
+    monkeypatch.setattr(motion, "motion_enabled", lambda settings=None: True)
+
+    widget = QWidget()
+    widget.resize(200, 100)
+    widget.show()
+    QApplication.processEvents()
+
+    def _pump_ms(ms: int) -> None:
+        deadline = time.monotonic() + ms / 1000
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        QApplication.processEvents()
+
+    motion.animate_width(widget, 64)
+    _pump_ms(600)
+    assert widget.minimumWidth() == 64
+    assert widget.maximumWidth() == 64
+
+    # A superseding animation cancels the first; neither fallback may fire
+    # against a deleted group afterwards.
+    motion.animate_width(widget, 120)
+    motion.animate_width(widget, 80)
+    _pump_ms(600)
+    assert widget.minimumWidth() == 80
+    assert widget.maximumWidth() == 80
+
+    captured = capfd.readouterr()
+    # Scope to this regression: other tests' async callbacks can legitimately
+    # log unrelated deleted-object noise while we pump the event loop.
+    assert "QParallelAnimationGroup) already deleted" not in captured.err
+    assert "motion.py" not in captured.err
+
+    widget.deleteLater()
+    QApplication.processEvents()

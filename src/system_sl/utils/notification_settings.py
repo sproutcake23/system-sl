@@ -34,3 +34,31 @@ def save_notifications_enabled(enabled: bool) -> None:
     settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
     settings.setValue(_KEY, bool(enabled))
     settings.sync()
+
+
+_INTERVAL_KEY = "notifications_interval_minutes"
+
+DEFAULT_INTERVAL_MINUTES = 60
+MIN_INTERVAL_MINUTES = 5
+MAX_INTERVAL_MINUTES = 1440
+
+
+def load_notification_interval_minutes() -> int:
+    """Minutes between reminder popups when a task sets no earlier remind time."""
+    settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
+    try:
+        value = int(settings.value(_INTERVAL_KEY, DEFAULT_INTERVAL_MINUTES, type=int))
+    except (TypeError, ValueError):
+        return DEFAULT_INTERVAL_MINUTES
+    return max(MIN_INTERVAL_MINUTES, min(MAX_INTERVAL_MINUTES, value))
+
+
+def save_notification_interval_minutes(minutes: int) -> int:
+    """Persist the reminder interval (clamped); returns the stored value."""
+    clamped = max(
+        MIN_INTERVAL_MINUTES, min(MAX_INTERVAL_MINUTES, int(minutes))
+    )
+    settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
+    settings.setValue(_INTERVAL_KEY, clamped)
+    settings.sync()
+    return clamped

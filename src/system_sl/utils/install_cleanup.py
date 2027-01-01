@@ -103,21 +103,20 @@ def _repair_autostart() -> None:
     """Point the autostart entry at this copy if it launches nothing useful.
 
     The entry used to keep launching a deleted or older copy after a manual
-    install, so the notifier silently stopped or ran the old version.
+    install or an AppImage rename, so the notifier silently stopped or ran
+    the old version. Compare the whole recorded command (not just a version
+    number parsed from the filename) against what this copy should write:
+    renamed AppImages and moved installations often have no parseable version.
     """
-    from system_sl.utils.auto_updater import appimage_version, running_appimage
-
     autostart = CrossPlatformAutostart("SL-Notifier")
     if not autostart.is_enabled():
         return
 
+    desired = autostart.command_args()
+    recorded_args = autostart.recorded_args()
     recorded = autostart.recorded_executable()
-    if recorded is not None and recorded.is_file():
-        current = running_appimage()
-        recorded_version = appimage_version(recorded.name)
-        current_version = appimage_version(current.name) if current else None
-        if recorded_version is None or current_version is None or recorded_version >= current_version:
-            return
+    if recorded_args == desired and recorded is not None and recorded.is_file():
+        return
 
     autostart.enable()
     print("[cleanup] Repointed autostart at this copy")
@@ -135,10 +134,15 @@ def _repair_activitywatch_autostart() -> None:
     """
     import sys
 
-    if not sys.platform.startswith("linux"):
+    windows = sys.platform.startswith("win") or os.name == "nt"
+    if not sys.platform.startswith("linux") and not windows:
         return
-    from system_sl.services.aw_binaries import stale_binaries
-    from system_sl.services.aw_daemon import is_aw_user_enabled, is_daemon_running
+    from system_sl.services.aw_binaries import installed_stamp, stale_binaries
+    from system_sl.services.aw_daemon import (
+        is_aw_user_enabled,
+        is_daemon_running,
+        running_binaries_stamp,
+    )
     from system_sl.services.aw_provider import MODE_MANAGED, resolve_mode
 
     # External/off installs are not ours to repair or restart.
@@ -146,6 +150,7 @@ def _repair_activitywatch_autostart() -> None:
         return
     from system_sl.utils.aw_autostart import (
         is_active,
+        is_enabled,
         repair_paths,
         restart_now,
         unit_path,
@@ -154,14 +159,29 @@ def _repair_activitywatch_autostart() -> None:
 
     if not is_aw_user_enabled():
         return
-    if not unit_path().is_file() and not xdg_entry_path().is_file():
+    if windows:
+        if not is_enabled():
+            return
+    elif not unit_path().is_file() and not xdg_entry_path().is_file():
         return
 
     paths_changed = repair_paths()
     running = is_daemon_running() or is_active()
-    # stale_binaries() is what catches a source/git update, where the autostart
-    # path is unchanged but the bundled server binary was rebuilt.
-    if running and (paths_changed or stale_binaries()):
+    binaries_changed = False
+    if running:
+        recorded = running_binaries_stamp()
+        if recorded is None:
+            # A supervisor started before stamp tracking (or one not started
+            # by us): only restart it when a real bundled replacement is
+            # waiting, otherwise a permanently mismatched installed copy would
+            # restart the tracker on every launch.
+            binaries_changed = bool(stale_binaries())
+        else:
+            # Restart only when the files on disk actually changed since the
+            # supervisor started. A manifest re-pin with no new binaries leaves
+            # the installed copy's stamp unchanged and needs no restart.
+            binaries_changed = recorded != installed_stamp()
+    if running and (paths_changed or binaries_changed):
         if restart_now():
             print("[cleanup] Restarted ActivityWatch to use the updated tracker")
 

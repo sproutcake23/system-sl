@@ -1,12 +1,12 @@
 """ActivityWatch provider facade: managed, external, or off.
 
-The app used to own exactly one ActivityWatch: the bundled pair it spawned
-and configured. That coupling made every consumer (startup hooks, install
+The app used to own exactly one ActivityWatch: the bundled components it
+spawned and configured. That coupling made every consumer (startup hooks, install
 cleanup, the settings UI, and soon the database sync) know about the bundled
 binaries. This module is the seam:
 
-- ``managed``  -- we downloaded the pinned pair (see ``aw_installer``) and
-  the existing daemon lifecycle in ``aw_daemon`` runs it.
+- ``managed``  -- we downloaded the pinned components (see ``aw_installer``)
+  and the existing daemon lifecycle in ``aw_daemon`` runs them.
 - ``external`` -- the user already runs an ActivityWatch server (their own
   install). We only ever talk to its HTTP API; we never start, stop, or
   configure it.
@@ -33,6 +33,7 @@ MODES = (MODE_OFF, MODE_MANAGED, MODE_EXTERNAL)
 
 DEFAULT_EXTERNAL_URL = "http://127.0.0.1:5600"
 _SYSTEM_BINARY_NAMES = ("aw-server-rust", "aw-server")
+_SYSTEM_BINARY_NAMES_WINDOWS = ("aw-server-rust.exe", "aw-server.exe")
 
 
 def resolve_mode(settings: dict | None = None) -> str:
@@ -83,22 +84,26 @@ def probe_server(base_url: str, timeout: float = 1.0) -> bool:
 
 
 def _managed_installed() -> bool:
-    bin_dir = aw_binaries.installed_bin_dir()
+    """True when every managed component executable is present and runnable.
+
+    Linux uses the flat ``bin/<name>`` layout; Windows keeps each component
+    in its own directory (``bin/<component>/<name>.exe``) because the official
+    watchers are PyInstaller one-dir bundles. ``binary_path`` knows both.
+    """
     return all(
-        (bin_dir / name).is_file() and _is_executable(bin_dir / name)
-        for name in aw_binaries.BINARY_NAMES
+        aw_binaries.is_executable(aw_binaries.binary_path(name))
+        for name in aw_binaries.binary_names()
     )
-
-
-def _is_executable(path) -> bool:
-    import os
-
-    return os.access(path, os.X_OK)
 
 
 def find_system_binary() -> str | None:
     """An aw-server found on PATH (a distro or manual install), if any."""
-    for name in _SYSTEM_BINARY_NAMES:
+    names = (
+        _SYSTEM_BINARY_NAMES_WINDOWS
+        if aw_binaries.is_windows()
+        else _SYSTEM_BINARY_NAMES
+    )
+    for name in names:
         found = shutil.which(name)
         if found:
             return found
@@ -127,9 +132,16 @@ def detect_aw(settings: dict | None = None) -> Detection:
     mode = resolve_mode(settings)
     server_url: str | None = None
     if mode == MODE_EXTERNAL:
-        url = settings.get("external_url") or DEFAULT_EXTERNAL_URL
-        server_running = probe_server(url)
-        server_url = url if server_running else None
+        configured = settings.get("external_url") or DEFAULT_EXTERNAL_URL
+        candidates = [configured]
+        managed_port = settings.get("port") or aw_daemon.default_port()
+        for cand in (f"http://127.0.0.1:{managed_port}", DEFAULT_EXTERNAL_URL):
+            if cand not in candidates:
+                candidates.append(cand)
+        server_url = next(
+            (u for u in candidates if probe_server(u, timeout=0.5)), None
+        )
+        server_running = server_url is not None
     else:
         server_running = aw_daemon.is_aw_server_alive(settings.get("port"))
         if server_running:
@@ -174,7 +186,7 @@ def should_offer_install(
 
 
 class ManagedProvider:
-    """The pair we downloaded and run ourselves (``aw_daemon`` lifecycle)."""
+    """The components we downloaded and run ourselves (``aw_daemon`` lifecycle)."""
 
     mode = MODE_MANAGED
 

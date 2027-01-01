@@ -3,7 +3,6 @@
 The manager is the only place that changes the application stylesheet. It:
 
 * resolves the saved mode and applies it before windows are built;
-* follows OS light/dark changes in System mode;
 * watches the wallpaper in Dynamic mode and refreshes wallust off the GUI
   thread, keeping the last good palette when detection fails;
 * emits ``themeChanged`` so the main window and the theme preview can update
@@ -14,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from typing import Optional
 
@@ -28,7 +28,6 @@ from system_sl.frontend.gui.theme import (
     normalize_theme_mode,
     set_active_tokens,
 )
-from system_sl.utils.system_theme import qt_color_scheme
 from system_sl.utils.wallpaper_path import (
     WallpaperState,
     get_wallpaper_state,
@@ -37,21 +36,26 @@ from system_sl.utils.wallpaper_path import (
 )
 from system_sl.utils.wallust_theme import (
     cancel_extractions,
+    ensure_wallust,
     ExtractionResult,
     cached_tokens_for,
     cached_wallust_tokens_or_none,
     extract_wallust_tokens,
     find_wallust,
     missing_wallust_message,
+    wallust_installable,
 )
 
 LOG = logging.getLogger(__name__)
+# Captured so a caller/test replacing find_wallust keeps the old "wait for a
+# manual install" behaviour instead of starting a download.
+_DEFAULT_FIND_WALLUST = find_wallust
+SETUP_STATUS = "Setting up Dynamic colours from your wallpaper…"
 
 # The file watcher catches most wallpaper changes at once; the poll is only a
 # fallback for desktops that change it without touching a watched file. Each
 # poll may run a subprocess, so it is kept slow.
 WALLPAPER_POLL_MS = 60_000
-SYSTEM_POLL_MS = 30_000
 # How often to look for wallust after it was found missing, so installing it
 # takes effect without restarting the app.
 WALLUST_RECHECK_MS = 60_000
@@ -91,19 +95,29 @@ class _ProbeThread(QThread):
         self.stateReady.emit(state)
 
 
-class _SchemeThread(QThread):
-    """Works out the OS light/dark scheme when Qt can't (may run gsettings)."""
+class _InstallWallustThread(QThread):
+    """Downloads the pinned wallust binary off the GUI thread."""
 
-    tokensReady = Signal(object)
+    installReady = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
 
     def run(self):
+        if self.isInterruptionRequested() or self._cancel.is_set():
+            return
         try:
-            tokens = get_tokens_for_mode("system")
+            path = ensure_wallust(cancel_event=self._cancel)
         except Exception:
-            LOG.exception("Could not detect the system colour scheme")
-            tokens = None
-        if not self.isInterruptionRequested():
-            self.tokensReady.emit(tokens)
+            LOG.exception("Could not set up wallust")
+            path = None
+        if self.isInterruptionRequested() or self._cancel.is_set():
+            return
+        self.installReady.emit(path)
 
 
 class _ExtractThread(QThread):
@@ -156,9 +170,16 @@ class ThemeManager(QObject):
 
         self._probe_thread: Optional[_ProbeThread] = None
         self._extract_thread: Optional[_ExtractThread] = None
+        self._install_thread: Optional[_InstallWallustThread] = None
         self._probe_running = False
+        self._probe_again = False
         self._extract_running = False
         self._pending_state: Optional[WallpaperState] = None
+        self._desired_fingerprint: Optional[str] = None
+        # Identifies the extraction currently allowed to commit; bumped when
+        # dynamic mode stops so an in-flight result is treated as stale.
+        self._extract_serial = 0
+        self._active_extract_serial: Optional[int] = None
         # The wallpaper whose extraction last failed, how many times in a row,
         # and when it may be tried again (time.monotonic()).
         self._failed_fingerprint: Optional[str] = None
@@ -177,13 +198,6 @@ class ThemeManager(QObject):
         self._retry_timer = QTimer(self)
         self._retry_timer.setSingleShot(True)
         self._retry_timer.timeout.connect(self._probe)
-
-        self._scheme_timer = QTimer(self)
-        self._scheme_timer.setInterval(SYSTEM_POLL_MS)
-        self._scheme_timer.timeout.connect(self._check_system_scheme)
-
-        self._scheme_connected = False
-        self._scheme_thread: Optional[_SchemeThread] = None
 
         self._wallust_timer = QTimer(self)
         self._wallust_timer.setInterval(WALLUST_RECHECK_MS)
@@ -210,15 +224,16 @@ class ThemeManager(QObject):
         their own.
         """
         self._timer.stop()
-        self._scheme_timer.stop()
         self._debounce.stop()
         self._retry_timer.stop()
         self._wallust_timer.stop()
         cancel_extractions()
-        for attribute in ("_probe_thread", "_extract_thread", "_scheme_thread"):
+        for attribute in ("_probe_thread", "_extract_thread", "_install_thread"):
             thread = getattr(self, attribute, None)
             if thread is None or not thread.isRunning():
                 continue
+            if hasattr(thread, "cancel"):
+                thread.cancel()
             thread.requestInterruption()
             # The workers poll isInterruptionRequested() between steps, so
             # this returns promptly without killing anything mid-flight.
@@ -294,64 +309,13 @@ class ThemeManager(QObject):
             self._settings.sync()
 
         self._stop_dynamic()
-        self._scheme_timer.stop()
 
         if mode == "dynamic":
             self._start_dynamic()
         else:
-            if mode == "system":
-                self._connect_scheme_signal()
-                self._scheme_timer.start()
             self._set_status("")
             self._apply(get_tokens_for_mode(mode))
         self.modeChanged.emit(mode)
-
-    # ------------------------------------------------------------------
-    # System mode
-    # ------------------------------------------------------------------
-
-    def _connect_scheme_signal(self) -> None:
-        if self._scheme_connected:
-            return
-        try:
-            hints = self._app.styleHints()
-            signal = getattr(hints, "colorSchemeChanged", None)
-            if signal is not None:
-                signal.connect(self._on_scheme_changed)
-                self._scheme_connected = True
-        except Exception:
-            LOG.debug("Could not connect to Qt's colorSchemeChanged", exc_info=True)
-
-    def _on_scheme_changed(self, *_args) -> None:
-        self._check_system_scheme()
-
-    def _check_system_scheme(self) -> None:
-        if self._mode != "system":
-            return
-        if qt_color_scheme() is not None:
-            # Qt knows the scheme: answering is cheap, stay on this thread.
-            self._on_scheme_tokens(get_tokens_for_mode("system"))
-            return
-        # Qt reports Unknown, so detection falls back to probes that may run
-        # gsettings; keep those off the GUI thread.
-        if self._scheme_thread is not None:
-            return
-        thread = _SchemeThread(self)
-        self._scheme_thread = thread
-        thread.tokensReady.connect(self._on_scheme_tokens)
-        thread.finished.connect(lambda t=thread: self._on_scheme_finished(t))
-        thread.finished.connect(thread.deleteLater)
-        thread.start()
-
-    def _on_scheme_finished(self, thread: _SchemeThread) -> None:
-        if self._scheme_thread is thread:
-            self._scheme_thread = None
-
-    def _on_scheme_tokens(self, tokens: Optional[dict]) -> None:
-        if self._mode != "system" or not tokens:
-            return
-        if tokens != self._tokens:
-            self._apply(tokens)
 
     # ------------------------------------------------------------------
     # Dynamic mode
@@ -359,6 +323,13 @@ class ThemeManager(QObject):
 
     def _start_dynamic(self) -> None:
         if not find_wallust():
+            if (
+                find_wallust is _DEFAULT_FIND_WALLUST
+                and self._install_thread is None
+                and wallust_installable()
+            ):
+                self._start_wallust_install()
+                return
             LOG.warning(missing_wallust_message())
             self._set_status(missing_wallust_message())
             self._apply(dict(self._builtin_tokens()))
@@ -389,6 +360,35 @@ class ThemeManager(QObject):
 
         return DEFAULT_TOKENS
 
+    def _start_wallust_install(self) -> None:
+        """Fetch the pinned wallust binary in the background, then recolour."""
+        LOG.info("wallust is missing; downloading the pinned binary")
+        self._set_status(SETUP_STATUS)
+        cached = cached_wallust_tokens_or_none()
+        self._last_good_tokens = cached
+        self._apply(cached if cached is not None else dict(self._builtin_tokens()))
+        thread = _InstallWallustThread(self)
+        self._install_thread = thread
+        thread.installReady.connect(self._on_wallust_installed)
+        thread.finished.connect(lambda t=thread: self._on_install_finished(t))
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
+
+    def _on_install_finished(self, thread: _InstallWallustThread) -> None:
+        if self._install_thread is thread:
+            self._install_thread = None
+
+    def _on_wallust_installed(self, path) -> None:
+        if self._mode != "dynamic":
+            return
+        if path:
+            self._start_dynamic()
+            return
+        LOG.warning(missing_wallust_message())
+        self._set_status(missing_wallust_message())
+        self._apply(dict(self._builtin_tokens()))
+        self._wallust_timer.start()
+
     def _recheck_wallust(self) -> None:
         if self._mode != "dynamic":
             self._wallust_timer.stop()
@@ -403,6 +403,9 @@ class ThemeManager(QObject):
         self._retry_timer.stop()
         self._wallust_timer.stop()
         self._pending_state = None
+        self._probe_again = False
+        self._desired_fingerprint = None
+        self._extract_serial += 1
         self._failed_fingerprint = None
         self._failures = 0
         if self._watcher.files() or self._watcher.directories():
@@ -411,8 +414,15 @@ class ThemeManager(QObject):
                 self._watcher.removePaths(paths)
 
     def _probe(self) -> None:
-        if self._mode != "dynamic" or self._probe_running:
+        if self._mode != "dynamic":
             return
+        if self._probe_running:
+            # A watch event or debounce arrived while a probe was in flight.
+            # Remember it so the new wallpaper isn't missed until the next
+            # (60 s) poll.
+            self._probe_again = True
+            return
+        self._probe_again = False
         override = self.wallpaper_override
         if override:
             # A chosen file needs only a stat, not the desktop probes.
@@ -433,6 +443,14 @@ class ThemeManager(QObject):
 
     def _on_state(self, state: Optional[WallpaperState]) -> None:
         self._probe_running = False
+        try:
+            self._apply_state(state)
+        finally:
+            if self._probe_again and self._mode == "dynamic":
+                self._probe_again = False
+                QTimer.singleShot(0, self._probe)
+
+    def _apply_state(self, state: Optional[WallpaperState]) -> None:
         if self._mode != "dynamic":
             return
 
@@ -449,6 +467,7 @@ class ThemeManager(QObject):
             self._set_status(error or "Could not detect the wallpaper.")
             return
         self._detected_path = state.image_path or ""
+        self._desired_fingerprint = state.fingerprint
         if state.fingerprint == self._fingerprint and self._last_good_tokens is not None:
             # Same wallpaper, palette already applied. Detection may have
             # failed on an earlier poll, so put back the status the last
@@ -485,6 +504,9 @@ class ThemeManager(QObject):
 
     def _start_extract(self, state: WallpaperState) -> None:
         self._extract_running = True
+        self._extract_serial += 1
+        self._active_extract_serial = self._extract_serial
+        self._desired_fingerprint = state.fingerprint
         if self._last_good_tokens is None:
             self._set_status(READING_STATUS)
         thread = _ExtractThread(state, self)
@@ -500,43 +522,55 @@ class ThemeManager(QObject):
 
     def _on_result(self, fingerprint: str, result: ExtractionResult) -> None:
         self._extract_running = False
+        serial = self._active_extract_serial
+        self._active_extract_serial = None
         if self._mode != "dynamic" or result.cancelled:
             return
 
-        if result.ok:
-            # Only a real palette is committed: the fingerprint, the last good
-            # tokens and the colours on screen all move together.
-            self._fingerprint = fingerprint
-            self._last_good_tokens = result.tokens
-            self._failed_fingerprint = None
-            self._failures = 0
-            self._retry_timer.stop()
-            self._apply(result.tokens)
-            # Success is shown by the preview caption, not the status line,
-            # which is kept for problems and progress.
-            self._palette_status = ""
-        else:
-            # Keep whatever is on screen and try this wallpaper again later.
-            # Committing the fingerprint here used to pin the built-in navy
-            # palette until the wallpaper changed or the app restarted.
-            if fingerprint == self._failed_fingerprint:
-                self._failures += 1
+        # Ignore a palette for a wallpaper the user has already moved past
+        # (or a run invalidated by leaving Dynamic mode). The newer state is
+        # either already applied from cache or queued as _pending_state.
+        stale = (serial is not None and serial != self._extract_serial) or (
+            self._desired_fingerprint is not None
+            and fingerprint != self._desired_fingerprint
+        )
+
+        if not stale:
+            if result.ok:
+                # Only a real palette is committed: the fingerprint, the last
+                # good tokens and the colours on screen all move together.
+                self._fingerprint = fingerprint
+                self._last_good_tokens = result.tokens
+                self._failed_fingerprint = None
+                self._failures = 0
+                self._retry_timer.stop()
+                self._apply(result.tokens)
+                # Success is shown by the preview caption, not the status line,
+                # which is kept for problems and progress.
+                self._palette_status = ""
             else:
-                self._failed_fingerprint = fingerprint
-                self._failures = 1
-            delay = retry_delay_ms(self._failures)
-            self._retry_at = time.monotonic() + delay / 1000
-            self._retry_timer.start(delay)
-            reason = result.error or "Could not refresh the wallpaper palette."
-            self._palette_status = (
-                f"{reason} Keeping the current colours; "
-                f"trying again in {_describe_delay(delay)}."
-            )
-        self._set_status(self._palette_status)
+                # Keep whatever is on screen and try this wallpaper again
+                # later. Committing the fingerprint here used to pin the
+                # built-in navy palette until the wallpaper changed or the app
+                # restarted.
+                if fingerprint == self._failed_fingerprint:
+                    self._failures += 1
+                else:
+                    self._failed_fingerprint = fingerprint
+                    self._failures = 1
+                delay = retry_delay_ms(self._failures)
+                self._retry_at = time.monotonic() + delay / 1000
+                self._retry_timer.start(delay)
+                reason = result.error or "Could not refresh the wallpaper palette."
+                self._palette_status = (
+                    f"{reason} Keeping the current colours; "
+                    f"trying again in {_describe_delay(delay)}."
+                )
+            self._set_status(self._palette_status)
 
         pending = self._pending_state
         self._pending_state = None
-        if pending is not None and pending.fingerprint != fingerprint:
+        if pending is not None and (stale or pending.fingerprint != fingerprint):
             self._start_extract(pending)
 
     @property

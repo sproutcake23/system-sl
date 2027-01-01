@@ -31,7 +31,7 @@ chmod +x system-sl-*.AppImage
 
 ### Windows installer
 
-The installer adds a Start Menu entry, a desktop shortcut, and an uninstaller in **Settings → Apps**.
+The installer adds a Start Menu entry, a desktop shortcut, and an uninstaller in **Settings → Apps**. On Windows x86_64, managed ActivityWatch downloads the official server and window/AFK watchers into `%LOCALAPPDATA%\system-sl\activitywatch\` and registers its login entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SL-ActivityWatch`; its settings and supervisor log live in `%APPDATA%\system-sl\`. Uninstalling removes those files and the startup value.
 
 ## Option B: Install from source
 
@@ -63,7 +63,7 @@ All local data lives in a platform-native directory:
 | Linux/macOS | `~/.config/system-sl/`        |
 | Windows   | `%APPDATA%\system-sl\`        |
 
-This directory holds your tasks (`tasks.json`), persona (`persona.json`), completed tasks, notifications sounds (`sounds/`), and, if you set up your own Google OAuth client, `credentials.json`.
+This directory holds your tasks (`tasks.json`), persona (`persona.json`), completed tasks, notifications sounds (`sounds/`), and, if you set up your own Google OAuth client, `credentials.json`. On Windows, managed ActivityWatch binaries and the activity database live separately under `%LOCALAPPDATA%\system-sl\activitywatch\`; see [ActivityWatch Tracking](ActivityWatch).
 
 API keys and Google sign-in tokens go in your system keyring instead. If no keyring is available, they're kept in an encrypted file in this directory.
 

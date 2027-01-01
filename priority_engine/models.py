@@ -80,6 +80,8 @@ class PriorityTask:
     deadline: Any = None                  # optional
     alignment: float | None = None        # 0..1 from the goal engine; None = no goal
     goal_stalled: bool = False            # the task's goal is STALLED
+    goal_impact: int | None = None        # 1..5 from the goal engine (scales stalled boost)
+    goal_id: str | None = None            # optional goal id (caps stalled boost per goal)
     cognitive_friction: float = 0.0       # reserved for v2; always 0 in v1
     title: str = ""                       # display only, never scored
 
@@ -94,6 +96,12 @@ class PriorityTask:
         self.deadline = as_datetime(self.deadline, end_of_day=True)
         if self.alignment is not None and not 0.0 <= self.alignment <= 1.0:
             raise ValueError("alignment must be between 0 and 1 (or None)")
+        if self.goal_impact is not None and (
+            isinstance(self.goal_impact, bool)
+            or not isinstance(self.goal_impact, int)
+            or not 1 <= self.goal_impact <= 5
+        ):
+            raise ValueError("goal_impact must be an integer from 1 to 5 (or None)")
         if self.cognitive_friction < 0:
             raise ValueError("cognitive_friction cannot be negative")
 

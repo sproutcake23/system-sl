@@ -13,10 +13,9 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Iterable
 
-from system_sl.intel.topics import TOPIC_KEYWORDS, classify, terms, tokenize
+from system_sl.intel.topics import TOPIC_KEYWORDS, terms, tokenize
 from system_sl.utils.paths import get_tasks_file_path
 
-EXPECTED_PERSONA_ANSWERS = 10
 EXPIRED_TASK_GRACE_DAYS = 30
 
 # Generic English words that carry little topical signal. A persona answer like
@@ -89,19 +88,6 @@ PERSONA_STOPWORDS = frozenset({
 
 
 @dataclass
-class PersonaSignal:
-    """Weighted interests derived from the player's persona answers."""
-
-    available: bool = False
-    complete: bool = False
-    text: str = ""
-    keywords: dict[str, float] = field(default_factory=dict)
-    topics: set[str] = field(default_factory=set)
-    answers: list[str] = field(default_factory=list)
-    error: str | None = None
-
-
-@dataclass
 class TaskSignal:
     """Active quests and their weighted terms."""
 
@@ -154,60 +140,12 @@ def _topic_matches(text: str) -> set[str]:
     return found
 
 
-def load_persona_signal(persona_path: str | Path | None = None) -> PersonaSignal:
-    """Load the optional persona profile into a weighted keyword signal."""
-    path = Path(persona_path) if persona_path else Path(get_tasks_file_path("persona.json"))
-    data = _read_json(path, None)
-    if not isinstance(data, dict):
-        return PersonaSignal(error=None if not path.exists() else "persona.json is unreadable")
-
-    responses = data.get("responses")
-    if not isinstance(responses, list):
-        return PersonaSignal(error="persona.json has no responses")
-
-    answers: list[str] = []
-    keywords: dict[str, float] = {}
-    topics: set[str] = set()
-    non_empty = 0
-
-    for response in responses:
-        if not isinstance(response, dict):
-            continue
-        answer = response.get("answer")
-        if not isinstance(answer, str):
-            continue
-        answer = " ".join(answer.split())
-        if len(answer) < 2:
-            continue
-        non_empty += 1
-        try:
-            impact = max(1, min(3, int(response.get("impact", 1))))
-        except (TypeError, ValueError):
-            impact = 1
-
-        answers.append(answer)
-        # Repeating the answer by impact mirrors the existing vectorizer's
-        # weighting while keeping matching cheap.
-        _add_terms(keywords, answer, float(impact))
-        category = response.get("category")
-        if isinstance(category, str) and category.strip():
-            _add_terms(keywords, category, 0.75)
-        topics.update(_topic_matches(answer))
-        _, confidence = classify(answer)
-        if confidence >= 30:
-            topic, _ = classify(answer)
-            if topic:
-                topics.add(topic)
-
-    available = bool(answers and keywords)
-    return PersonaSignal(
-        available=available,
-        complete=non_empty >= EXPECTED_PERSONA_ANSWERS,
-        text=" ".join(answers),
-        keywords=keywords,
-        topics=topics,
-        answers=answers,
-    )
+def add_profile_text(
+    keywords: dict[str, float], topics: set[str], text: str, weight: float
+) -> None:
+    """Add one goal/task text to a lexical keyword and topic profile."""
+    _add_terms(keywords, text, weight)
+    topics.update(_topic_matches(text))
 
 
 def _parse_deadline(value: object) -> date | None:
@@ -253,6 +191,9 @@ def load_task_signal(
     labels: list[str] = []
 
     for task in raw_tasks:
+        status = str(task.get("status") or "pending").lower()
+        if status in {"completed", "done", "archived", "deleted"}:
+            continue
         title = task.get("title")
         if not isinstance(title, str) or not title.strip():
             continue
@@ -276,11 +217,13 @@ def load_task_signal(
 
         tasks.append(
             {
+                "id": str(task.get("id") or ""),
                 "title": title,
                 "category": category if isinstance(category, str) else "",
                 "deadline": deadline.isoformat() if deadline else None,
                 "overdue": bool(deadline and deadline < today),
                 "weight": weight,
+                "goal_id": str(task.get("goal_id") or ""),
                 "terms": terms(terms_text),
             }
         )
@@ -294,15 +237,24 @@ def load_task_signal(
     )
 
 
-def profile_context(persona: PersonaSignal, tasks: TaskSignal, preferred_topics: Iterable[str] = ()) -> str:
-    """Build a short, human-readable context block for LLM summaries."""
+def profile_context(goals, tasks: TaskSignal, preferred_topics: Iterable[str] = ()) -> str:
+    """Build a short, human-readable context block for LLM summaries.
+
+    ``goals`` is a :class:`system_sl.intel.semantics.GoalSignal`-like object
+    carrying the active goals and their lexical topics.
+    """
     parts: list[str] = []
-    if persona.available:
-        interests = [answer for answer in persona.answers[:5] if answer]
-        if interests:
-            parts.append("Persona interests: " + "; ".join(interests))
-        if persona.topics:
-            parts.append("Inferred topics: " + ", ".join(sorted(persona.topics)[:8]))
+    goal_labels: list[str] = []
+    goal_topics: set[str] = set()
+    if goals is not None and getattr(goals, "has_goals", False):
+        goal_labels = [
+            str(item.text) for item in getattr(goals, "goals", []) if getattr(item, "text", "")
+        ]
+        goal_topics = set(getattr(goals, "topics", set()) or set())
+    if goal_labels:
+        parts.append("Active goals: " + "; ".join(goal_labels[:5]))
+    if goal_topics:
+        parts.append("Goal topics: " + ", ".join(sorted(goal_topics)[:8]))
     if tasks.available:
         parts.append("Active quests: " + "; ".join(tasks.labels[:5]))
     topics = [topic for topic in preferred_topics if topic]

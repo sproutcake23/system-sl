@@ -9,9 +9,9 @@ import tarfile
 import tempfile
 import zipfile
 import hashlib
+import threading
 from pathlib import Path, PurePosixPath
 
-import requests
 from PySide6.QtCore import QThread, Signal
 
 from system_sl.utils.host_env import host_env
@@ -59,6 +59,8 @@ def running_appimage() -> Path | None:
 
 def get_latest_release_info() -> dict:
     """Fetch the latest release info from GitHub."""
+    import requests
+
     headers = {"Accept": "application/vnd.github.v3+json"}
     resp = requests.get(GITHUB_API_URL, headers=headers, timeout=15)
     resp.raise_for_status()
@@ -192,44 +194,70 @@ def apply_pending_update() -> None:
     it is mounted: FUSE keeps the previous inode open for the running process.
     That process is still the old version, so it then execs the new image;
     otherwise the update would only take effect on the launch after next.
+
+    A cross-process lock serialises the swap: the GUI, ``--bg`` and ``--aw-bg``
+    all call this at startup, and two of them racing on the same staged file
+    used to leave a stale pending record behind.
     """
-    staged, new_name = _load_pending_update()
-    if staged is None:
-        return
+    from system_sl.utils.file_lock import file_lock
+    from system_sl.utils.paths import get_tasks_file_path
 
-    current = running_appimage()
-    if current is None or not staged.is_file():
+    lock_path = Path(get_tasks_file_path("update.lock"))
+    with file_lock(lock_path):
+        staged, new_name = _load_pending_update()
+        if staged is None:
+            return
+
+        current = running_appimage()
+        if current is None or not staged.is_file():
+            _clear_pending_update()
+            return
+
+        target = current
+        if (
+            new_name
+            and _VERSIONED_APPIMAGE_NAME.fullmatch(current.name)
+            and _VERSIONED_APPIMAGE_NAME.fullmatch(new_name)
+        ):
+            target = current.with_name(new_name)
+
+        try:
+            os.replace(staged, target)
+        except OSError as e:
+            # Keep the pending record and the staged file so the next launch
+            # can retry. Clearing the record here used to strand the .new file.
+            print(f"[update] Could not apply staged update: {e}")
+            return
         _clear_pending_update()
-        return
 
-    target = current
-    if (
-        new_name
-        and _VERSIONED_APPIMAGE_NAME.fullmatch(current.name)
-        and _VERSIONED_APPIMAGE_NAME.fullmatch(new_name)
-    ):
-        target = current.with_name(new_name)
+        try:
+            os.chmod(target, 0o755)
+            if target != current:
+                current.unlink(missing_ok=True)
+                from system_sl.utils.appimage_install import appimage_moved
 
-    try:
-        os.replace(staged, target)
-    except OSError as e:
-        # Keep the pending record and the staged file so the next launch can
-        # retry. Clearing the record here used to strand the .new file.
-        print(f"[update] Could not apply staged update: {e}")
-        return
-    _clear_pending_update()
+                appimage_moved(target)
+                # Point this process (and the background helpers it is about
+                # to restart, and the exec below) at the new filename. The old
+                # APPIMAGE path no longer exists, so leaving it set would make
+                # the reaper scan for the wrong image and respawn helpers from
+                # a deleted path.
+                os.environ["APPIMAGE"] = str(target)
+        except OSError as e:
+            print(f"[update] Applied update but could not tidy up: {e}")
+        print(f"[update] Applied staged update to {target}")
 
-    try:
-        os.chmod(target, 0o755)
-        if target != current:
-            current.unlink(missing_ok=True)
-            from system_sl.utils.appimage_install import appimage_moved
-            appimage_moved(target)
-    except OSError as e:
-        print(f"[update] Applied update but could not tidy up: {e}")
-    print(f"[update] Applied staged update to {target}")
+        # Stop every other old instance (GUI, --bg notifier, --aw-bg) and
+        # restart the background ones on the new image. The current process
+        # is about to exec the new image itself.
+        try:
+            from system_sl.utils.process_cleanup import reap_before_update_relaunch
 
-    _relaunch(target)
+            reap_before_update_relaunch()
+        except Exception as e:
+            print(f"[update] Could not stop old instances: {e}")
+
+        _relaunch(target)
 
 
 def _relaunch(appimage: Path) -> None:
@@ -261,16 +289,52 @@ def _clear_pending_update() -> None:
     _write_settings({"pending_appimage_update": None, "pending_appimage_name": None})
 
 
-def download_asset(url: str, dest_dir: Path) -> Path:
-    """Stream-download a release asset to dest_dir. Returns the file path."""
-    resp = requests.get(url, stream=True, timeout=120)
-    resp.raise_for_status()
+def download_asset(
+    url: str,
+    dest_dir: Path,
+    *,
+    progress_cb=None,
+    cancel_event: threading.Event | None = None,
+) -> Path:
+    """Stream-download a release asset to dest_dir. Returns the file path.
+
+    ``progress_cb(done_bytes, total_bytes)`` is called as chunks arrive;
+    ``total_bytes`` is 0 when the server sends no Content-Length.
+    """
+    import requests
+
     filename = url.split("/")[-1]
     dest_file = dest_dir / filename
-    with open(dest_file, "wb") as f:
-        for chunk in resp.iter_content(chunk_size=8192):
-            f.write(chunk)
+    with requests.get(url, stream=True, timeout=120) as resp:
+        resp.raise_for_status()
+        try:
+            total = int(resp.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        done = 0
+        if progress_cb is not None:
+            try:
+                progress_cb(0, total)
+            except Exception:
+                pass
+        with open(dest_file, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=64 * 1024):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise UpdateCancelled("Update cancelled.")
+                if not chunk:
+                    continue
+                f.write(chunk)
+                done += len(chunk)
+                if progress_cb is not None:
+                    try:
+                        progress_cb(done, total)
+                    except Exception:
+                        pass
     return dest_file
+
+
+class UpdateCancelled(Exception):
+    """Raised while streaming an update when the app is quitting."""
 
 
 def checksum_failure(
@@ -466,10 +530,49 @@ def install_update(new_binary: Path) -> None:
         # Windows will not replace a running executable but will rename it.
         # The .old file is deleted on the next launch.
         old = target_path.with_name(target_path.name + ".old")
-        old.unlink(missing_ok=True)
+        try:
+            old.unlink(missing_ok=True)
+        except OSError:
+            # A previous left-over .old is still held by a running old
+            # helper. Stop those first so the update can proceed.
+            try:
+                from system_sl.utils.process_cleanup import reap_app_processes
+
+                reap_app_processes(
+                    include_all_other=True,
+                    restart_background=False,
+                )
+            except Exception:
+                pass
+            try:
+                old.unlink(missing_ok=True)
+            except OSError:
+                pass
+        moved_old = False
         if target_path.exists():
-            os.replace(target_path, old)
-    os.replace(staged, target_path)
+            try:
+                os.replace(target_path, old)
+                moved_old = True
+            except OSError as e:
+                staged.unlink(missing_ok=True)
+                raise OSError(f"Could not move the running app aside: {e}") from e
+        try:
+            os.replace(staged, target_path)
+        except OSError:
+            # Put the old executable back rather than leaving no app behind.
+            if moved_old and old.exists() and not target_path.exists():
+                try:
+                    os.replace(old, target_path)
+                except OSError:
+                    pass
+            staged.unlink(missing_ok=True)
+            raise
+    if os.name != "nt":
+        try:
+            os.replace(staged, target_path)
+        except OSError:
+            staged.unlink(missing_ok=True)
+            raise
 
     if os.name != "nt":
         shortcut_file = Path.home() / ".local" / "share" / "applications" / "system-sl.desktop"
@@ -481,16 +584,31 @@ def install_update(new_binary: Path) -> None:
             f"Exec={target_path}",
             f"Path={target_path.parent}",
             "Terminal=false",
-            "Icon=utilities-terminal",
+            "Icon=system-sl",
             "Categories=Utility;",
             "Comment=Arise, Player.",
         ]
         with open(shortcut_file, "w") as f:
             f.write("\n".join(content))
         os.chmod(shortcut_file, 0o755)
+        try:
+            from system_sl.utils.appimage_install import install_icon
+
+            install_icon()
+        except OSError:
+            pass
     else:
         desktop = Path(os.environ["USERPROFILE"]) / "Desktop"
         write_windows_shortcut(desktop / "THE SYSTEM.lnk", target_path)
+
+    # Old background helpers keep running from the old inode/renamed .old;
+    # stop and restart them on the freshly installed binary.
+    try:
+        from system_sl.utils.process_cleanup import reap_app_processes
+
+        reap_app_processes(include_all_other=True, restart_background=True)
+    except Exception as e:
+        print(f"[update] Could not stop old instances: {e}")
 
 
 def _settings_path() -> Path:
@@ -509,20 +627,27 @@ def _read_settings() -> dict:
 
 
 def _write_settings(values: dict) -> None:
-    """Merge ``values`` into settings.json, removing keys set to None."""
-    data = _read_settings()
-    for key, value in values.items():
-        if value is None:
-            data.pop(key, None)
-        else:
-            data[key] = value
-    try:
-        path = _settings_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except OSError:
-        pass
+    """Merge ``values`` into settings.json, removing keys set to None.
+
+    Atomic and cross-process locked: the GUI, the ``--bg`` notifier and the
+    ``--aw-bg`` daemon all read/write this file, and a plain read-modify-write
+    could clobber a staged update or the auto-update preference.
+    """
+    from system_sl.utils.atomic_json import atomic_write_json
+    from system_sl.utils.file_lock import file_lock
+
+    path = _settings_path()
+    with file_lock(path.with_name(path.name + ".lock")):
+        data = _read_settings()
+        for key, value in values.items():
+            if value is None:
+                data.pop(key, None)
+            else:
+                data[key] = value
+        try:
+            atomic_write_json(path, data)
+        except OSError:
+            pass
 
 
 def load_auto_update_preference() -> bool:
@@ -547,50 +672,120 @@ def _save_last_check_time() -> None:
 
 
 class UpdateCheckThread(QThread):
-    """Background thread that checks, downloads, and installs updates."""
+    """Check GitHub for a newer release.
 
-    update_found = Signal(str, str)
-    update_complete = Signal(bool, str)
-    progress = Signal(int)
+    Automatic startup checks keep the 24-hour throttle and report a release
+    through ``update_found``. Manual checks pass ``force=True`` to bypass the
+    throttle and receive explicit ``up_to_date`` / ``check_failed`` signals.
+    """
+
+    update_found = Signal(object)  # release dict
+    up_to_date = Signal(str)  # current version
+    check_failed = Signal(str)
+    skipped = Signal()
+
+    def __init__(self, *, force: bool = False, parent=None):
+        super().__init__(parent)
+        self.force = force
 
     def run(self):
+        import requests
+
         try:
             import time as _time
 
-            # Throttle: skip if checked within 24 hours
-            if _time.time() - _load_last_check_time() < 86400:
+            if not self.force and _time.time() - _load_last_check_time() < 86400:
+                self.skipped.emit()
                 return
 
             current = get_current_version()
             try:
                 release = get_latest_release_info()
-            except requests.RequestException:
-                # Offline, rate-limited or GitHub unavailable: retry on the
-                # next launch without a popup.
+            except requests.exceptions.HTTPError as e:
+                status = e.response.status_code if e.response is not None else None
+                if not self.force and status == 403:
+                    self.skipped.emit()
+                    return
+                if status == 403:
+                    self.check_failed.emit(
+                        "Could not check for updates: GitHub API rate limit reached. "
+                        "Try again later."
+                    )
+                else:
+                    self.check_failed.emit(f"Could not check for updates: {e}")
                 return
+            except requests.RequestException as e:
+                self.check_failed.emit(f"Could not check for updates: {e}")
+                return
+            except Exception as e:
+                self.check_failed.emit(f"Update check failed: {e}")
+                return
+
             # Only a check GitHub answered counts. Saving before the request
             # meant an offline or rate-limited launch blocked checks for a day.
             _save_last_check_time()
             latest_tag = release.get("tag_name", "")
-            assets = release.get("assets", [])
 
             if not should_update(current, latest_tag):
+                self.up_to_date.emit(current)
                 return
 
-            self.update_found.emit(latest_tag, release.get("html_url", ""))
+            self.update_found.emit(release)
+        except Exception as e:
+            self.check_failed.emit(f"Update check failed: {e}")
 
+
+class UpdateDownloadThread(QThread):
+    """Download, verify and install a release discovered by UpdateCheckThread."""
+
+    stage = Signal(str)
+    progress = Signal(int)
+    bytes_progress = Signal(int, int)
+    update_complete = Signal(bool, str)
+
+    def __init__(self, release: dict, parent=None):
+        super().__init__(parent)
+        self.release = release
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self):
+        import requests
+
+        try:
+            current = get_current_version()
+            latest_tag = self.release.get("tag_name", "")
+            if not should_update(current, latest_tag):
+                self.update_complete.emit(False, "You're already on the latest version.")
+                return
+            assets = self.release.get("assets", [])
             asset = get_platform_asset(assets)
             if not asset:
-                self.update_complete.emit(False, "No compatible release asset found.")
+                self.update_complete.emit(
+                    False, "No compatible release asset found for this system."
+                )
                 return
 
             download_url = asset["browser_download_url"]
             appimage = running_appimage()
+            self.stage.emit(f"Downloading {asset['name']}…")
+            self.progress.emit(0)
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_path = Path(tmp)
-                self.progress.emit(25)
-                archive = download_asset(download_url, tmp_path)
-                self.progress.emit(50)
+                archive = download_asset(
+                    download_url,
+                    tmp_path,
+                    progress_cb=self._on_download_progress,
+                    cancel_event=self._cancel_event,
+                )
+                if self._cancel_event.is_set():
+                    self.update_complete.emit(False, "Update cancelled.")
+                    return
+                self.progress.emit(80)
+                self.stage.emit("Verifying update signature and checksum…")
+
                 # Supply-chain verification, failing closed at every step:
                 # 1. the checksums file must carry a valid signature from the
                 #    project's release key (see release_signing.py), so it
@@ -631,13 +826,17 @@ class UpdateCheckThread(QThread):
                 if failure is not None:
                     self.update_complete.emit(False, failure)
                     return
+                if self._cancel_event.is_set():
+                    self.update_complete.emit(False, "Update cancelled.")
+                    return
+                self.progress.emit(90)
+                self.stage.emit("Installing update…")
                 if appimage is not None:
                     # The AppImage is already the artifact; unpacking it would
                     # only produce a stray bare binary.
                     stage_appimage_update(archive, appimage)
                 else:
                     binary = extract_binary(archive, tmp_path)
-                    self.progress.emit(75)
                     install_update(binary)
                 self.progress.emit(100)
 
@@ -648,12 +847,25 @@ class UpdateCheckThread(QThread):
                     "next time you launch THE SYSTEM.",
                 )
             else:
-                self.update_complete.emit(True, f"Updated to {latest_tag}. Please restart the app.")
+                self.update_complete.emit(
+                    True, f"Updated to {latest_tag}. Please restart the app."
+                )
 
+        except UpdateCancelled:
+            self.update_complete.emit(False, "Update cancelled.")
         except requests.exceptions.HTTPError as e:
-            # Rate limit hit — fail silently, no popup
             if e.response is not None and e.response.status_code == 403:
-                return
-            self.update_complete.emit(False, f"Update failed: {e}")
+                self.update_complete.emit(
+                    False,
+                    "Update failed: GitHub API rate limit reached. Try again later.",
+                )
+            else:
+                self.update_complete.emit(False, f"Update failed: {e}")
         except Exception as e:
             self.update_complete.emit(False, f"Update failed: {e}")
+
+    def _on_download_progress(self, done: int, total: int) -> None:
+        self.bytes_progress.emit(int(done), int(total))
+        if total > 0:
+            # Reserve the last 20% for verification and installation.
+            self.progress.emit(min(80, int(done * 80 / total)))

@@ -25,25 +25,32 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional
 
 from system_sl.utils.theme_gen import (
     DEFAULT_TOKENS,
-    PRECONVERT_EXTS,
     open_image,
     resolve_wallpaper_path,
 )
 
 LOG = logging.getLogger(__name__)
 
-WALLUST_CONFIG_VERSION = "1"
+WALLUST_CONFIG_VERSION = "2"
 # Bump whenever palette_to_tokens() changes how colours are derived, so cached
 # palettes made by the old mapping are not served after an upgrade.
 PALETTE_MAPPING_VERSION = "2"
 WALLUST_BIN_ENV = "SYSTEM_SL_WALLUST"
 WALLUST_TIMEOUT = 25.0
+# wallust's salience colour space scales with pixel count and can run for
+# minutes on a 5K wallpaper. Scaling the image down first keeps extraction to
+# roughly a second while preserving the palette wallust would pick anyway.
+EXTRACTION_MAX_EDGE = 256
+# Temp directories left behind by a killed run are only removed once they are
+# this old, so a run in another process is never deleted mid-write.
+STALE_TEMP_AGE_SECONDS = 3600
 
 # Running wallust processes, so a shutdown can end them. Without this a worker
 # thread blocked in communicate() can outlive the 5 s shutdown wait (the
@@ -84,10 +91,14 @@ def _bundled_dirs():
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         yield Path(meipass)
+        yield Path(meipass) / "wallust"
         yield Path(meipass) / "_internal"
+        yield Path(meipass) / "_internal" / "wallust"
     executable = Path(sys.executable)
     yield executable.parent
+    yield executable.parent / "wallust"
     yield executable.parent / "_internal"
+    yield executable.parent / "_internal" / "wallust"
     # A source checkout built locally: <repo>/vendor/wallust/wallust.
     yield Path(__file__).resolve().parents[3] / "vendor" / "wallust"
 
@@ -106,7 +117,49 @@ def find_wallust() -> Optional[str]:
             if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
                 return str(candidate)
 
-    return shutil.which("wallust")
+    system = shutil.which("wallust")
+    if system:
+        return system
+
+    try:
+        from system_sl.services import wallust_installer
+
+        managed = wallust_installer.find_installed_executable()
+    except Exception:
+        managed = None
+    if managed and os.path.isfile(managed):
+        return managed
+
+    return None
+
+
+def ensure_wallust(cancel_event: threading.Event | None = None) -> Optional[str]:
+    """Return wallust, downloading the pinned managed copy if it is missing.
+
+    Run this off the GUI thread: a first run on Windows without a bundled
+    binary downloads a small archive from the pinned release.
+    """
+    binary = find_wallust()
+    if binary:
+        return binary
+    try:
+        from system_sl.services import wallust_installer
+
+        if not wallust_installer.manifest_configured():
+            return None
+        return wallust_installer.ensure_installed(cancel_event=cancel_event)
+    except Exception as exc:
+        LOG.debug("Could not install wallust automatically: %s", exc)
+        return None
+
+
+def wallust_installable() -> bool:
+    try:
+        from system_sl.services import wallust_installer
+
+        return wallust_installer.manifest_configured()
+    except Exception:
+        return False
 
 
 def wallust_available() -> bool:
@@ -304,16 +357,40 @@ def _write_private_config(config_dir: Path, target: Path) -> None:
     (config_dir / "wallust.toml").write_text(config, encoding="utf-8")
 
 
-def _convert_to_png(image_path: str, directory: Path) -> Optional[str]:
-    """Convert a format wallust may not decode (JXL/AVIF/HEIC) to PNG."""
+def _prepare_image(image_path: str, directory: Path) -> Optional[str]:
+    """Downscale and decode the wallpaper into a small PNG for wallust.
+
+    Besides handling formats wallust may not decode (JXL/AVIF/HEIC), this
+    bounds the pixel count so ``color_space = "salience"`` stays fast. The
+    original path is only passed to wallust when Pillow cannot read the image.
+    """
     target = directory / "wallpaper.png"
     try:
         with open_image(image_path) as image:
-            image.convert("RGB").save(target, format="PNG")
+            image = image.convert("RGB")
+            image.thumbnail((EXTRACTION_MAX_EDGE, EXTRACTION_MAX_EDGE))
+            image.save(target, format="PNG")
         return str(target)
     except Exception as exc:
-        LOG.debug("Could not convert %s for wallust: %s", image_path, exc)
+        LOG.debug("Could not prepare %s for wallust: %s", image_path, exc)
         return None
+
+
+def _cleanup_stale_temp_dirs(max_age: float = STALE_TEMP_AGE_SECONDS) -> None:
+    """Remove wallust working directories abandoned by a killed process."""
+    try:
+        entries = list(cache_dir().iterdir())
+    except OSError:
+        return
+    cutoff = time.time() - max_age
+    for entry in entries:
+        if not entry.name.startswith("wallust-") or not entry.is_dir():
+            continue
+        try:
+            if entry.stat().st_mtime < cutoff:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def _run_wallust_once(binary: str, image_path: str) -> Optional[Dict[str, str]]:
@@ -442,33 +519,16 @@ def _extract_palette(image_path: str) -> Optional[Dict[str, str]]:
             LOG.warning(_MISSING_WALLUST_MESSAGE)
         return None
 
-    # wallust's image decoder may not handle JXL/AVIF/HEIC. Convert those first.
-    if image_path.lower().endswith(PRECONVERT_EXTS):
-        directory = Path(tempfile.mkdtemp(prefix="wallust-convert-", dir=str(_ensure_cache_dir())))
-        try:
-            converted = _convert_to_png(image_path, directory)
-            if converted:
-                palette = _run_wallust_once(binary, converted)
-                if palette:
-                    return palette
-        finally:
-            shutil.rmtree(directory, ignore_errors=True)
-
-    palette = _run_wallust_once(binary, image_path)
-    if palette:
-        return palette
-
-    # Some other format failed to decode: let Pillow try once as PNG, unless the
-    # extension already said it needed conversion.
-    if not image_path.lower().endswith(PRECONVERT_EXTS):
-        directory = Path(tempfile.mkdtemp(prefix="wallust-convert-", dir=str(_ensure_cache_dir())))
-        try:
-            converted = _convert_to_png(image_path, directory)
-            if converted:
-                return _run_wallust_once(binary, converted)
-        finally:
-            shutil.rmtree(directory, ignore_errors=True)
-    return None
+    _cleanup_stale_temp_dirs()
+    directory = Path(tempfile.mkdtemp(prefix="wallust-", dir=str(_ensure_cache_dir())))
+    try:
+        prepared = _prepare_image(image_path, directory)
+        if prepared is not None:
+            return _run_wallust_once(binary, prepared)
+        # Pillow could not decode the image; wallust may still be able to.
+        return _run_wallust_once(binary, image_path)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 @dataclass(frozen=True)
@@ -688,75 +748,53 @@ def palette_to_tokens(palette: Dict[str, str]) -> Dict[str, str]:
     """
     accent = _pick_accent(palette)
 
-    # Dynamic mode is always dark. Clamp the extracted background accordingly.
-    hue, lightness, saturation = _hls(palette.get("background", DEFAULT_TOKENS["sys_color_background"]))
-    background = _rgb_to_hex(
-        component * 255
-        for component in colorsys.hls_to_rgb(hue, min(lightness, 0.075), min(saturation, 0.55))
-    )
+    # Dynamic mode is always dark. Glass Black base with wallust-derived accent.
+    # The background/surface are fixed Glass Black; only accent varies.
+    surface = "#09090c"
 
-    hue, lightness, saturation = _hls(accent)
-    accent = _rgb_to_hex(
-        component * 255
-        for component in colorsys.hls_to_rgb(
-            hue,
-            min(0.74, max(0.56, lightness)),
-            min(0.92, max(0.45, saturation)),
-        )
-    )
-
-    surface = _mix(background, accent, 0.07)
-    surface_raised = _mix(background, accent, 0.12)
-    border = _mix(background, accent, 0.55)
-    border_muted = _mix(background, accent, 0.22)
-
-    primary = _ensure_contrast(accent, background, 3.0)
+    # Use wallust accent for primary, but keep Glass Black for everything else
+    primary = _ensure_contrast(accent, "#050507", 3.0)
     primary_light = _ensure_contrast(
         _with_lightness(primary, max(0.78, _hls(primary)[1])), surface, 4.5
     )
-    text_main = _ensure_contrast(_mix("#ffffff", accent, 0.08), surface, 7.0)
-    text_secondary = _ensure_contrast(_mix(text_main, background, 0.30), surface, 4.5)
     text_highlight = _ensure_contrast(
         _with_lightness(primary, max(0.84, _hls(primary)[1])), surface, 4.5
     )
-    # Muted text is only used for disabled controls, which WCAG exempts;
-    # 3:1 keeps them visibly inactive but still legible.
-    text_muted = _ensure_contrast(_mix(text_main, background, 0.55), surface, 3.0)
 
     # Translucent fills, flattened onto the surface they are drawn over, so
     # the text on them can be checked: button text sits on primary_dim, and
     # highlighted or selected text sits on primary_hover.
-    dim_fill = _mix(surface, primary, 0.10)
-    hover_fill = _mix(surface, primary, 0.20)
+    dim_fill = _mix(surface, primary, 0.12)
+    hover_fill = _mix(surface, primary, 0.18)
     primary_light = _ensure_contrast(primary_light, dim_fill, 4.5)
     text_highlight = _ensure_contrast(text_highlight, hover_fill, 4.5)
-    selection_text = _ensure_contrast(_text_on(border), hover_fill, 4.5)
 
-    success = _pick_semantic(palette, ((85, 175),), "#4ade80")
+    # Semantic accents: use fixed Glass Black values (not wallust-derived)
+    success = "#30d158"
     success = _ensure_contrast(success, surface, 4.5)
-    alert = _pick_semantic(palette, ((0, 25), (330, 360)), "#ff6b8a")
+    alert = "#ff453a"
     alert = _ensure_contrast(alert, surface, 4.5)
 
     return {
-        "sys_color_background": background,
-        "sys_color_surface": surface,
-        "sys_color_surface_raised": surface_raised,
-        "sys_color_border": border,
-        "sys_color_border_muted": border_muted,
+        "sys_color_background": "#050507",
+        "sys_color_surface": "#09090c",
+        "sys_color_surface_raised": "#121216",
+        "sys_color_border": "#1f1f23",
+        "sys_color_border_muted": "#14141a",
         "sys_color_primary": primary,
         "sys_color_primary_light": primary_light,
-        "sys_color_primary_dim": _rgba(primary, 0.10),
-        "sys_color_primary_hover": _rgba(primary, 0.20),
-        "sys_color_primary_pressed": _rgba(primary, 0.30),
-        "sys_color_text_main": text_main,
-        "sys_color_text_secondary": text_secondary,
-        "sys_color_text_highlight": text_highlight,
-        "sys_color_text_muted": text_muted,
-        "sys_color_on_primary": _text_on(primary),
-        "sys_color_button_text": primary_light,
-        "sys_color_success": success,
-        "sys_color_alert": alert,
-        "sys_color_on_alert": _text_on(alert),
-        "sys_color_disabled_surface": "rgba(255, 255, 255, 0.03)",
-        "sys_color_selection_text": selection_text,
+        "sys_color_primary_dim": _rgba(primary, 0.12),
+        "sys_color_primary_hover": _rgba(primary, 0.18),
+        "sys_color_primary_pressed": _rgba(primary, 0.28),
+        "sys_color_text_main": "#f5f5f7",
+        "sys_color_text_secondary": "#a1a1aa",
+        "sys_color_text_highlight": "#f5f5f7",
+        "sys_color_text_muted": "#63636b",
+        "sys_color_on_primary": "#09090b",
+        "sys_color_button_text": "#f5f5f7",
+        "sys_color_success": "#30d158",
+        "sys_color_alert": "#ff453a",
+        "sys_color_on_alert": "#09090b",
+        "sys_color_disabled_surface": "rgba(150, 230, 255, 0.04)",
+        "sys_color_selection_text": "#f5f5f7",
     }

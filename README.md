@@ -8,13 +8,13 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 
 <table>
   <tr>
-    <td align="center"><img src="src/system_sl/assets/main.gif" width="240" alt="Main menu"/><br/><em>Main menu</em></td>
-    <td align="center"><img src="src/system_sl/assets/tasks.gif" width="240" alt="Task manager"/><br/><em>Task manager</em></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: light)" srcset="src/system_sl/assets/main-dark.gif"><img src="src/system_sl/assets/main.gif" width="240" alt="Main menu"></picture><br/><em>Main menu</em></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: light)" srcset="src/system_sl/assets/tasks-dark.gif"><img src="src/system_sl/assets/tasks.gif" width="240" alt="Task manager"></picture><br/><em>Task manager</em></td>
   </tr>
   <tr>
-    <td align="center"><img src="src/system_sl/assets/chat.gif" width="240" alt="Chat"/><br/><em>Chat</em></td>
-    <td align="center"><img src="src/system_sl/assets/notification.gif" width="240" alt="System notification"/><br/><em>System notification</em></td>
-    <td align="center"><img src="src/system_sl/assets/settings.gif" width="240" alt="Settings window"/><br/><em>Settings</em></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: light)" srcset="src/system_sl/assets/chat-dark.gif"><img src="src/system_sl/assets/chat.gif" width="240" alt="Chat"></picture><br/><em>Chat</em></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: light)" srcset="src/system_sl/assets/notification-dark.gif"><img src="src/system_sl/assets/notification.gif" width="240" alt="System notification"></picture><br/><em>System notification</em></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: light)" srcset="src/system_sl/assets/settings-dark.gif"><img src="src/system_sl/assets/settings.gif" width="240" alt="Settings window"></picture><br/><em>Settings</em></td>
   </tr>
 </table>
 
@@ -27,13 +27,13 @@ SL is a personal progression system inspired by Solo Leveling. You define your d
 - **Your Choice of Model** — Google Gemini, Ollama, LM Studio, OpenRouter, Groq, Together AI, or any OpenAI-compatible endpoint. Switch models from the chat panel.
 - **Document Attachments** — Attach or drag in a PDF, DOCX, HTML, or text file and review the tasks found in it before they're added. Scanned PDFs are read with OCR.
 - **Google Tasks Sync** — Import your Google Tasks as quests. Opt-in from Settings.
-- **Daily Intel** — A personalized daily briefing from trusted technology and industry feeds, organized by your persona, active quests, and general discovery. Includes explainable relevance, AI or local summaries, feedback controls, and offline caching.
+- **Daily Intel** — A personalized daily briefing from trusted technology and industry feeds, organized by your persona, active quests, and general discovery. Includes AI or local summaries, feedback controls, and offline caching.
 - **Desktop Reminders** — Notifications drawn by the app as styled Qt popups, with custom notification sounds. They are not OS-native notifications.
 - **Background Reminder** — An hourly notifier that keeps you on track, with its own on/off switch.
-- **ActivityWatch Tracking** — Optional local window and AFK tracking through a bundled, checksum-verified ActivityWatch server. Works on GNOME, Plasma, sway, Hyprland and X11 desktops, with per-user data isolation. See [ActivityWatch Tracking](https://github.com/sproutcake23/System-SL/wiki/ActivityWatch).
+- **ActivityWatch Tracking** — Optional local window and AFK tracking through a managed, checksum-verified ActivityWatch server. The **Activity** window shows a local digital-wellbeing dashboard: an app-share donut, a stacked day band, continuous app-level session rows with quiet away time, expandable title detail, and separate focus and active time. A configurable break threshold stitches short pauses into continuous sessions, and window-title changes stay inside one session instead of fragmenting the timeline. Data never reaches the chatbot and is private to your user. Works on GNOME, Plasma, sway, Hyprland and X11 desktops, and on Windows x86_64 with the official window and AFK watchers. See [ActivityWatch Tracking](https://github.com/sproutcake23/System-SL/wiki/ActivityWatch).
 - **Cross-Platform Autostart** — Register the notifier on Linux, Windows, or macOS.
 - **Themes** — Follow the system’s light/dark appearance, choose Light, pick a darker near-black Dark palette, or generate colors from your wallpaper.
-- **Tabbed Settings and Collapsible Sidebar** — All options live in one Settings window, and `Ctrl+Shift+S` shrinks the sidebar to a rail of icons.
+- **Browser-Style Tabs** — Open a fresh Agent tab with the inline `+` or `Ctrl+T`, drag tabs into separate windows to work side by side, right-click for reopen/reattach options, and restore them at startup. Each chat tab keeps its own history and can reply in parallel; `Ctrl+Tab` navigates tabs, `Ctrl+W` closes one, and `Ctrl+Shift+S` shrinks the sidebar.
 - **System Tray** — Optionally keep the app running in the tray when you close the window.
 - **Auto Update** — Optionally install new releases at launch. A download is installed only when the release's SHA-256 checksums are signed with the project's release key and the download matches them; anything unsigned, mis-signed or mismatched is refused.
 - **Secure Key Storage** — API keys and Google tokens are kept in your system keyring, or an encrypted file if none is available.

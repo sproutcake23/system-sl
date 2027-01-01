@@ -115,7 +115,15 @@ class CrossPlatformAutostart:
         if not command:
             return None
         try:
-            return shlex.split(command.replace("%%", "%"), posix=self.os_type != "Windows")
+            if self.os_type == "Windows":
+                parts = shlex.split(command.replace("%%", "%"), posix=False)
+                return [
+                    part[1:-1]
+                    if len(part) >= 2 and part[0] == part[-1] == '"'
+                    else part
+                    for part in parts
+                ]
+            return shlex.split(command.replace("%%", "%"), posix=True)
         except ValueError:
             return None
 

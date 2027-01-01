@@ -1,8 +1,8 @@
 """Daily Intel window for THE SYSTEM.
 
-Aether-styled, card-based briefing with three sections, feedback controls and
-a preferences dialog. All external article text is rendered as plain text and
-never interpreted as HTML.
+Aether-styled, card-based briefing with sections, feedback controls and an
+embeddable News preferences page. All external article text is rendered as
+plain text and never interpreted as HTML.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import html
 from datetime import datetime
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QMessageBox,
     QProgressBar,
@@ -36,14 +37,25 @@ from PySide6.QtWidgets import (
 
 from system_sl.frontend.gui.icons import get_icon
 from system_sl.frontend.gui.theme import get_current_theme_tokens
+from system_sl.frontend.gui.toast import show_toast
 from system_sl.intel.briefing import BriefingService, get_intel_service
 from system_sl.intel.topics import TOPICS
 from system_sl.services.intel_scheduler import IntelRefreshWorker
+from system_sl.utils.worker_threads import run_in_background
 
 SECTION_META = (
-    ("persona", "01", "Relevant to Your Journey", "Intelligence aligned with your Player Profile and long-term goals."),
+    ("goals", "01", "Relevant to Your Journey", "Intelligence aligned with your active goals and long-term direction."),
     ("tasks", "02", "Relevant to Your Active Quests", "Developments connected to the work currently on your board."),
     ("general", "03", "Beyond Your Horizon", "Important discoveries and industry shifts worth knowing, even outside your path."),
+)
+
+# Four semantic blocks replace the legacy three sections when a briefing has
+# them. Each block is an intersection of goal alignment and technicality.
+BLOCK_SECTION_META = (
+    ("aligned_technical", "01", "Aligned · Technical", "Matches your goals or work, and is technical."),
+    ("aligned_nontechnical", "02", "Aligned · Non-technical", "Matches your goals or work, outside technical fields."),
+    ("exploring_technical", "03", "Exploring · Technical", "Outside your goals for now, but technical and worth exploring."),
+    ("exploring_nontechnical", "04", "Exploring · Non-technical", "Wider horizon: non-technical developments beyond your path."),
 )
 
 CONTENT_STATUS_META = {
@@ -119,6 +131,85 @@ def _label(text: str, object_name: str, *, wrap: bool = True) -> QLabel:
     return label
 
 
+class _FlowLayout(QLayout):
+    """Left-to-right wrapping layout with even gaps, used for topic pills."""
+
+    def __init__(self, parent=None, spacing: int = 6) -> None:
+        super().__init__(parent)
+        self._items = []
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(spacing)
+
+    def addItem(self, item) -> None:  # noqa: N802 - Qt override
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):  # noqa: N802 - Qt override
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int):  # noqa: N802 - Qt override
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):  # noqa: N802 - Qt override
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt override
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt override
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802 - Qt override
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802 - Qt override
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(
+            margins.left() + margins.right(),
+            margins.top() + margins.bottom(),
+        )
+        return size
+
+    def _do_layout(self, rect: QRect, *, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        effective = rect.adjusted(
+            margins.left(), margins.top(), -margins.right(), -margins.bottom()
+        )
+        spacing = self.spacing()
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width() + spacing
+            if (
+                next_x - spacing > effective.right() + 1
+                and line_height > 0
+            ):
+                x = effective.x()
+                y += line_height + spacing
+                next_x = x + hint.width() + spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x = next_x
+            line_height = max(line_height, hint.height())
+        return y + line_height - rect.y() + margins.bottom()
+
+
 class ArticleCard(QFrame):
     """One article, with explanation, relevance and feedback controls."""
 
@@ -173,6 +264,25 @@ class ArticleCard(QFrame):
             )
             root.addWidget(status_label)
 
+        badges: list[str] = []
+        block_label = _clean(self.score.get("block_label") or self.entry.get("block"))
+        if block_label:
+            badges.append(block_label)
+        goal_fit = self.score.get("goal_fit")
+        matched_goal = _clean(self.score.get("matched_goal"))
+        try:
+            fit_value = float(goal_fit or 0)
+        except (TypeError, ValueError):
+            fit_value = 0.0
+        if matched_goal and fit_value > 0:
+            badges.append(f"{fit_value:.0f}% goal fit")
+        if self.article.get("outside_domains"):
+            badges.append("OUTSIDE YOUR DOMAINS")
+        if badges:
+            root.addWidget(_label("  ·  ".join(badges), "intelBadge"))
+        if matched_goal:
+            root.addWidget(_label(f"Matched goal: {matched_goal}", "intelMeta"))
+
         self._add_block(root, "WHAT HAPPENED", _clean(self.summary.get("what_happened")), "intelBody")
         self._add_block(root, "WHY IT MATTERS", _clean(self.summary.get("why_it_matters")), "intelWhy")
         self._add_block(root, "WHAT YOU CAN LEARN", _clean(self.summary.get("what_can_you_learn")), "intelBody")
@@ -219,8 +329,8 @@ class ArticleCard(QFrame):
 
         state = self.service.feedback_state(self.article.get("id", "")) if self.article.get("id") else {}
         for action, label, icon, tooltip in (
-            ("like", "Like", "like", "More stories like this"),
-            ("dislike", "Dislike", "dislike", "Fewer stories like this"),
+            ("like", "Like", "like", "More stories in this block (like this)"),
+            ("dislike", "Dislike", "dislike", "Fewer in this block; show the opposite block instead"),
             ("save", "Save", "save", "Save for later"),
             ("known", "Known", "known", "Mark as already known"),
         ):
@@ -345,12 +455,17 @@ class SourceEditorDialog(QDialog):
 
         root.addLayout(form)
 
-        buttons = QDialogButtonBox(
+        self._buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
+        self._buttons.accepted.connect(self._save)
+        self._buttons.rejected.connect(self.reject)
+        root.addWidget(self._buttons)
+        self._closed = False
+
+    def done(self, result: int) -> None:
+        self._closed = True
+        super().done(result)
 
     def _save(self) -> None:
         payload = {
@@ -363,33 +478,47 @@ class SourceEditorDialog(QDialog):
             "interval_minutes": self.interval_spin.value() or None,
             "extract": self.extract_check.isChecked(),
         }
-        try:
-            self.service.add_source(payload)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Invalid source", str(exc))
-            return
-        except Exception as exc:  # noqa: BLE001 - a bad source must not crash Intel
-            QMessageBox.warning(self, "Could not add source", str(exc))
-            return
-        self.accept()
+        save_btn = self._buttons.button(QDialogButtonBox.StandardButton.Save)
+        if save_btn is not None:
+            save_btn.setEnabled(False)
+
+        def _done(_res=None) -> None:
+            if self._closed:
+                return
+            self.accept()
+
+        def _fail(error: str) -> None:
+            if self._closed:
+                return
+            if save_btn is not None:
+                save_btn.setEnabled(True)
+            show_toast(self.parentWidget() or self, error, level="warning", title="Could not add source")
+
+        run_in_background(
+            lambda: self.service.add_source(payload),
+            on_result=_done,
+            on_error=_fail,
+        )
 
 
-class IntelPreferencesDialog(QDialog):
-    """Enable/disable, topics, sources and reset for Daily Intel."""
+class IntelPreferencesPage(QWidget):
+    """Embeddable News settings page: enable/disable, topics, sources and reset."""
 
-    def __init__(self, service: BriefingService, parent=None) -> None:
+    preferences_changed = Signal()
+
+    def __init__(self, service: BriefingService | None = None, parent=None) -> None:
         super().__init__(parent)
-        self.service = service
-        self.setWindowTitle("Daily Intel Preferences")
-        self.setMinimumSize(680, 600)
+        self.service = service or get_intel_service()
         self._topic_checks: dict[str, QCheckBox] = {}
         self._source_checks: dict[str, QCheckBox] = {}
+        self._shutdown = False
 
         root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
 
         intro = _label(
-            "Choose what the SYSTEM should watch. Personalization from your Player Profile and active quests "
+            "Choose what the SYSTEM should watch. Personalization from your active goals and quests "
             "is optional; general discovery works on its own.",
             "intelMeta",
         )
@@ -401,7 +530,7 @@ class IntelPreferencesDialog(QDialog):
         self.ai_summaries_check = QCheckBox("Use AI summaries")
         self.ai_summaries_check.setToolTip(
             "Send article text to your configured chatbot provider for a written summary.\n"
-            "Persona and quest context is only sent when the provider runs on this machine."
+            "Goal and quest context is only sent when the provider runs on this machine."
         )
         root.addWidget(self.ai_summaries_check)
         root.addWidget(
@@ -411,6 +540,53 @@ class IntelPreferencesDialog(QDialog):
                 "intelMeta",
             )
         )
+
+        exploration_row = QHBoxLayout()
+        exploration_row.addWidget(_label("Outside-domain exploration", "intelMeta"))
+        self.exploration_spin = QSpinBox()
+        self.exploration_spin.setRange(10, 15)
+        self.exploration_spin.setSuffix("%")
+        self.exploration_spin.setValue(12)
+        self.exploration_spin.setToolTip(
+            "Share of the briefing reserved for sources outside the ones you follow (10-15%)."
+        )
+        exploration_row.addWidget(self.exploration_spin)
+        exploration_row.addStretch(1)
+        root.addLayout(exploration_row)
+
+        self.goal_remote_check = QCheckBox(
+            "Allow sending goal titles to the configured remote LLM when picking sources"
+        )
+        self.goal_remote_check.setToolTip(
+            "Local LLMs are always allowed. Remote providers only receive goal/work titles, "
+            "never browsing activity."
+        )
+        root.addWidget(self.goal_remote_check)
+
+        goal_row = QHBoxLayout()
+        goal_row.addWidget(_label("Goal-based sources", "settingsHeading"))
+        goal_row.addStretch(1)
+        self._pick_button = QPushButton("Pick sources from goals")
+        self._pick_button.setObjectName("intelAction")
+        self._pick_button.setIcon(get_icon("success"))
+        self._pick_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pick_button.clicked.connect(self._pick_goal_sources)
+        goal_row.addWidget(self._pick_button)
+        root.addLayout(goal_row)
+
+        self.plan_label = _label("", "intelMeta")
+        root.addWidget(self.plan_label)
+
+        suggest_row = QHBoxLayout()
+        self.suggest_edit = QLineEdit()
+        self.suggest_edit.setPlaceholderText("Suggest a source: feed URL, domain or publication name")
+        suggest_row.addWidget(self.suggest_edit, stretch=1)
+        self._suggest_button = QPushButton("Suggest")
+        self._suggest_button.setObjectName("intelAction")
+        self._suggest_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._suggest_button.clicked.connect(self._suggest_source)
+        suggest_row.addWidget(self._suggest_button)
+        root.addLayout(suggest_row)
 
         root.addWidget(_label("Preferred topics", "settingsHeading"))
         topics_grid = QGridLayout()
@@ -440,24 +616,30 @@ class IntelPreferencesDialog(QDialog):
         source_scroll = QScrollArea()
         source_scroll.setWidgetResizable(True)
         source_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        source_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Bounded so the Settings scroll area owns page-level scrolling.
+        source_scroll.setMinimumHeight(140)
+        source_scroll.setMaximumHeight(280)
         source_widget = QWidget()
         self._source_layout = QVBoxLayout(source_widget)
         self._source_layout.setContentsMargins(0, 0, 0, 0)
         self._source_layout.setSpacing(4)
         self._rebuild_sources()
         source_scroll.setWidget(source_widget)
-        root.addWidget(source_scroll, stretch=1)
+        root.addWidget(source_scroll)
 
+        actions = QHBoxLayout()
+        self.save_button = QPushButton("Save")
+        self.save_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_button.clicked.connect(self._save)
+        actions.addWidget(self.save_button)
         reset_button = QPushButton("Reset News Preferences")
         reset_button.clicked.connect(self._reset_preferences)
-        root.addWidget(reset_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        actions.addWidget(reset_button)
+        actions.addStretch(1)
+        root.addLayout(actions)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
-
-        self._reload()
+        self.reload()
 
     def _rebuild_sources(self) -> None:
         """Repaint the source rows from the current registry and health data."""
@@ -535,6 +717,107 @@ class IntelPreferencesDialog(QDialog):
             self._rebuild_sources()
             self._reload()
 
+    def shutdown(self) -> None:
+        """Ignore late results from background Suggest/Pick callbacks."""
+        self._shutdown = True
+
+    def reload(self) -> None:
+        """Refresh controls and the source list from current config/registry."""
+        self._reload()
+        self._rebuild_sources()
+
+    def _pick_goal_sources(self) -> None:
+        self._pick_button.setEnabled(False)
+        self._pick_button.setText("Picking…")
+
+        def _done(plan) -> None:
+            if self._shutdown:
+                return
+            self._pick_button.setEnabled(True)
+            self._pick_button.setText("Pick sources from goals")
+            domains = plan.get("domains") if isinstance(plan, dict) else []
+            skipped = str(plan.get("skipped") or "") if isinstance(plan, dict) else ""
+            if not domains and skipped:
+                show_toast(
+                    self.parentWidget() or self,
+                    f"No domains picked ({skipped}).",
+                    level="info",
+                    title="Goal-based sources",
+                )
+            self._rebuild_sources()
+            self._reload()
+
+        def _fail(error: str) -> None:
+            if self._shutdown:
+                return
+            self._pick_button.setEnabled(True)
+            self._pick_button.setText("Pick sources from goals")
+            show_toast(self.parentWidget() or self, error, level="warning", title="Could not pick sources")
+
+        run_in_background(
+            lambda: self.service.plan_sources(force=True),
+            on_result=_done,
+            on_error=_fail,
+        )
+
+    def _suggest_source(self) -> None:
+        query = self.suggest_edit.text().strip()
+        if not query:
+            return
+        self._suggest_button.setEnabled(False)
+        self._suggest_button.setText("Searching…")
+
+        def _resolve():
+            result = self.service.suggest_source(query)
+            if not result or not isinstance(result.get("payload"), dict):
+                return None
+            self.service.add_source(result["payload"])
+            return result["payload"]
+
+        def _done(payload) -> None:
+            if self._shutdown:
+                return
+            self._suggest_button.setEnabled(True)
+            self._suggest_button.setText("Suggest")
+            if payload is None:
+                show_toast(
+                    self.parentWidget() or self,
+                    "Could not resolve that to a working RSS/Atom feed. Try a feed URL or domain.",
+                    level="info",
+                    title="Source not found",
+                )
+                return
+            self.suggest_edit.clear()
+            self._rebuild_sources()
+            self._reload()
+
+        def _fail(error: str) -> None:
+            if self._shutdown:
+                return
+            self._suggest_button.setEnabled(True)
+            self._suggest_button.setText("Suggest")
+            show_toast(self.parentWidget() or self, error, level="warning", title="Could not add source")
+
+        run_in_background(_resolve, on_result=_done, on_error=_fail)
+
+    def _show_plan(self) -> None:
+        try:
+            plan = self.service.store.load_source_plan()
+        except Exception:
+            plan = {}
+        domains = plan.get("domains") if isinstance(plan, dict) else []
+        lines = []
+        for item in domains[:6] if isinstance(domains, list) else []:
+            if not isinstance(item, dict):
+                continue
+            status = "added" if item.get("source_id") else "no feed found"
+            reason = str(item.get("reason") or "").strip()
+            lines.append(
+                f"{item.get('domain', '')} ({status})" + (f" — {reason}" if reason else "")
+            )
+        self.plan_label.setText("\n".join(lines))
+        self.plan_label.setVisible(bool(lines))
+
     def _remove_source(self, source_id: str) -> None:
         answer = QMessageBox.question(
             self,
@@ -549,7 +832,7 @@ class IntelPreferencesDialog(QDialog):
         try:
             self.service.remove_source(source_id)
         except Exception as exc:  # noqa: BLE001 - removal must not crash the dialog
-            QMessageBox.warning(self, "Could not remove source", str(exc))
+            show_toast(self.parentWidget() or self, str(exc), level="warning", title="Could not remove source")
             return
         self._rebuild_sources()
         self._reload()
@@ -558,6 +841,9 @@ class IntelPreferencesDialog(QDialog):
         config = self.service.get_config()
         self.enabled_check.setChecked(bool(config.get("enabled", False)))
         self.ai_summaries_check.setChecked(bool(config.get("ai_summaries", False)))
+        self.exploration_spin.setValue(int(config.get("exploration_percent", 12)))
+        self.goal_remote_check.setChecked(bool(config.get("goal_source_remote_consent", False)))
+        self._show_plan()
         preferred = set(config.get("preferred_topics", []))
         for topic, check in self._topic_checks.items():
             check.setChecked(topic in preferred)
@@ -568,39 +854,51 @@ class IntelPreferencesDialog(QDialog):
     def _save(self) -> None:
         self.service.set_enabled(self.enabled_check.isChecked())
         self.service.set_ai_summaries(self.ai_summaries_check.isChecked())
+        self.service.set_exploration_percent(self.exploration_spin.value())
+        self.service.set_goal_source_remote_consent(self.goal_remote_check.isChecked())
         self.service.set_preferred_topics(
             [topic for topic, check in self._topic_checks.items() if check.isChecked()]
         )
         for source_id, check in self._source_checks.items():
             self.service.set_source_enabled(source_id, check.isChecked())
-        self.accept()
+        show_toast(
+            self.window() or self,
+            "News preferences saved.",
+            level="success",
+            title="News",
+        )
+        self.preferences_changed.emit()
 
     def _reset_preferences(self) -> None:
         answer = QMessageBox.question(
             self,
             "Reset News Preferences",
             "Clear your likes, dislikes, saved articles and topic choices?\n"
-            "Your Player Profile and quests will not be changed.",
+            "Your goals and quests will not be changed.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.service.reset_preferences()
-            self._reload()
+            self.reload()
 
 
 class DailyIntelWindow(QWidget):
     """Main Daily Intel window."""
 
     tasks_requested = Signal()
+    goals_requested = Signal()
     settings_requested = Signal()
+    news_settings_requested = Signal()
     enabled_changed = Signal(bool)
 
     def __init__(self, service: BriefingService | None = None, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Daily Intel")
-        self.setMinimumSize(900, 620)
-        self.resize(980, 760)
+        if parent is None:
+            # An embedded tab must not force the main window to be this large.
+            self.setMinimumSize(900, 620)
+            self.resize(980, 760)
 
         self.service = service or get_intel_service()
         self._briefing: Optional[dict] = None
@@ -644,14 +942,15 @@ class DailyIntelWindow(QWidget):
         root.addLayout(header)
 
         self.topic_container = QWidget()
+        self.topic_container.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         topic_layout = QVBoxLayout(self.topic_container)
         topic_layout.setContentsMargins(0, 0, 0, 0)
-        topic_layout.setSpacing(4)
+        topic_layout.setSpacing(6)
         topic_layout.addWidget(_label("Your topics", "intelMeta", wrap=False))
-        self.topic_grid = QGridLayout()
-        self.topic_grid.setHorizontalSpacing(4)
-        self.topic_grid.setVerticalSpacing(4)
-        topic_layout.addLayout(self.topic_grid)
+        self.topic_layout = _FlowLayout(spacing=6)
+        topic_layout.addLayout(self.topic_layout)
         root.addWidget(self.topic_container)
         self._topic_buttons: dict[str, QPushButton] = {}
         self._topic_timer = QTimer(self)
@@ -667,11 +966,16 @@ class DailyIntelWindow(QWidget):
         suggestion_layout.setSpacing(8)
         self.suggestion_label = _label("", "intelSuggestionText")
         suggestion_layout.addWidget(self.suggestion_label, stretch=1)
-        quests_button = QPushButton("Open Quests")
-        quests_button.setObjectName("intelAction")
-        quests_button.setIcon(get_icon("tasks"))
-        quests_button.clicked.connect(self.tasks_requested.emit)
-        suggestion_layout.addWidget(quests_button)
+        self.goals_button = QPushButton("Open Goals")
+        self.goals_button.setObjectName("intelAction")
+        self.goals_button.setIcon(get_icon("success"))
+        self.goals_button.clicked.connect(self.goals_requested.emit)
+        suggestion_layout.addWidget(self.goals_button)
+        self.quests_button = QPushButton("Open Quests")
+        self.quests_button.setObjectName("intelAction")
+        self.quests_button.setIcon(get_icon("tasks"))
+        self.quests_button.clicked.connect(self.tasks_requested.emit)
+        suggestion_layout.addWidget(self.quests_button)
         self.suggestion.setVisible(False)
         root.addWidget(self.suggestion)
 
@@ -687,9 +991,18 @@ class DailyIntelWindow(QWidget):
         self.progress.setVisible(False)
         root.addWidget(self.progress)
 
+        self.state_card = QFrame()
+        self.state_card.setObjectName("intelStateCard")
+        state_card_layout = QVBoxLayout(self.state_card)
+        state_card_layout.setContentsMargins(24, 28, 24, 28)
+        state_card_layout.setSpacing(12)
+        state_card_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
         self.state_label = _label("", "intelState")
+        self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.state_label.setWordWrap(True)
         self.state_label.setVisible(False)
-        root.addWidget(self.state_label)
+        state_card_layout.addWidget(self.state_label)
 
         self.state_actions = QWidget()
         state_layout = QHBoxLayout(self.state_actions)
@@ -700,19 +1013,22 @@ class DailyIntelWindow(QWidget):
         self.retry_button.setIcon(get_icon("refresh"))
         self.retry_button.clicked.connect(self._manual_refresh)
         self.enable_button = QPushButton("Enable Daily Intel")
-        self.enable_button.setObjectName("intelAction")
-        self.enable_button.setIcon(get_icon("success"))
+        self.enable_button.setObjectName("intelEnablePrimary")
+        self.enable_button.setIcon(get_icon("success", role="sys_color_on_primary"))
+        self.enable_button.setCursor(Qt.PointingHandCursor)
         self.enable_button.clicked.connect(self._enable_daily_intel)
         self.state_preferences_button = QPushButton(_button_text("Sources & Topics"))
         self.state_preferences_button.setObjectName("intelAction")
         self.state_preferences_button.setIcon(get_icon("settings"))
         self.state_preferences_button.clicked.connect(self._open_preferences)
+        state_layout.addStretch(1)
         state_layout.addWidget(self.retry_button)
         state_layout.addWidget(self.enable_button)
         state_layout.addWidget(self.state_preferences_button)
         state_layout.addStretch(1)
         self.state_actions.setVisible(False)
-        root.addWidget(self.state_actions)
+        state_card_layout.addWidget(self.state_actions)
+        root.addWidget(self.state_card)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -757,6 +1073,7 @@ class DailyIntelWindow(QWidget):
 
     def _show_loading(self) -> None:
         self.warning_label.setVisible(False)
+        self.state_card.setVisible(True)
         self.state_label.setText("Consulting trusted sources and preparing your briefing…")
         self.state_label.setVisible(True)
         self.progress.setVisible(True)
@@ -768,6 +1085,7 @@ class DailyIntelWindow(QWidget):
         self._clear_content()
         self.progress.setVisible(False)
         self.warning_label.setVisible(False)
+        self.state_card.setVisible(True)
         self.state_label.setText(
             "Daily Intel is turned off. Enable it to receive a daily briefing from trusted sources."
         )
@@ -780,6 +1098,7 @@ class DailyIntelWindow(QWidget):
     def _show_empty(self, message: str) -> None:
         self._clear_content()
         self.progress.setVisible(False)
+        self.state_card.setVisible(True)
         self.state_label.setText(message)
         self.state_label.setVisible(True)
         self._set_state_buttons(retry=True, enable=False, preferences=True)
@@ -787,6 +1106,7 @@ class DailyIntelWindow(QWidget):
 
     def _show_error(self, message: str) -> None:
         self.progress.setVisible(False)
+        self.state_card.setVisible(True)
         self.state_label.setText(f"Daily Intel could not be prepared. {message}")
         self.state_label.setVisible(True)
         self._set_state_buttons(retry=True, enable=False, preferences=True)
@@ -822,10 +1142,18 @@ class DailyIntelWindow(QWidget):
         else:
             self.warning_label.setVisible(False)
 
-        sections = briefing.get("sections") if isinstance(briefing.get("sections"), dict) else {}
-        entries_by_section = {
-            key: self._visible_entries(sections.get(key, [])) for key, _, _, _ in SECTION_META
-        }
+        blocks = briefing.get("blocks") if isinstance(briefing.get("blocks"), dict) else None
+        if blocks:
+            section_meta = BLOCK_SECTION_META
+            entries_by_section = {
+                key: self._visible_entries(blocks.get(key, [])) for key, _, _, _ in section_meta
+            }
+        else:
+            sections = briefing.get("sections") if isinstance(briefing.get("sections"), dict) else {}
+            section_meta = SECTION_META
+            entries_by_section = {
+                key: self._visible_entries(sections.get(key, [])) for key, _, _, _ in section_meta
+            }
         total = sum(len(entries) for entries in entries_by_section.values())
         if total == 0:
             message = "No suitable intelligence found for your current preferences."
@@ -837,11 +1165,12 @@ class DailyIntelWindow(QWidget):
 
         self._clear_content()
         self.progress.setVisible(False)
+        self.state_card.setVisible(False)
         self.state_label.setVisible(False)
         self.state_actions.setVisible(False)
         self.scroll.setVisible(True)
 
-        for key, number, title, subtitle in SECTION_META:
+        for key, number, title, subtitle in section_meta:
             entries = entries_by_section.get(key, [])
             if not entries:
                 continue
@@ -886,19 +1215,21 @@ class DailyIntelWindow(QWidget):
 
     def _update_suggestion(self, meta: dict) -> None:
         meta = meta if isinstance(meta, dict) else {}
-        has_persona = bool(meta.get("persona"))
+        has_goals = bool(meta.get("goals"))
         has_tasks = bool(meta.get("tasks"))
-        if has_persona and has_tasks:
+        if has_goals and has_tasks:
             self.suggestion.setVisible(False)
             return
 
-        if not has_persona and not has_tasks:
-            text = "Add your persona and active quests to receive personalized intelligence."
-        elif not has_persona:
-            text = "Add your persona to align this briefing with your long-term goals."
+        if not has_goals and not has_tasks:
+            text = "Add goals and active quests to receive personalized intelligence."
+        elif not has_goals:
+            text = "Add goals to align this briefing with your long-term direction."
         else:
             text = "Add active quests to connect intelligence to the work in front of you."
         self.suggestion_label.setText(text)
+        self.goals_button.setVisible(not has_goals)
+        self.quests_button.setVisible(not has_tasks)
         self.suggestion.setVisible(True)
 
     # ------------------------------------------------------------------
@@ -963,22 +1294,39 @@ class DailyIntelWindow(QWidget):
     # ------------------------------------------------------------------
 
     def _refresh_topic_chips(self) -> None:
-        while self.topic_grid.count():
-            item = self.topic_grid.takeAt(0)
+        while self.topic_layout.count():
+            item = self.topic_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
         self._topic_buttons = {}
+        self._topic_order = list(TOPICS)
         preferred = set(self.service.get_config().get("preferred_topics", []))
-        for index, topic in enumerate(TOPICS):
+        for topic in self._topic_order:
             button = QPushButton(_button_text(topic))
             button.setObjectName("intelChip")
             button.setCheckable(True)
             button.setChecked(topic in preferred)
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda checked, name=topic: self._on_topic_toggled(name, checked))
             self._topic_buttons[topic] = button
-            self.topic_grid.addWidget(button, index // 4, index % 4)
+            self.topic_layout.addWidget(button)
+        self._relayout_topics()
+
+    def _relayout_topics(self) -> None:
+        """Reflow compact topic pills for the current width."""
+        layout = getattr(self, "topic_layout", None)
+        if layout is None:
+            return
+        layout.invalidate()
+        container = getattr(self, "topic_container", None)
+        if container is not None:
+            container.updateGeometry()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._relayout_topics()
 
     def _on_topic_toggled(self, topic: str, checked: bool) -> None:
         config = self.service.get_config()
@@ -1025,15 +1373,18 @@ class DailyIntelWindow(QWidget):
             self._render(self._briefing)
 
     def _open_preferences(self) -> None:
-        dialog = IntelPreferencesDialog(self.service, self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._refresh_topic_chips()
-            if not self.service.get_config().get("enabled", False):
-                self._show_disabled()
-                self.enabled_changed.emit(False)
-                return
-            self.enabled_changed.emit(True)
-            self._start_refresh(force=True, allow_network=True)
+        """Navigate to Settings → News instead of opening a modal dialog."""
+        self.news_settings_requested.emit()
+
+    def on_preferences_applied(self) -> None:
+        """React to a save in the News settings tab."""
+        self._refresh_topic_chips()
+        if not self.service.get_config().get("enabled", False):
+            self._show_disabled()
+            self.enabled_changed.emit(False)
+            return
+        self.enabled_changed.emit(True)
+        self._start_refresh(force=True, allow_network=True)
 
     def _on_add_quest(self, title: str) -> None:
         """Add an article as a quest, only after explicit confirmation."""
@@ -1053,23 +1404,16 @@ class DailyIntelWindow(QWidget):
         try:
             add_tasks("general", title.strip())
         except ValueError:
-            QMessageBox.information(
-                self,
-                "Add Quest",
-                "A quest with this title already exists.",
-            )
+            show_toast(self, "A quest with this title already exists.", level="info", title="Add Quest")
             return
         except Exception as exc:  # noqa: BLE001 - a quest failure must not crash Intel
-            QMessageBox.warning(
-                self,
-                "Add Quest",
-                f"The quest could not be added: {exc}",
-            )
+            show_toast(self, f"The quest could not be added: {exc}", level="warning", title="Add Quest")
             return
-        QMessageBox.information(
+        show_toast(
             self,
-            "Add Quest",
             "Quest added. It will influence tomorrow's briefing.",
+            level="success",
+            title="Add Quest",
         )
 
     def _enable_daily_intel(self) -> None:

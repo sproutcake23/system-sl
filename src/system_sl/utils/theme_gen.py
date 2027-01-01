@@ -22,37 +22,11 @@ try:
 except Exception:  # pragma: no cover - optional dependency
     pillow_heif = None
 
-# The default (System dark) palette: THE SYSTEM's Solo Leveling navy.
-DEFAULT_TOKENS = {
-    "sys_color_background": "#060912",
-    "sys_color_surface": "#0b0f1a",
-    "sys_color_surface_raised": "#0e1626",
-    "sys_color_border": "#1f6f99",
-    "sys_color_border_muted": "#1a2638",
-    "sys_color_primary": "#00d9ff",
-    "sys_color_primary_light": "#67e8ff",
-    "sys_color_primary_dim": "rgba(0, 217, 255, 0.08)",
-    "sys_color_primary_hover": "rgba(0, 217, 255, 0.18)",
-    "sys_color_primary_pressed": "rgba(0, 217, 255, 0.30)",
-    "sys_color_text_main": "#d6e7ff",
-    "sys_color_text_secondary": "#b3d4ff",
-    "sys_color_text_highlight": "#b6f1ff",
-    "sys_color_text_muted": "#3d4d68",
-    "sys_color_on_primary": "#04121a",
-    "sys_color_button_text": "#67e8ff",
-    "sys_color_success": "#4ade80",
-    "sys_color_alert": "#ff6b8a",
-    "sys_color_on_alert": "#ffffff",
-    "sys_color_disabled_surface": "rgba(255, 255, 255, 0.02)",
-    "sys_color_selection_text": "#ffffff",
-}
+# The fixed Default (Ember / Steel) palette, shared with the GUI theme engine.
+from system_sl.utils.theme_palettes import DEFAULT_TOKENS as DEFAULT_TOKENS
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif",
               ".tif", ".tiff", ".avif", ".jxl", ".heic", ".heif")
-
-# Formats wallust's bundled image decoder may not read. They are converted to
-# PNG with Pillow/imagecodecs before extraction.
-PRECONVERT_EXTS = (".jxl", ".avif", ".heic", ".heif")
 
 
 def rgb_to_hex(rgb_tuple):
@@ -79,7 +53,17 @@ def resolve_wallpaper_path(path):
         return None
     path = os.path.expanduser(str(path))
     if os.path.isfile(path):
-        return path
+        # Check the target too: Omarchy's `current/background` is a symlink
+        # with no extension. Video backgrounds (.mp4/.webm etc.) are not
+        # images wallust can read, so they must not be treated as one.
+        if os.path.realpath(path).lower().endswith(IMAGE_EXTS):
+            return path
+        # Windows' TranscodedWallpaper (and the symlinked Omarchy background)
+        # have no extension. Accept an extensionless regular file only when
+        # Pillow can actually decode it as an image.
+        if not os.path.splitext(path)[1] and _is_extensionless_image(path):
+            return path
+        return None
     if not os.path.isdir(path):
         return None
     # KDE wallpaper package layout: contents/images or contents/images_dark
@@ -96,6 +80,14 @@ def resolve_wallpaper_path(path):
             if n.lower().endswith(IMAGE_EXTS):
                 candidates.append(os.path.join(root, n))
     return _pick_largest(candidates) if candidates else None
+
+
+def _is_extensionless_image(path):
+    try:
+        with open_image(path) as image:
+            return bool(image.format)
+    except Exception:
+        return False
 
 
 def open_image(path):

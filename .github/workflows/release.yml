@@ -171,7 +171,7 @@ jobs:
               name.rsplit("/", 1)[-1]
               for name in CArchiveReader("dist/system-sl").toc
           }
-          required = ["manifest.json", "extension.js", "metadata.json"]
+          required = ["manifest.json", "NOTICE.md", "extension.js", "metadata.json"]
           missing = [name for name in required if name not in bundled]
           if missing:
               raise SystemExit(f"Not bundled in the binary: {', '.join(missing)}")
@@ -251,6 +251,30 @@ jobs:
           HOME="$test_home" dist/system-sl --check-vector
           HOME="$test_home" dist/system-sl-*-x86_64.AppImage --appimage-extract-and-run --check-vector
 
+      - name: Check web search works in the frozen builds
+        run: |
+          test_home="$RUNNER_TEMP/search-home"
+          mkdir -p "$test_home"
+          HOME="$test_home" dist/system-sl --check-web-search
+          HOME="$test_home" dist/system-sl-*-x86_64.AppImage --appimage-extract-and-run --check-web-search
+
+      - name: Check research (B2) packaging in the frozen builds
+        run: |
+          test_home="$RUNNER_TEMP/research-home"
+          mkdir -p "$test_home"
+          HOME="$test_home" dist/system-sl --check-research
+          HOME="$test_home" dist/system-sl-*-x86_64.AppImage --appimage-extract-and-run --check-research
+
+      - name: Assert research payload is absent from the AppImage
+        run: |
+          mkdir -p "$RUNNER_TEMP/appimage-extract"
+          cd "$RUNNER_TEMP/appimage-extract"
+          "$GITHUB_WORKSPACE"/dist/system-sl-*-x86_64.AppImage --appimage-extract >/dev/null
+          if find squashfs-root \( -iname '*crawl4ai*' -o -iname '*litellm*' -o -iname '*ms-playwright*' -o -iname '*chromium*' \) | grep -q .; then
+            echo "::error::Research payload (crawl4ai/litellm/browser) leaked into the AppImage; B2 requires it to stay a separate download."
+            exit 1
+          fi
+
       - name: Upload Linux binary
         uses: actions/upload-artifact@v7
         with:
@@ -286,7 +310,6 @@ jobs:
         run: uv sync --extra build
 
       # The embedding model is not bundled (see build-linux comment).
-          }
 
       - name: Bundle wallust 3.5.2
         shell: pwsh
@@ -342,6 +365,30 @@ jobs:
         run: |
           uv run python -m PyInstaller packaging/system-sl.spec --noconfirm --clean
 
+      - name: Check ActivityWatch manifest is bundled
+        shell: pwsh
+        run: |
+          @'
+          from PyInstaller.archive.readers import CArchiveReader
+
+          names = {name.replace("\\", "/") for name in CArchiveReader("dist/system-sl.exe").toc}
+          bundled = {name.rsplit("/", 1)[-1] for name in names}
+          required = ["manifest.json", "NOTICE.md"]
+          missing = [name for name in required if name not in bundled]
+          if missing:
+              raise SystemExit(f"Not bundled in the binary: {', '.join(missing)}")
+          forbidden = {
+              "aw-server-rust.exe", "aw-watcher-window.exe", "aw-watcher-afk.exe",
+          } & bundled
+          if forbidden:
+              raise SystemExit(
+                  f"ActivityWatch binaries must not be bundled: {', '.join(sorted(forbidden))}"
+              )
+          if any("gnome-shell-extensions" in name for name in names):
+              raise SystemExit("GNOME extension must not be bundled on Windows")
+          print("ActivityWatch manifest and licenses are bundled; binaries are not.")
+          '@ | uv run python -
+
       # OCR must work from the bundle alone, so hide the build machine's tools.
       - name: Check OCR works in the frozen build
         shell: pwsh
@@ -392,6 +439,28 @@ jobs:
           if (Test-Path $report) { Get-Content $report }
           if ($run.ExitCode -ne 0) {
             Write-Output "::error::Vector check failed with exit code $($run.ExitCode)."
+            exit 1
+          }
+
+      - name: Check web search works in the frozen build
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "web-search-report.txt"
+          $run = Start-Process dist/system-sl.exe -ArgumentList "--check-web-search", "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($run.ExitCode -ne 0) {
+            Write-Output "::error::Web search check failed with exit code $($run.ExitCode)."
+            exit 1
+          }
+
+      - name: Check research (B2) packaging in the frozen build
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "research-report.txt"
+          $run = Start-Process dist/system-sl.exe -ArgumentList "--check-research", "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($run.ExitCode -ne 0) {
+            Write-Output "::error::Research check failed with exit code $($run.ExitCode)."
             exit 1
           }
 

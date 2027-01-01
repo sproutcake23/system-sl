@@ -16,6 +16,7 @@ dist/
 system_sl.egg-info/
 *.spec
 !packaging/system-sl.spec
+!packaging/research-worker.spec
 # wallust binaries downloaded by the release workflow
 vendor/wallust/
 # all-MiniLM-L6-v2 model downloaded by the release workflow

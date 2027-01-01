@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": "b13853",
+  "assets": {
+    "linux_x86_64": {
+      "filename": "llama-b13853-bin-ubuntu-x64.tar.gz",
+      "sha256": "a417f71da0e3d65560db746ceec4d2ab83f6e015eff3b44fe2a5d1eb9eb6e164",
+      "size": 24918625,
+      "download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13853/llama-b13853-bin-ubuntu-x64.tar.gz"
+    },
+    "windows_x86_64": {
+      "filename": "llama-b13853-bin-win-cpu-x64.zip",
+      "sha256": "fa48f7b29c9f77b682a356778cb0686238e32bf37f8b967c802cbc3e2dc60930",
+      "size": 27840541,
+      "download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13853/llama-b13853-bin-win-cpu-x64.zip"
+    }
+  }
+}

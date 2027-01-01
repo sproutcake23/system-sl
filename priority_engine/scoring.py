@@ -1,8 +1,11 @@
 """Pure scoring functions. Nothing here reads the clock: `now` is always passed in.
 
     importance  I = max(alignment, baseline)            (no goal -> baseline)
-    urgency     U = dated:   1 / (1 + days_left / tau)  (overdue -> 1.0)
-                    undated: min(cap, base + boost)     (boost only if goal STALLED)
+    urgency     U = dated:   max(undated, 1 / (1 + days_left / tau))
+                             (overdue decays toward overdue_urgency_floor)
+                    undated: undated_urgency
+                    stalled: max(base, min(cap, undated + impact_scaled_boost))
+                             (applies to capped dated and undated tasks on STALLED goals)
     priority    P = w_I * I + w_U * U                   (weights come from the context)
     fit         f = 1 if load <= strength
                     else max(floor, 1 - penalty * (load - strength))
@@ -44,19 +47,51 @@ def importance(task: PriorityTask, settings: PrioritySettings) -> float:
     return min(1.0, max(alignment, settings.baseline_importance))
 
 
+def stalled_impact_scale(task: PriorityTask) -> float:
+    """Scale factor for the stalled-goal boost: impact / 5 (or alignment fallback)."""
+    if task.goal_impact is not None:
+        return task.goal_impact / 5.0
+    if task.alignment is not None:
+        return task.alignment
+    return 1.0
+
+
 def stalled_boost_applies(task: PriorityTask) -> bool:
-    """Only UNDATED tasks get the boost: dated tasks already have real urgency."""
-    return task.deadline is None and task.goal_stalled
+    """True whenever the task belongs to a STALLED goal (dated or undated)."""
+    return bool(task.goal_stalled)
 
 
-def urgency(task: PriorityTask, now: datetime, settings: PrioritySettings) -> float:
+def _base_urgency(task: PriorityTask, now: datetime, settings: PrioritySettings) -> float:
+    """Raw urgency before any stalled-goal promotion."""
     if task.deadline is not None:
         days_left = days_until(task.deadline, now)
         if days_left <= 0:
-            return 1.0
-        return 1.0 / (1.0 + days_left / settings.urgency_tau_days)
-    boost = settings.stalled_goal_boost if stalled_boost_applies(task) else 0.0
-    return min(settings.undated_urgency_cap, settings.undated_urgency + boost)
+            overdue_days = -days_left
+            decay = 1.0 / (1.0 + overdue_days / settings.overdue_half_life_days)
+            return (
+                settings.overdue_urgency_floor
+                + (1.0 - settings.overdue_urgency_floor) * decay
+            )
+        dated_u = 1.0 / (1.0 + days_left / settings.urgency_tau_days)
+        return max(settings.undated_urgency, dated_u)
+    return settings.undated_urgency
+
+
+def urgency(
+    task: PriorityTask,
+    now: datetime,
+    settings: PrioritySettings,
+    *,
+    allow_stalled_boost: bool = True,
+) -> float:
+    base_u = _base_urgency(task, now, settings)
+    if allow_stalled_boost and stalled_boost_applies(task):
+        scaled_boost = settings.stalled_goal_boost * stalled_impact_scale(task)
+        boosted = min(
+            settings.undated_urgency_cap, settings.undated_urgency + scaled_boost
+        )
+        return max(base_u, boosted)
+    return base_u
 
 
 def fit_factor(load: float, strength: float, settings: PrioritySettings) -> float:

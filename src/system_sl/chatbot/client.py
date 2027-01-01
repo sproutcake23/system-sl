@@ -1,6 +1,8 @@
 """Chat session management for System-SL."""
 
 import logging
+import threading
+import time
 from typing import Callable, Iterable, Iterator, List, Optional, Union
 
 from langchain_core.messages import AIMessageChunk, HumanMessage, ToolMessage
@@ -13,6 +15,8 @@ from system_sl.chatbot.system import (
     reset_agent_cache,
     set_turn_context,
     clear_turn_context,
+    set_turn_cancellation,
+    clear_turn_cancellation,
 )
 from system_sl.chatbot.memory import (
     APP_NOTE_PREFIX,
@@ -21,6 +25,8 @@ from system_sl.chatbot.memory import (
     rewind_before,
 )
 from system_sl.chatbot.usage import TokenUsage, usage_from_message, merge_usage
+from system_sl.chatbot.tool_markup import ToolMarkupFilter, sanitize_tool_markup
+from system_sl.utils.logging_setup import bound_payload
 
 from langsmith import uuid7
 
@@ -265,6 +271,8 @@ class ChatSession:
         on_proposal: Optional[Callable[[dict], None]] = None,
         typed_text: Optional[str] = None,
         message_id: Optional[str] = None,
+        cancel_event: threading.Event | None = None,
+        progress_cb: Optional[Callable[[dict], None]] = None,
     ) -> str:
         """Executes a single conversational turn with the agent.
 
@@ -281,16 +289,35 @@ class ChatSession:
         self.last_usage = TokenUsage()
         self.last_context_tokens = 0
 
+        started = time.monotonic()
+        logger.debug(
+            "[llm] TURN invoke model=%s client=%s chars=%d thread=%s",
+            self.model_name,
+            type(self.llm).__name__ if self.llm is not None else "default",
+            len(augmented),
+            self.thread_id,
+        )
         self._prepare_turn()
         set_turn_context(_gate_text(augmented, typed_text), on_proposal)
+        set_turn_cancellation(cancel_event, progress_cb)
         try:
             response = self.agent.invoke(
                 {"messages": formatted_messages},
                 config=self.config
             )
+        except Exception:
+            logger.debug(
+                "[llm] TURN error model=%s after %.0f ms",
+                self.model_name,
+                (time.monotonic() - started) * 1000,
+                exc_info=True,
+            )
+            raise
         finally:
             clear_turn_context()
+            clear_turn_cancellation()
 
+        reply = "[The System failed to reply]"
         if response is not None and "messages" in response:
             last_message = response["messages"][-1]
             reported = usage_from_message(last_message)
@@ -307,28 +334,39 @@ class ChatSession:
                     for block in content:
                         if isinstance(block, dict) and block.get("type") == "text":
                             text_parts.append(block.get("text", ""))
-                    return "".join(text_parts)  # Merges all text blocks into one clean string
+                    # Merges all text blocks into one clean string, hiding any
+                    # raw tool-call markup a weak model leaked into the answer.
+                    reply = sanitize_tool_markup("".join(text_parts))
 
                 # CASE 2: Content is already a standard direct string
-                if isinstance(content, str):
-                    return content
+                elif isinstance(content, str):
+                    reply = sanitize_tool_markup(content)
 
             # CASE 3: Fallback check if the message structure parsed as a raw dictionary primitive
             elif isinstance(last_message, dict) and 'content' in last_message:
                 content = last_message['content']
                 if isinstance(content, list) and len(content) > 0:
-                    return str(content[0].get('text', ''))
-                return str(content)
+                    reply = sanitize_tool_markup(str(content[0].get('text', '')))
+                else:
+                    reply = sanitize_tool_markup(str(content))
 
-        return "[The System failed to reply]"
+        logger.debug(
+            "[llm] TURN done model=%s after %.0f ms usage=%s",
+            self.model_name,
+            (time.monotonic() - started) * 1000,
+            self.last_usage.as_dict(),
+        )
+        return reply
 
     def stream_turn(
         self,
         user_msg: Union[str, List[str]],
         on_proposal: Optional[Callable[[dict], None]] = None,
-        on_tool: Optional[Callable[[str, str, bool], None]] = None,
+        on_tool: Optional[Callable[[str, str, str], None]] = None,
         typed_text: Optional[str] = None,
         message_id: Optional[str] = None,
+        cancel_event: threading.Event | None = None,
+        progress_cb: Optional[Callable[[dict], None]] = None,
     ) -> Iterator[tuple[str, object]]:
         """Executes a single turn, yielding text as it is produced.
 
@@ -349,8 +387,23 @@ class ChatSession:
         self.last_usage = TokenUsage()
         self.last_context_tokens = 0
 
+        started = time.monotonic()
+        logger.debug(
+            "[llm] TURN stream model=%s client=%s chars=%d thread=%s",
+            self.model_name,
+            type(self.llm).__name__ if self.llm is not None else "default",
+            len(augmented),
+            self.thread_id,
+        )
+
+        def _logged_on_tool(name: str, status: str, detail: str) -> None:
+            logger.debug("[llm] TOOL %s %s %s", name, status, bound_payload(detail))
+            if on_tool:
+                on_tool(name, status, detail)
+
         self._prepare_turn()
         set_turn_context(_gate_text(augmented, typed_text), on_proposal)
+        set_turn_cancellation(cancel_event, progress_cb)
         reported: Optional[TokenUsage] = None
         # Size of the latest model call (its prompt plus what it wrote): how
         # full the context window is after this turn. A chunk that reports
@@ -358,6 +411,7 @@ class ChatSession:
         # delta, OpenAI's single usage chunk); output after it adds up.
         last_prompt = 0
         last_output = 0
+        tool_markup_filter = ToolMarkupFilter()
         try:
             for chunk, metadata in self.agent.stream(
                 {"messages": formatted_messages},
@@ -373,8 +427,8 @@ class ChatSession:
                 # run, so "start" comes from the model's tool-call chunks and
                 # "end" from the result.
                 if node == "tools":
-                    if on_tool and isinstance(chunk, ToolMessage):
-                        on_tool(chunk.name or "tool", "end", "")
+                    if isinstance(chunk, ToolMessage):
+                        _logged_on_tool(chunk.name or "tool", "end", "")
                     continue
                 
                 # Model output
@@ -392,11 +446,10 @@ class ChatSession:
                     else:
                         last_output += chunk_usage.output_tokens
 
-                if on_tool:
-                    for call in chunk.tool_call_chunks or []:
-                        # The name arrives once, on the call's first chunk.
-                        if call.get("name"):
-                            on_tool(call["name"], "start", "")
+                for call in chunk.tool_call_chunks or []:
+                    # The name arrives once, on the call's first chunk.
+                    if call.get("name"):
+                        _logged_on_tool(call["name"], "start", "")
 
                 reasoning = _reasoning_text(chunk)
                 if reasoning:
@@ -406,7 +459,13 @@ class ChatSession:
 
                 text = _content_text(chunk.content)
                 if text:
-                    yield "content", text
+                    safe = tool_markup_filter.feed(text)
+                    if safe:
+                        yield "content", safe
+
+            tail = tool_markup_filter.flush()
+            if tail:
+                yield "content", tail
 
             if reported is not None:
                 self.last_usage = reported
@@ -415,8 +474,15 @@ class ChatSession:
                     self.last_context_tokens = last_prompt + last_output
                     usage["context_tokens"] = self.last_context_tokens
                 yield "usage", usage
+            logger.debug(
+                "[llm] TURN stream done model=%s after %.0f ms usage=%s",
+                self.model_name,
+                (time.monotonic() - started) * 1000,
+                self.last_usage.as_dict(),
+            )
         finally:
             clear_turn_context()
+            clear_turn_cancellation()
 
     def inject_confirmation_result(
         self,
@@ -520,6 +586,36 @@ class ChatSession:
         if failed:
             parts.append(
                 "Could not apply goal changes: "
+                + ", ".join(f'"{t}"' for t in failed)
+            )
+        return self._write_app_note(parts)
+
+    def record_knowledge_confirmation(
+        self,
+        applied: Iterable[str] = (),
+        declined: Iterable[str] = (),
+        failed: Iterable[str] = (),
+    ) -> bool:
+        """Append one note telling the model what happened to proposed file writes."""
+        applied = [t for t in applied if t]
+        declined = [t for t in declined if t]
+        failed = [t for t in failed if t]
+        if not (applied or declined or failed):
+            return False
+        parts: list[str] = []
+        if applied:
+            parts.append(
+                "Player confirmed; knowledge folder updated: "
+                + ", ".join(f'"{t}"' for t in applied)
+            )
+        if declined:
+            parts.append(
+                "Player declined; knowledge files NOT changed: "
+                + ", ".join(f'"{t}"' for t in declined)
+            )
+        if failed:
+            parts.append(
+                "Could not update knowledge files: "
                 + ", ".join(f'"{t}"' for t in failed)
             )
         return self._write_app_note(parts)

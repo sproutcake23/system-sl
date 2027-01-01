@@ -21,12 +21,15 @@ ICON_MAP = {
     # Main window left sidebar
     "tasks": "fa6s.list-check",
     "intel": "fa6s.newspaper",
+    "activity": "fa6s.chart-simple",
     "google": "fa6b.google",
     "sound": "fa6s.bell",
     "install": "fa6s.download",
     "profile": "fa6s.user",
     "sidebar_collapse": "fa6s.angles-left",
     "sidebar_expand": "fa6s.angles-right",
+    "previous": "fa6s.chevron-left",
+    "next": "fa6s.chevron-right",
 
     # Checkboxes / toggles
     "autostart": "fa6s.clock-rotate-left",
@@ -41,8 +44,11 @@ ICON_MAP = {
     "settings": "fa6s.gear",
     "model": "fa6s.robot",
     "delete_chat": "fa6s.trash",
+    "trash": "fa6s.trash",
 
     # Chat input row
+    "web": "fa6s.globe",
+    "research": "fa6s.magnifying-glass",
     "attach": "fa6s.paperclip",
     "send": "fa6s.paper-plane",
     "stop": "fa6s.stop",
@@ -51,6 +57,7 @@ ICON_MAP = {
     "remove": "fa6s.xmark",
 
     # Task window & goals
+    "check": "fa6s.check",
     "complete": "fa6s.check",
     "remove_task": "fa6s.trash",
     "edit": "fa6s.pen-to-square",
@@ -87,6 +94,17 @@ ICON_MAP = {
     "close": "fa6s.xmark",
     "menu": "fa6s.bars",
     "more": "fa6s.ellipsis",
+    "history": "fa6s.clock-rotate-left",
+
+    # Calm redesign additions: monochrome FA6 glyphs for future UI surfaces
+    "agent": "fa6s.message",
+    "new_chat": "fa6s.pen-to-square",
+    "copy": "fa6s.copy",
+    "privacy": "fa6s.shield-halved",
+    "theme": "fa6s.circle-half-stroke",
+    "send_up": "fa6s.arrow-up",
+    "sliders": "fa6s.sliders",
+    "chart_column": "fa6s.chart-column",
 }
 
 
@@ -110,8 +128,24 @@ class _ThemedIconEngine(QIconEngine):
         self._color: Optional[str] = None
         self._icon: Optional[QIcon] = None
 
+    def _resolve_color(self) -> str:
+        color = _theme_tokens.get(self._role)
+        if color is not None:
+            return color
+        # Derived tokens (e.g. sys_color_on_accent_cta) are computed by the
+        # theme module rather than stored in the raw mode palettes.
+        try:
+            from system_sl.frontend.gui.theme import derive_tokens
+
+            color = derive_tokens(_theme_tokens).get(self._role)
+        except Exception:
+            color = None
+        if color is None:
+            color = _theme_tokens.get("sys_color_primary", "#ffffff")
+        return color
+
     def _current_icon(self) -> QIcon:
-        color = _theme_tokens[self._role]
+        color = self._resolve_color()
         if color != self._color:
             self._color = color
             self._icon = qta.icon(self._fa_name, color=color, **self._options)

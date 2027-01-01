@@ -6,7 +6,8 @@ adjusted twice.
 
 Rules, checked in this order:
     PRESSURE  at least `pressure_min_due_soon` tasks due within the window
-              (overdue tasks do NOT count here)
+              (or `due_soon + active_overdue >= pressure_min_due_soon` when
+              overdue count is below `recovery_min_overdue`)
     RECOVERY  at least `recovery_min_overdue` overdue tasks,
               OR more than `recovery_min_pending` pending tasks with no
               completions in the last `recovery_idle_days` days
@@ -41,13 +42,21 @@ def detect_context(
     """
     task_list = list(tasks)
     window = timedelta(hours=settings.imminent_window_hours)
-    overdue = due_soon = 0
+    overdue = active_overdue = due_soon = 0
     for t in task_list:
         if t.deadline is None:
             continue
         delta = t.deadline - now
         if delta < timedelta(0):
             overdue += 1
+            overdue_days = -delta.total_seconds() / 86400.0
+            decay = 1.0 / (1.0 + overdue_days / settings.overdue_half_life_days)
+            overdue_u = (
+                settings.overdue_urgency_floor
+                + (1.0 - settings.overdue_urgency_floor) * decay
+            )
+            if overdue_u >= settings.urgent_threshold:
+                active_overdue += 1
         elif delta <= window:
             due_soon += 1
 
@@ -55,6 +64,8 @@ def detect_context(
         return Context.PRESSURE
     if overdue >= settings.recovery_min_overdue:
         return Context.RECOVERY
+    if due_soon + active_overdue >= settings.pressure_min_due_soon:
+        return Context.PRESSURE
     if (
         recent_completions is not None
         and recent_completions == 0

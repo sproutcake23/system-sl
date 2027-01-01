@@ -30,8 +30,8 @@ VIAddVersionKey "FileVersion" "1.2.0"
 ; MUI Settings
 ;--------------------------------
 !define MUI_ABORTWARNING
-!define MUI_ICON "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
-!define MUI_UNICON "${NSISDIR}\Contrib\Graphics\Icons\modern-uninstall.ico"
+!define MUI_ICON "system-sl.ico"
+!define MUI_UNICON "system-sl.ico"
 
 !define MUI_WELCOMEPAGE_TITLE "Welcome to THE SYSTEM Setup"
 !define MUI_WELCOMEPAGE_TEXT "This wizard will install THE SYSTEM - a Solo Leveling-inspired task management system on your computer."
@@ -107,6 +107,9 @@ Section "Uninstall"
     ; Remove sounds directory
     RMDir /r "$INSTDIR\sounds"
 
+    ; Remove managed ActivityWatch downloads (binaries and local database)
+    RMDir /r "$LOCALAPPDATA\system-sl\activitywatch"
+
     ; Remove main directory
     RMDir "$INSTDIR"
 
@@ -116,8 +119,18 @@ Section "Uninstall"
     RMDir "$SMPROGRAMS\THE SYSTEM"
     Delete "$DESKTOP\THE SYSTEM.lnk"
 
-    ; Remove the autostart entry, or Windows keeps launching a deleted exe
+    ; Remove the autostart entries, or Windows keeps launching a deleted exe
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SL-Notifier"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SL-ActivityWatch"
+
+    ; Remove ActivityWatch settings, lock/PID files and rotating supervisor log
+    Delete "$APPDATA\system-sl\aw_settings.json"
+    Delete "$APPDATA\system-sl\aw_settings.json.lock"
+    Delete "$APPDATA\system-sl\aw_daemon.pid"
+    Delete "$APPDATA\system-sl\aw_daemon.lock"
+    Delete "$APPDATA\system-sl\system-sl-aw.log*"
+    ; Only removes the directory when no other application files remain.
+    RMDir "$APPDATA\system-sl"
 
     ; Remove registry
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\system-sl"

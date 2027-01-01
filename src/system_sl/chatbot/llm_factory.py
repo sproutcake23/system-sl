@@ -8,81 +8,83 @@ Supports:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Any
+from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
 
 import httpx
-from langchain_core.language_models.chat_models import BaseChatModel
+
+from system_sl.chatbot.presets import Provider
 
 if TYPE_CHECKING:
+    from langchain_core.language_models.chat_models import BaseChatModel
     from system_sl.chatbot.config import ChatConfig
 
-# Optional imports - only loaded when needed
-try:
-    from langchain_google_genai import ChatGoogleGenerativeAI
-except ImportError:
-    ChatGoogleGenerativeAI = None  # type: ignore
+# Provider SDKs are imported on first use, not at module import. Importing both
+# langchain-openai and langchain-google-genai took ~3 s, and this module sits on
+# the chat panel's startup path. ``ChatOpenAI``/``ChatGoogleGenerativeAI`` stay
+# module attributes (None until resolved) so callers and tests can still patch
+# them, but resolving them is deferred to ``create_llm``.
+ChatGoogleGenerativeAI = None
+ChatOpenAI = None
+ReasoningChatOpenAI = None
 
-try:
-    from langchain_openai import ChatOpenAI
-except ImportError:
-    ChatOpenAI = None  # type: ignore
-
-# Track the HTTP client(s) of the currently active LLM for cancellation support.
-# Only one chat request runs at a time (enforced by ChatPanel), so a single
-# reference is sufficient. Set to None when no request is active.
-_current_llm_client: Any = None
-_current_llm_async_client: Any = None
-
-# Reference to the cached LLM instance, so we can access its HTTP clients.
-_cached_llm_instance: BaseChatModel | None = None
+# HTTP clients and LLM instances are tracked per conversation id. Browser-style
+# tabs can stream replies in parallel, so Stop in one tab must close only that
+# tab's clients; the old single global registry would cancel another tab's reply.
+# The empty key is the legacy/default session used by callers without a tab.
+_current_llm_clients: dict[str, tuple[Any, Any]] = {}
+_cached_llms: dict[str, BaseChatModel] = {}
 
 
-def _set_current_llm_clients(sync_client: Any = None, async_client: Any = None) -> None:
-    """Register the HTTP client(s) of the LLM currently handling a request."""
-    global _current_llm_client, _current_llm_async_client
-    _current_llm_client = sync_client
-    _current_llm_async_client = async_client
+def _session_key(session_id: str | None) -> str:
+    return session_id or ""
 
 
-def _clear_current_llm_clients() -> None:
-    """Clear the tracked HTTP clients (called when request completes or is cancelled)."""
-    global _current_llm_client, _current_llm_async_client
-    _current_llm_client = None
-    _current_llm_async_client = None
+def _set_current_llm_clients(
+    session_id: str = "", sync_client: Any = None, async_client: Any = None
+) -> None:
+    """Register the HTTP client(s) of the LLM answering ``session_id``."""
+    _current_llm_clients[_session_key(session_id)] = (sync_client, async_client)
 
 
-def _register_cached_llm(llm: BaseChatModel) -> None:
-    """Store a reference to the cached LLM for client access."""
-    global _cached_llm_instance
-    _cached_llm_instance = llm
+def _clear_current_llm_clients(session_id: str = "") -> None:
+    """Forget the tracked clients of one session (or all of them)."""
+    if session_id is None:
+        _current_llm_clients.clear()
+    else:
+        _current_llm_clients.pop(_session_key(session_id), None)
 
 
-def register_active_llm(llm: BaseChatModel | None) -> None:
-    """Point the client registry at the LLM that is about to answer.
+def _register_cached_llm(session_id: str, llm: BaseChatModel) -> None:
+    """Remember the LLM instance used by ``session_id`` for client access."""
+    _cached_llms[_session_key(session_id)] = llm
 
-    Each model in the dropdown has its own LLM instance. Registering it before
-    a turn starts makes ``get_cached_llm_clients()`` return the right HTTP
-    clients, so Stop cancels the stream that is actually running.
+
+def register_active_llm(
+    session_id: str = "", llm: BaseChatModel | None = None
+) -> None:
+    """Point one session's registry at the LLM about to answer it.
+
+    Every tab builds its own LLM (with its own HTTP clients). Registering it
+    before a turn starts makes ``get_cached_llm_clients(session_id)`` return
+    the right clients, so Stop cancels only the stream in that tab.
     """
     if llm is not None:
-        _register_cached_llm(llm)
+        _register_cached_llm(session_id, llm)
 
 
-def get_cached_llm_clients() -> tuple[Any, Any]:
-    """Get the HTTP client(s) from the cached LLM instance.
+def get_cached_llm_clients(session_id: str = "") -> tuple[Any, Any]:
+    """Get the HTTP client(s) of the LLM answering ``session_id``.
 
     Returns (sync_client, async_client) or (None, None) if not available.
     For OpenAI-compatible LLMs, returns the httpx.Client / httpx.AsyncClient.
     For Google GenAI, returns the google.genai.Client / its aio attribute.
     """
-    global _cached_llm_instance
-    if _cached_llm_instance is None:
+    llm = _cached_llms.get(_session_key(session_id))
+    if llm is None:
         return None, None
 
-    llm = _cached_llm_instance
     # OpenAI-compatible (ChatOpenAI / ReasoningChatOpenAI) - uses http_client/http_async_client
     if hasattr(llm, "http_client") and hasattr(llm, "http_async_client"):
         return getattr(llm, "http_client", None), getattr(llm, "http_async_client", None)
@@ -94,49 +96,60 @@ def get_cached_llm_clients() -> tuple[Any, Any]:
     return None, None
 
 
-def cancel_current_stream() -> bool:
-    """Cancel the in-flight LLM streaming request by closing its HTTP client(s).
+def cancel_current_stream(session_id: str = "") -> bool:
+    """Cancel one session's in-flight stream by closing its HTTP client(s).
 
-    Returns True if a client was closed, False if no active stream was tracked.
-    Callers should follow up with reset_agent_cache() to ensure a fresh LLM
-    with new HTTP clients for the next request.
+    Returns True if a client was closed, False if no stream was tracked for
+    that session. Callers should follow up with ``reset_agent_cache`` for the
+    same session so its next turn builds a fresh LLM and fresh clients.
     """
-    global _current_llm_client, _current_llm_async_client
+    sync_client, async_client = _current_llm_clients.pop(
+        _session_key(session_id), (None, None)
+    )
     closed = False
-    if _current_llm_client is not None:
+    if sync_client is not None:
         try:
             # OpenAI-compatible: httpx.Client has close()
             # Google GenAI: google.genai.Client has close()
-            _current_llm_client.close()
+            sync_client.close()
             closed = True
         except Exception:
             logger.debug("could not close the LLM client", exc_info=True)
-    if _current_llm_async_client is not None:
+    if async_client is not None:
         try:
             # OpenAI-compatible: httpx.AsyncClient has aclose()
             # Google GenAI: client.aio has aclose()
             import asyncio
 
-            asyncio.run(_current_llm_async_client.aclose())
+            asyncio.run(async_client.aclose())
             closed = True
         except Exception:
             logger.debug("could not close the async LLM client", exc_info=True)
-    _clear_current_llm_clients()
     return closed
 
 
-def clear_cached_llm() -> None:
-    """Clear the cached LLM instance reference.
+def clear_cached_llm(session_id: str | None = None) -> None:
+    """Forget cached LLM(s), so the next request creates a fresh one.
 
-    Called by reset_agent_cache() to ensure the next request creates a fresh LLM.
+    With a session id only that conversation is affected; with ``None`` every
+    session is cleared (global config change / explicit settings reload).
     """
-    global _cached_llm_instance
-    _cached_llm_instance = None
+    if session_id is None:
+        _cached_llms.clear()
+        _current_llm_clients.clear()
+    else:
+        _cached_llms.pop(_session_key(session_id), None)
+        _clear_current_llm_clients(session_id)
 
 
-if ChatOpenAI is not None:
+def _make_reasoning_openai(base: Any) -> Any:
+    """Build the ChatOpenAI subclass that keeps provider reasoning text.
 
-    class ReasoningChatOpenAI(ChatOpenAI):  # type: ignore[misc,valid-type]
+    Defined lazily because it must subclass the real ``langchain_openai``
+    class, which is only imported on first LLM creation.
+    """
+
+    class ReasoningChatOpenAI(base):  # type: ignore[misc,valid-type]
         """ChatOpenAI that keeps provider-specific reasoning text.
 
         langchain-openai targets the official OpenAI schema and deliberately
@@ -164,107 +177,42 @@ if ChatOpenAI is not None:
                 generation_chunk.message.additional_kwargs["reasoning_content"] = reasoning
             return generation_chunk
 
-else:  # pragma: no cover - optional dependency
-    ReasoningChatOpenAI = None  # type: ignore[assignment]
+    return ReasoningChatOpenAI
 
 
-Provider = Literal["google", "openai"]
+def _resolve_provider_classes(provider: str) -> None:
+    """Import the provider SDK and define ``ReasoningChatOpenAI`` on first use.
 
-
-@dataclass(frozen=True)
-class ProviderPreset:
-    """Pre-filled configuration for a known provider."""
-    name: str
-    provider: Provider
-    base_url: str | None
-    api_key: str
-    default_model: str
-    description: str
-
-
-# =============================================================================
-# PRESET CONFIGURATIONS
-# =============================================================================
-
-PRESETS: dict[str, ProviderPreset] = {
-    "google": ProviderPreset(
-        name="Google Gemini",
-        provider="google",
-        base_url=None,
-        api_key="",  # User must provide
-        default_model="gemini-3.5-flash-lite",
-        description="Google's Gemini models (requires API key)",
-    ),
-    "ollama": ProviderPreset(
-        name="Ollama (Local)",
-        provider="openai",
-        base_url="http://localhost:11434/v1",
-        api_key="ollama",  # Dummy key, Ollama ignores it
-        default_model="llama3.1",
-        description="Local models via Ollama server",
-    ),
-    "lm_studio": ProviderPreset(
-        name="LM Studio (Local)",
-        provider="openai",
-        base_url="http://localhost:1234/v1",
-        api_key="lm-studio",  # Dummy key
-        default_model="llama3.2-1b-instruct",
-        description="Local models via LM Studio server",
-    ),
-    "openrouter": ProviderPreset(
-        name="OpenRouter",
-        provider="openai",
-        base_url="https://openrouter.ai/api/v1",
-        api_key="",  # User must provide
-        default_model="anthropic/claude-3.5-sonnet",
-        description="100+ models via OpenRouter (requires API key)",
-    ),
-    "groq": ProviderPreset(
-        name="Groq",
-        provider="openai",
-        base_url="https://api.groq.com/openai/v1",
-        api_key="",  # User must provide
-        default_model="llama-3.1-70b-versatile",
-        description="Fast inference for open models (requires API key)",
-    ),
-    "together": ProviderPreset(
-        name="Together AI",
-        provider="openai",
-        base_url="https://api.together.xyz/v1",
-        api_key="",  # User must provide
-        default_model="meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
-        description="Open-source model hosting (requires API key)",
-    ),
-    "custom": ProviderPreset(
-        name="Custom OpenAI-Compatible",
-        provider="openai",
-        base_url="",  # User must provide
-        api_key="",   # User must provide
-        default_model="",
-        description="Any OpenAI-compatible endpoint",
-    ),
-}
-
-
-def get_preset(key: str) -> ProviderPreset | None:
-    """Get a preset by key (case-insensitive)."""
-    return PRESETS.get(key.lower())
-
-
-def list_preset_items() -> list[tuple[str, ProviderPreset]]:
-    """Return ``(key, preset)`` pairs in a consistent order.
-
-    The UI needs the key, not just the display name: ``get_preset`` looks
-    presets up by key, so storing ``preset.name.lower()`` in a combo box made
-    lookups fail for every preset whose name differs from its key.
+    This is the whole reason importing this module is cheap: the ~1–2 s of
+    langchain provider imports happen here, on the first actual LLM build,
+    instead of at import time on the GUI startup path. Only the SDK for the
+    chosen provider is imported — an OpenAI-compatible setup never pays for
+    ``langchain-google-genai``. Module attributes are updated in place so
+    callers and tests that replace them keep working.
     """
-    order = ["google", "ollama", "lm_studio", "openrouter", "groq", "together", "custom"]
-    return [(key, PRESETS[key]) for key in order if key in PRESETS]
+    global ChatOpenAI, ChatGoogleGenerativeAI, ReasoningChatOpenAI
 
+    if provider == "google":
+        if ChatGoogleGenerativeAI is None:
+            try:
+                from langchain_google_genai import (
+                    ChatGoogleGenerativeAI as _ChatGoogle,
+                )
+            except ImportError:  # pragma: no cover - optional dependency
+                _ChatGoogle = None
+            ChatGoogleGenerativeAI = _ChatGoogle
+        return
 
-def list_presets() -> list[ProviderPreset]:
-    """Return all presets in a consistent order."""
-    return [preset for _, preset in list_preset_items()]
+    if provider == "openai":
+        if ChatOpenAI is None:
+            try:
+                from langchain_openai import ChatOpenAI as _ChatOpenAI
+            except ImportError:  # pragma: no cover - optional dependency
+                _ChatOpenAI = None
+            ChatOpenAI = _ChatOpenAI
+        # Respect a patched ``ReasoningChatOpenAI`` (tests and custom builds).
+        if ReasoningChatOpenAI is None and ChatOpenAI is not None:
+            ReasoningChatOpenAI = _make_reasoning_openai(ChatOpenAI)
 
 
 # =============================================================================
@@ -282,6 +230,7 @@ def create_llm(
     api_key: str | None = None,
     temperature: float | None = 0.0,
     max_tokens: int | None = None,
+    session_id: str = "",
     **kwargs,
 ) -> BaseChatModel:
     """Create a LangChain chat model for the given provider.
@@ -294,6 +243,8 @@ def create_llm(
         temperature: Sampling temperature (default 0.0 for deterministic output).
             None omits it from the request, for models that reject it.
         max_tokens: Maximum output tokens (optional, model default if not set)
+        session_id: Conversation id the clients belong to, so one tab's Stop
+            cannot cancel another tab's stream.
         **kwargs: Additional arguments passed to the model constructor
 
     Returns:
@@ -303,6 +254,8 @@ def create_llm(
         LLMFactoryError: If provider is unknown, required dependencies missing,
             or required parameters are not provided.
     """
+    _resolve_provider_classes(provider)
+
     if provider == "google":
         if ChatGoogleGenerativeAI is None:
             raise LLMFactoryError(
@@ -335,7 +288,9 @@ def create_llm(
         # the in-flight request by closing them.
         http_client = httpx.Client()
         http_async_client = httpx.AsyncClient()
-        _set_current_llm_clients(sync_client=http_client, async_client=http_async_client)
+        _set_current_llm_clients(
+            session_id, sync_client=http_client, async_client=http_async_client
+        )
 
         options = {}
         if temperature is not None:
@@ -362,8 +317,10 @@ def create_llm(
         raise LLMFactoryError(f"Unknown provider: {provider}")
 
 
-def create_llm_from_config(config: "ChatConfig") -> BaseChatModel:
-    """Convenience: create LLM from a ChatConfig object."""
+def create_llm_from_config(
+    config: "ChatConfig", session_id: str = ""
+) -> BaseChatModel:
+    """Convenience: create LLM from a ChatConfig object for one session."""
     llm = create_llm(
         provider=config.provider,
         model=config.system_model,
@@ -371,6 +328,7 @@ def create_llm_from_config(config: "ChatConfig") -> BaseChatModel:
         api_key=config.api_key,
         temperature=config.temperature,
         max_tokens=config.max_tokens,
+        session_id=session_id,
     )
-    _register_cached_llm(llm)
+    _register_cached_llm(session_id, llm)
     return llm

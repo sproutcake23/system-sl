@@ -3,10 +3,13 @@
 import logging
 import re
 import html
+import sys
+import threading
+from datetime import datetime, time as dt_time
 from pathlib import Path
 from typing import Callable, Optional, TYPE_CHECKING
 
-from PySide6.QtCore import QObject, QThread, Signal, Qt, QTimer
+from PySide6.QtCore import QDateTime, QObject, QPoint, QPointF, QSize, QThread, Signal, Qt, QTime, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -15,6 +18,9 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QStyle,
+    QStyleOptionComboBox,
+    QStylePainter,
     QTextEdit,
     QTextBrowser,
     QVBoxLayout,
@@ -29,9 +35,11 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QAbstractItemView,
     QProgressBar,
+    QProgressDialog,
     QFrame,
     QFileDialog,
     QSizePolicy,
+    QDateTimeEdit,
     QDoubleSpinBox,
     QSpinBox,
 )
@@ -48,14 +56,25 @@ from PySide6.QtGui import (
 )
 
 # --- Dynamic Theming Utilities ---
-from system_sl.core import add_tasks, load_tasks
-from system_sl.core.goals import (
-    add_goal as core_add_goal,
-    load_goals,
-    remove_goal as core_remove_goal,
-    update_goal as core_update_goal,
+# system_sl.core is resolved lazily by the methods that write tasks/goals, so
+# importing this panel does not pull goal_engine/priority_engine into start-up
+# (via core.tasks/core.goals) before the first window paints. The names stay
+# module attributes (None until first use) so tests can patch them, mirroring
+# services.background_service.
+add_tasks = None
+load_tasks = None
+core_add_goal = None
+core_remove_goal = None
+core_update_goal = None
+load_goals = None
+
+from system_sl.frontend.gui.motion import show_toast
+from system_sl.frontend.gui.theme import (
+    get_chip_stylesheet,
+    get_current_theme_tokens,
+    get_reasoning_stylesheet,
+    get_usage_label_stylesheet,
 )
-from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.frontend.gui.icons import get_icon
 from system_sl.utils.i18n import tr
 
@@ -65,7 +84,7 @@ from system_sl.utils.i18n import tr
 
 if TYPE_CHECKING:
     from system_sl.chatbot import ChatConfig, ChatSession, ModelInfo
-    from system_sl.chatbot.llm_factory import ProviderPreset
+    from system_sl.chatbot.presets import ProviderPreset
     from system_sl.chatbot.transcript import ChatMessage
 
 logger = logging.getLogger(__name__)
@@ -97,6 +116,15 @@ _MD_ORDERED = re.compile(r"^\d+\.\s")
 
 _DOT_COUNT = 4
 _DOT_CHAR = "•"
+
+# Starter prompts offered on an empty conversation. Rendered as real pill
+# buttons by the empty-state widget (rich-text anchors cannot be styled as
+# pills: Qt ignores border-radius/padding on inline links).
+_STARTER_PROMPTS = (
+    "Summarize today's focus session",
+    "Prioritize my open tasks",
+    "Review goal neglect",
+)
 
 
 def _preserve_line_breaks(text: str) -> str:
@@ -147,6 +175,16 @@ _TEMPERATURE_DEFAULT = -0.1
 _retired_threads: set = set()
 
 
+def _delete_later_safely(obj: "QObject | None") -> None:
+    """Schedule deleteLater unless the C++ object was already destroyed."""
+    if obj is None:
+        return
+    try:
+        obj.deleteLater()
+    except RuntimeError:
+        pass
+
+
 def _retire_thread(thread: "QThread | None", worker: "QObject | None", wait_ms: int = 200) -> None:
     """Stop using a worker thread without blocking the GUI or crashing.
 
@@ -158,8 +196,7 @@ def _retire_thread(thread: "QThread | None", worker: "QObject | None", wait_ms: 
     thread.requestInterruption()
     thread.quit()
     if thread.wait(wait_ms):
-        if worker is not None:
-            worker.deleteLater()
+        _delete_later_safely(worker)
         thread.deleteLater()
         return
 
@@ -169,8 +206,7 @@ def _retire_thread(thread: "QThread | None", worker: "QObject | None", wait_ms: 
 
     def _finished() -> None:
         _retired_threads.discard(thread)
-        if worker is not None:
-            worker.deleteLater()
+        _delete_later_safely(worker)
         thread.deleteLater()
 
     thread.finished.connect(_finished)
@@ -200,6 +236,74 @@ class _ModelFetchWorker(QObject):
             self.failed.emit(f"{type(e).__name__}: {e}")
 
 
+class _ResearchWorkerInstallWorker(QObject):
+    """Download + verify the standalone Deep Research worker (B2)."""
+
+    finished = Signal(str)
+    failed = Signal(str)
+    progress = Signal(int, int)
+
+    def __init__(self):
+        super().__init__()
+        import threading
+
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self):
+        from system_sl.services.research_installer import (
+            ResearchInstallError,
+            ensure_installed,
+        )
+
+        try:
+            path = ensure_installed(
+                progress_cb=lambda done, total: self.progress.emit(done, total or 0),
+                cancel_event=self._cancel_event,
+            )
+            self.finished.emit(str(path))
+        except ResearchInstallError as e:
+            self.failed.emit(str(e))
+        except Exception as e:
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+class _ResearchBrowserInstallWorker(QObject):
+    """Background thread body for the optional Chrome Headless Shell download."""
+
+    finished = Signal(str)
+    failed = Signal(str)
+    progress = Signal(int, int)
+
+    def __init__(self):
+        super().__init__()
+        import threading
+
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self):
+        from system_sl.research.browser_install import (
+            BrowserInstallError,
+            ensure_browser_installed,
+        )
+
+        try:
+            path = ensure_browser_installed(
+                progress_cb=lambda done, total: self.progress.emit(done, total or 0),
+                cancel_event=self._cancel_event,
+            )
+            self.finished.emit(str(path))
+        except BrowserInstallError as e:
+            self.failed.emit(str(e))
+        except Exception as e:
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
 class _ClickableLabel(QLabel):
     """A label that reports left clicks.
 
@@ -212,6 +316,67 @@ class _ClickableLabel(QLabel):
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mouseReleaseEvent(event)
+
+
+class _ElidingComboBox(QComboBox):
+    """Combo box that ellipsizes its current item instead of hard-clipping.
+
+    Qt's QComboBox clips long current text at the frame edge. Model ids can be
+    much wider than the docked chat header, so paint the closed combo with an
+    ellipsis and draw a small chevron on the right as the dropdown affordance.
+    Item data and selection behaviour are unchanged.
+    """
+
+    # Space reserved for the chevron + right padding.
+    _RIGHT_RESERVE = 38
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        text = option.currentText
+        # Let the style paint the frame/background only; the label is drawn
+        # below so the elided string is guaranteed to be what's rendered.
+        option.currentText = ""
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+
+        tokens = get_current_theme_tokens()
+        text_role = (
+            "sys_color_text_main" if self.isEnabled() else "sys_color_text_muted"
+        )
+        text_rect = self.rect().adjusted(10, 0, -self._RIGHT_RESERVE, 0)
+        elided = self.fontMetrics().elidedText(
+            text, Qt.TextElideMode.ElideRight, max(0, text_rect.width())
+        )
+        painter.setPen(QColor(tokens.get(text_role, "#edf0f5")))
+        painter.setFont(self.font())
+        painter.drawText(
+            text_rect,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            elided,
+        )
+
+        role = (
+            "sys_color_text_secondary"
+            if self.isEnabled()
+            else "sys_color_text_muted"
+        )
+        colour = QColor(tokens.get(role, "#9ab8e5"))
+        pen = painter.pen()
+        pen.setColor(colour)
+        pen.setWidthF(1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        cx = self.width() - 15.0
+        cy = self.height() / 2.0
+        painter.drawLine(
+            QPointF(cx - 3.0, cy - 1.5), QPointF(cx, cy + 1.5)
+        )
+        painter.drawLine(
+            QPointF(cx, cy + 1.5), QPointF(cx + 3.0, cy - 1.5)
+        )
+        painter.end()
 
 
 class _MessageBlockData(QTextBlockUserData):
@@ -228,12 +393,109 @@ class _MessageBlockData(QTextBlockUserData):
         self.message_id = message_id
 
 
+def _parse_proposal_deadline(value: object) -> datetime | None:
+    """Parse a proposed task deadline (date or ISO datetime) for the picker.
+
+    Date-only values mean end-of-day, matching priority-engine semantics,
+    so they pre-fill the picker at 23:59.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        if len(text) == 10:
+            from datetime import date as dt_date
+
+            return datetime.combine(dt_date.fromisoformat(text), dt_time(23, 59))
+        parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def _picker_deadline_value(checked: bool, picker_dt: datetime) -> str | None:
+    """Serialize the confirmation-bar picker: date-only stays end-of-day."""
+    if not checked:
+        return None
+    if picker_dt.hour == 23 and picker_dt.minute == 59 and picker_dt.second == 0:
+        return picker_dt.date().isoformat()
+    return picker_dt.isoformat(timespec="minutes")
+
+
 def _truncate_preview(text: str, limit: int = 60) -> str:
     """Shorten text for a chip, keeping it on one line."""
     flat = " ".join((text or "").split())
     if len(flat) <= limit:
         return flat
     return flat[:limit].rsplit(" ", 1)[0].rstrip(" ,.;:-") + "…"
+
+
+class _HistoryLoadWorker(QObject):
+    """Read a conversation's transcript off the GUI thread.
+
+    The first ``load_thread_messages`` imports LangGraph's SQLite saver (about
+    half a second) and queries SQLite. Reading it on the GUI thread used to
+    block the first paint of a restored tab; a placeholder is shown instead and
+    the transcript is filled when this returns.
+    """
+
+    loaded = Signal(int, list)
+    failed = Signal(int, str)
+
+    def __init__(self, thread_id: str, generation: int):
+        super().__init__()
+        self.thread_id = thread_id
+        self.generation = generation
+
+    def run(self) -> None:
+        from system_sl.chatbot.memory import load_thread_messages
+
+        try:
+            self.loaded.emit(self.generation, load_thread_messages(self.thread_id))
+        except Exception as exc:  # pragma: no cover - defensive
+            self.failed.emit(self.generation, f"{type(exc).__name__}: {exc}")
+
+
+class _AgentPrewarmWorker(QObject):
+    """Build the open conversation's agent before the first message.
+
+    A cold build imports the provider SDK and constructs the client (one to two
+    seconds). Doing it here, after the window is visible, means the first turn
+    starts immediately instead of freezing the panel while it is built.
+    """
+
+    done = Signal()
+
+    def __init__(self, model_name: str, session_id: str, config_override=None):
+        super().__init__()
+        self.model_name = model_name
+        self.session_id = session_id
+        self.config_override = config_override
+
+    def run(self) -> None:
+        try:
+            from system_sl.chatbot.system import (
+                agent_is_cached,
+                build_agent_for_model,
+            )
+
+            if agent_is_cached(
+                self.model_name,
+                session_id=self.session_id,
+                config_override=self.config_override,
+            ):
+                return
+            build_agent_for_model(
+                self.model_name,
+                session_id=self.session_id,
+                config_override=self.config_override,
+            )
+        except Exception:
+            logger.debug("agent pre-warm failed", exc_info=True)
+        finally:
+            self.done.emit()
 
 
 class _ModelDiscoveryWorker(QObject):
@@ -253,6 +515,81 @@ class _ModelDiscoveryWorker(QObject):
             self.finished.emit(discover_local_models())
         except Exception as e:
             self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+class _ModelDiscoveryService(QObject):
+    """One shared local-model scan for every open chat tab.
+
+    Each panel used to run its own ~11-second probe of Ollama / LM Studio on
+    construction. With browser-style tabs that meant N redundant scans. The
+    service runs one scan and fans the result (or failure) out to all panels.
+    """
+
+    modelsChanged = Signal(list)
+    failed = Signal(str)
+    runningChanged = Signal(bool)
+
+    _instance: "_ModelDiscoveryService | None" = None
+
+    @classmethod
+    def instance(cls) -> "_ModelDiscoveryService":
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.models: list[tuple[str, str]] = []
+        self.running = False
+        self._thread: QThread | None = None
+        self._worker: _ModelDiscoveryWorker | None = None
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.shutdown)
+
+    def refresh(self) -> None:
+        """Start one scan if one is not already running."""
+        if self.running:
+            return
+        self.running = True
+        self.runningChanged.emit(True)
+        self._thread = QThread(self)
+        self._worker = _ModelDiscoveryWorker()
+        self._worker.moveToThread(self._thread)
+        self._thread.started.connect(self._worker.run)
+        self._worker.finished.connect(self._on_models)
+        self._worker.failed.connect(self._on_failed)
+        self._worker.finished.connect(self._thread.quit)
+        self._worker.failed.connect(self._thread.quit)
+        self._thread.finished.connect(self._cleanup)
+        self._thread.start()
+
+    def _on_models(self, models: list) -> None:
+        self.models = list(models)
+        self.running = False
+        self.runningChanged.emit(False)
+        self.modelsChanged.emit(self.models)
+
+    def _on_failed(self, error: str) -> None:
+        self.models = []
+        self.running = False
+        self.runningChanged.emit(False)
+        self.failed.emit(error)
+
+    def _cleanup(self) -> None:
+        if self._worker is not None:
+            self._worker.deleteLater()
+            self._worker = None
+        if self._thread is not None:
+            self._thread.deleteLater()
+            self._thread = None
+
+    def shutdown(self) -> None:
+        """Stop a scan still in flight when the app quits."""
+        if self._thread is not None:
+            self._thread.quit()
+            self._thread.wait(2000)
+        self._cleanup()
 
 
 class _TestConnectionWorker(QObject):
@@ -781,6 +1118,13 @@ class LLMSettingsPage(QWidget):
             ),
             max_tokens=self.max_tokens_spin.value() or None,
             system_prompt_addendum=self.system_prompt_addendum_edit.toPlainText().strip(),
+            # Web search is controlled from General settings, not here. Keep
+            # the current values so saving the LLM form does not reset them.
+            web_search_enabled=self._config.web_search_enabled,
+            web_search_backend=self._config.web_search_backend,
+            searxng_url=self._config.searxng_url,
+            deep_research_enabled=self._config.deep_research_enabled,
+            research_browser_executable=self._config.research_browser_executable,
         )
 
     def _test_connection(self) -> None:
@@ -845,14 +1189,18 @@ class LLMSettingsPage(QWidget):
 
     def _on_apply(self) -> bool:
         from system_sl.chatbot import save_config, validate_config
+        from system_sl.frontend.gui.toast import show_saved_toast
+
         config = self._collect_config()
         errors = validate_config(config)
         if errors:
             QMessageBox.warning(self, "Invalid Config", "\n".join(errors))
             return False
-        save_config(config)
+        preset_key = self.preset_combo.currentData() or "custom"
+        save_config(config, preset_key=preset_key)
         self._config = config
         self.saved.emit()
+        show_saved_toast(self, "Settings saved")
         return True
 
     def _on_accept(self) -> None:
@@ -917,17 +1265,22 @@ class _ChatWorker(QObject):
     proposal = Signal(dict)
     attachment_notice = Signal(str)
     tool_activity = Signal(str, str, str)  # tool_name, status, detail
+    session_ready = Signal(object)  # the session built on the worker thread
 
     def __init__(
         self,
-        session: "ChatSession",
+        session: "ChatSession | None",
         user_msg: str,
         attachment_paths: list[str] | None = None,
         typed_text: str | None = None,
         message_id: str | None = None,
+        session_factory=None,
     ):
         super().__init__()
         self.session = session
+        # Called on the worker thread when ``session`` is None. A cold build
+        # imports the provider SDK (1–2 s), so it must not run on the GUI.
+        self.session_factory = session_factory
         self.user_msg = user_msg
         self.attachment_paths = attachment_paths or []
         # What the Player typed themselves, without quotes or documents. The
@@ -935,6 +1288,48 @@ class _ChatWorker(QObject):
         self.typed_text = typed_text
         # Id the Player's message is stored under, so it can be rewound to.
         self.message_id = message_id
+        # Set by cancel() (Stop button): long-running tools such as Deep
+        # Research poll this and abort their subprocess promptly.
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        """Ask any cancellable work in this turn (e.g. a crawl) to stop."""
+        self._cancel_event.set()
+
+    def _resolve_session(self, thread: QThread) -> bool:
+        """Build the session on this thread when the caller deferred it."""
+        if self.session is not None:
+            return True
+        if self.session_factory is None:
+            self.failed.emit("No session available.")
+            return False
+        # Stop may have been pressed before the thread got here.
+        if thread.isInterruptionRequested():
+            self.cancelled.emit()
+            return False
+        try:
+            self.session = self.session_factory()
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            return False
+        if thread.isInterruptionRequested():
+            # The build cannot be interrupted mid-import, but its result must
+            # not start a turn after Stop was pressed.
+            self.cancelled.emit()
+            return False
+        # The panel adopts this session so the next turn reuses the LLM.
+        self.session_ready.emit(self.session)
+        # Track this conversation's HTTP clients so Stop can cancel its stream.
+        from system_sl.chatbot.llm_factory import (
+            get_cached_llm_clients,
+            register_active_llm,
+            _set_current_llm_clients,
+        )
+
+        register_active_llm(self.session.thread_id, self.session.llm)
+        sync_client, async_client = get_cached_llm_clients(self.session.thread_id)
+        _set_current_llm_clients(self.session.thread_id, sync_client, async_client)
+        return True
 
     def run(self):
         from system_sl.chatbot.context_window import (
@@ -944,6 +1339,13 @@ class _ChatWorker(QObject):
         from system_sl.chatbot.documents import build_attachments, format_for_chat
 
         thread = QThread.currentThread()
+        if not self._resolve_session(thread):
+            return
+        # Stop may have landed between the build and the first request; do not
+        # open a stream nobody is waiting for.
+        if thread.isInterruptionRequested():
+            self.cancelled.emit()
+            return
         collected: list[str] = []
 
         # Extract text from attachments first. Every file of this message
@@ -975,6 +1377,14 @@ class _ChatWorker(QObject):
         def on_tool(tool_name: str, status: str, detail: str) -> None:
             self.tool_activity.emit(tool_name, status, detail)
 
+        def on_research_progress(payload: dict) -> None:
+            url = str(payload.get("url") or "")
+            detail = f"Crawling {url}" if url else "Crawling…"
+            pages = payload.get("pages")
+            if isinstance(pages, int) and pages:
+                detail += f" ({pages} pages so far)"
+            self.tool_activity.emit("deep_research", "progress", detail)
+
         try:
             for kind, delta in self.session.stream_turn(
                 augmented_msg,
@@ -982,6 +1392,8 @@ class _ChatWorker(QObject):
                 on_tool=on_tool,
                 typed_text=self.typed_text,
                 message_id=self.message_id,
+                cancel_event=self._cancel_event,
+                progress_cb=on_research_progress,
             ):
                 if thread.isInterruptionRequested():
                     self.cancelled.emit()
@@ -1002,6 +1414,8 @@ class _ChatWorker(QObject):
                     on_proposal=self.proposal.emit,
                     typed_text=self.typed_text,
                     message_id=self.message_id,
+                    cancel_event=self._cancel_event,
+                    progress_cb=on_research_progress,
                 )
             except Exception as e:
                 self.failed.emit(f"{type(e).__name__}: {e}")
@@ -1053,6 +1467,20 @@ class _GoalWriteWorker(QObject):
         return {"id": goal.id, "text": goal.text, "impact": goal.impact}
 
     def run(self) -> None:
+        global core_add_goal, core_remove_goal, core_update_goal
+        if core_add_goal is None:
+            from system_sl.core.goals import add_goal as _core_add_goal
+
+            core_add_goal = _core_add_goal
+        if core_remove_goal is None:
+            from system_sl.core.goals import remove_goal as _core_remove_goal
+
+            core_remove_goal = _core_remove_goal
+        if core_update_goal is None:
+            from system_sl.core.goals import update_goal as _core_update_goal
+
+            core_update_goal = _core_update_goal
+
         results: list[dict] = []
         try:
             for operation in self._operations:
@@ -1123,26 +1551,54 @@ class ChatPanel(QWidget):
     settings_requested = Signal()
     busy_changed = Signal(bool)
     goals_changed = Signal()
+    tasks_changed = Signal()
+    # Emitted when the tab's conversation changes, so the tab bar can follow
+    # the title and remember the thread id in the saved session.
+    conversation_titled = Signal(str)
+    thread_changed = Signal(str)
+    settings_preset_requested = Signal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, thread_id: str | None = None):
         super().__init__(parent)
 
         # One conversation at a time, backed by the shared LangGraph
         # checkpointer: the id (thread) does not depend on the model, so
         # switching models, pressing Stop, or restarting the app continues the
         # same history. The session object is rebuilt when the model changes.
+        # ``thread_id`` lets a tab reopen a specific conversation instead of
+        # stealing the process-wide "active" one from another tab.
         self._session: "ChatSession | None" = None
         self._thread_id: str = ""
         self._current_model: str = ""
+        # Per-conversation provider/endpoint chosen from the chat dropdown.
+        # Never written into the global llm_config.json.
+        self._provider_override: "ChatConfig | None" = None
+        self._override_preset: str = ""
+        self._pending_provider_entry: dict | None = None
         self._thread: QThread | None = None
         self._worker: _ChatWorker | None = None
+        # Background history read for a restored tab (first show) and the
+        # agent pre-warm started after the window appears.
+        self._history_thread: QThread | None = None
+        self._history_worker: "_HistoryLoadWorker | None" = None
+        self._history_generation = 0
+        self._prewarm_thread: QThread | None = None
+        self._prewarm_worker: "_AgentPrewarmWorker | None" = None
+        # Chunked history redraw: the queue of messages still to draw and the
+        # timer that drains it in small batches so one huge conversation never
+        # blocks a frame.
+        self._redraw_queue: list = []
+        self._redraw_timer = QTimer(self)
+        self._redraw_timer.setSingleShot(True)
+        self._redraw_timer.setInterval(0)
+        self._redraw_timer.timeout.connect(self._drain_redraw_queue)
 
         # Background scan of the local model servers. The scan can take
-        # several seconds, so it never runs on the GUI thread.
-        self._local_models: list[tuple[str, str]] = []
-        self._discovery_running: bool = False
-        self._discovery_thread: QThread | None = None
-        self._discovery_worker: "_ModelDiscoveryWorker | None" = None
+        # several seconds, so it never runs on the GUI thread. One shared
+        # service serves every open chat tab.
+        self._discovery = _ModelDiscoveryService.instance()
+        self._local_models: list[tuple[str, str]] = list(self._discovery.models)
+        self._discovery_running: bool = self._discovery.running
 
         # Attachment state
         self._attachments: list[Path] = []
@@ -1158,6 +1614,10 @@ class ChatPanel(QWidget):
         self._stream_message_id: str | None = None
         # Set when the palette changed mid-reply; redrawn when the turn ends.
         self._theme_redraw_pending = False
+        # Set when the palette changed while the tab was hidden; the full
+        # recolour runs on the next show instead of redrawing an unseen view.
+        self._theme_dirty = False
+        self._pending_theme_tokens: dict | None = None
 
         # Quotes waiting to go into the next message. Each chip above the
         # input can be removed before sending.
@@ -1189,7 +1649,7 @@ class ChatPanel(QWidget):
         self._dots_start: int | None = None
         self._dots_frame: int = 0
         _initial_tokens = get_current_theme_tokens()
-        self._dots_bright: str = _initial_tokens.get("sys_color_primary", "#00d9ff")
+        self._dots_bright: str = _initial_tokens.get("sys_color_primary", "#5b9bf8")
         self._dots_dim: str = _initial_tokens.get("sys_color_text_secondary", "#9ab8e5")
         self._dots_timer = QTimer(self)
         self._dots_timer.setInterval(200)
@@ -1216,6 +1676,7 @@ class ChatPanel(QWidget):
         self._pending_goal_writes: list[
             tuple[list[dict], Callable[[list[dict]], None]]
         ] = []
+        self._composer_compact = False
         self._goal_write_thread: QThread | None = None
         self._goal_write_worker: "_GoalWriteWorker | None" = None
         self._goal_write_callback: Callable[[list[dict]], None] | None = None
@@ -1231,86 +1692,66 @@ class ChatPanel(QWidget):
 
         root = QVBoxLayout(self)
 
-        # --- Header with Model Selector ---
-        header = QHBoxLayout()
-        header.addWidget(QLabel("Model:"))
+        # --- Unified command bar: model selector on the left, actions on the right ---
+        command_bar_frame = QFrame()
+        command_bar_frame.setObjectName("chatCommandBar")
+        command_bar_frame.setFixedHeight(40)
+        header = QHBoxLayout(command_bar_frame)
+        header.setContentsMargins(8, 4, 8, 4)
+        header.setSpacing(6)
 
-        self.model_combo = QComboBox()
-        self.model_combo.setMinimumWidth(250)
+        # Left: model combo (elided with tooltip, stretch)
+        self.model_combo = _ElidingComboBox()
+        self.model_combo.setObjectName("modelSelector")
+        self.model_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.model_combo.setMinimumWidth(100)
+        self.model_combo.setFixedHeight(30)
+        self.model_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.model_combo.setToolTip("Model for this conversation")
+        self.model_combo.setAccessibleName("Model for this conversation")
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
+        self.model_combo.currentTextChanged.connect(self.model_combo.setToolTip)
         header.addWidget(self.model_combo, stretch=1)
 
-        # Refresh button
-        self.refresh_btn = QPushButton()
-        self.refresh_btn.setIcon(get_icon("refresh"))
-        self.refresh_btn.setFixedWidth(36)
-        self.refresh_btn.setToolTip("Refresh model list")
-        self.refresh_btn.setAccessibleName("Refresh model list")
-        self.refresh_btn.setAccessibleDescription("Fetch the latest available models from the configured provider")
-        self.refresh_btn.clicked.connect(self._refresh_models)
-        header.addWidget(self.refresh_btn)
-
-        # Settings button
-        self.settings_btn = QPushButton()
-        self.settings_btn.setIcon(get_icon("settings"))
-        self.settings_btn.setFixedWidth(36)
-        self.settings_btn.setToolTip("LLM Settings")
-        self.settings_btn.setAccessibleName("LLM Settings")
-        self.settings_btn.setAccessibleDescription("Open the LLM provider and model configuration dialog")
-        self.settings_btn.clicked.connect(self._open_settings)
-        header.addWidget(self.settings_btn)
-
-        # Model choice is per-conversation. Saving it as the default is an
-        # explicit action, never a side effect of browsing the dropdown.
-        self.default_model_btn = QPushButton("Set as default")
-        self.default_model_btn.setToolTip(
-            "Use this model for new conversations from now on"
-        )
-        self.default_model_btn.setAccessibleName("Set as default model")
-        self.default_model_btn.setAccessibleDescription("Save the currently selected model as the default for new conversations")
-        self.default_model_btn.setEnabled(False)
-        self.default_model_btn.clicked.connect(self._set_model_as_default)
-        header.addWidget(self.default_model_btn)
-
-        root.addLayout(header)
-
-        # --- Conversation row: reopen a past chat, or start a new one ---
-        chat_row = QHBoxLayout()
-        chat_row.addWidget(QLabel("Chat:"))
-        self.history_combo = QComboBox()
-        self.history_combo.setMinimumWidth(220)
-        self.history_combo.setToolTip("Reopen a past conversation")
-        self.history_combo.setAccessibleName("Conversation history")
-        self.history_combo.setAccessibleDescription("Select a previous conversation to reopen")
-        self.history_combo.currentIndexChanged.connect(self._on_history_changed)
-        chat_row.addWidget(self.history_combo, stretch=1)
-
+        # Right: New chat + overflow menu (⋯) containing Refresh, Settings, Set default, History
         self.new_chat_btn = QPushButton()
-        self.new_chat_btn.setIcon(get_icon("add"))
-        self.new_chat_btn.setFixedWidth(36)
+        self.new_chat_btn.setObjectName("chatHeaderButton")
+        self.new_chat_btn.setIcon(get_icon("new_chat", role="sys_color_text_secondary", size=16))
+        self.new_chat_btn.setIconSize(QSize(16, 16))
+        self.new_chat_btn.setFixedSize(30, 30)
+        self.new_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_chat_btn.setToolTip("Start a new conversation")
         self.new_chat_btn.setAccessibleName("New conversation")
         self.new_chat_btn.setAccessibleDescription("Start a fresh conversation with a new thread ID")
         self.new_chat_btn.clicked.connect(self._on_new_chat)
-        chat_row.addWidget(self.new_chat_btn)
+        header.addWidget(self.new_chat_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        self.delete_chat_btn = QPushButton()
-        self.delete_chat_btn.setIcon(get_icon("delete_chat"))
-        self.delete_chat_btn.setFixedWidth(36)
-        self.delete_chat_btn.setToolTip("Delete this conversation")
-        self.delete_chat_btn.setAccessibleName("Delete conversation")
-        self.delete_chat_btn.setAccessibleDescription(
-            "Permanently delete the open conversation and its history"
-        )
-        self.delete_chat_btn.clicked.connect(self._on_delete_chat)
-        chat_row.addWidget(self.delete_chat_btn)
-        root.addLayout(chat_row)
+        # Overflow menu button: plain button opening the menu from code so Qt
+        # does not draw a second menu-indicator arrow over the icon.
+        self.overflow_btn = QPushButton()
+        self.overflow_btn.setObjectName("chatHeaderButton")
+        self.overflow_btn.setIcon(get_icon("more", role="sys_color_text_secondary", size=16))
+        self.overflow_btn.setIconSize(QSize(16, 16))
+        self.overflow_btn.setFixedSize(30, 30)
+        self.overflow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.overflow_btn.setToolTip("More options")
+        self.overflow_btn.setAccessibleName("More options")
+        self.overflow_btn.clicked.connect(self._show_overflow_menu)
+        self._build_overflow_menu()
+        header.addWidget(self.overflow_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        root.addWidget(command_bar_frame)
 
         # --- Transcript ---
         self.transcript = QTextBrowser()
         self.transcript.setReadOnly(True)
         self.transcript.setOpenExternalLinks(False)  # We handle links ourselves
         self.transcript.setPlaceholderText("[ awaiting Player input — channel: SYSTEM ]")
+        # The transcript is read-only, so undo history and proportional font
+        # metrics are pure overhead: disabling them cuts the layout cost of
+        # every appended block during streaming and history redraws.
+        self.transcript.setUndoRedoEnabled(False)
+        self.transcript.document().setUseDesignMetrics(True)
         # Handle anchor clicks for alert details and external links
         self.transcript.anchorClicked.connect(self._on_anchor_clicked)
         # Enable drag & drop on transcript
@@ -1321,6 +1762,50 @@ class ChatPanel(QWidget):
             self._on_transcript_context_menu
         )
         root.addWidget(self.transcript, stretch=1)
+
+        # --- Empty-conversation state ---
+        # Real widgets rather than rich-text anchors: Qt's HTML subset ignores
+        # pill CSS on inline links, which previously left the three starters
+        # jammed together as plain text.
+        self.empty_state = QFrame()
+        self.empty_state.setObjectName("chatEmptyState")
+        empty_layout = QVBoxLayout(self.empty_state)
+        empty_layout.setContentsMargins(12, 24, 12, 24)
+        empty_layout.setSpacing(8)
+        empty_layout.addStretch(1)
+
+        self.empty_state_hint = QLabel(
+            "Ask about tasks, goals, schedule, or codebase."
+        )
+        self.empty_state_hint.setObjectName("emptyStateHint")
+        self.empty_state_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_state_hint.setWordWrap(True)
+        self.empty_state_hint.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+        )
+        empty_layout.addWidget(self.empty_state_hint)
+        empty_layout.addSpacing(8)
+
+        self._starter_buttons: list[QPushButton] = []
+        for prompt in _STARTER_PROMPTS:
+            starter = QPushButton(prompt)
+            starter.setObjectName("starterPill")
+            starter.setCursor(Qt.CursorShape.PointingHandCursor)
+            starter.setToolTip("Send this prompt")
+            starter.setSizePolicy(
+                QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+            )
+            starter.clicked.connect(
+                lambda _checked=False, p=prompt: self._run_starter(p)
+            )
+            empty_layout.addWidget(
+                starter, alignment=Qt.AlignmentFlag.AlignHCenter
+            )
+            self._starter_buttons.append(starter)
+
+        empty_layout.addStretch(1)
+        root.addWidget(self.empty_state, stretch=1)
+        self.empty_state.setVisible(False)
 
         # How full the conversation's context window is, plus the tokens and
         # cost of the last reply. It stays out of the transcript itself so
@@ -1353,6 +1838,7 @@ class ChatPanel(QWidget):
         # Only shown while a reasoning model is thinking; cleared as soon as
         # real answer text starts arriving.
         self.reasoning_view = QTextEdit()
+        self.reasoning_view.setObjectName("reasoningView")
         self.reasoning_view.setReadOnly(True)
         self.reasoning_view.setVisible(False)
         self.reasoning_view.setMaximumHeight(96)
@@ -1370,10 +1856,31 @@ class ChatPanel(QWidget):
         self.confirm_yes = QPushButton("Yes")
         self.confirm_yes.setFixedWidth(64)
         self.confirm_yes.clicked.connect(self._on_confirm_yes)
+        # Optional deadline picker inside the confirmation bar: set a
+        # date/time when the Player wants one, or untick for none. Only
+        # shown for task proposals (hidden for goal changes).
+        self.confirm_deadline_check = QCheckBox("Deadline")
+        self.confirm_deadline_check.setToolTip(
+            "Set a deadline (and optionally a time) for this task"
+        )
+        self.confirm_deadline_edit = QDateTimeEdit()
+        self.confirm_deadline_edit.setCalendarPopup(True)
+        self.confirm_deadline_edit.setDisplayFormat("yyyy-MM-dd HH:mm")
+        self.confirm_deadline_edit.setToolTip(
+            "Deadline date and time; 23:59 saves as a plain date (due that day)"
+        )
+        self.confirm_deadline_edit.setEnabled(False)
+        self.confirm_deadline_check.toggled.connect(
+            self.confirm_deadline_edit.setEnabled
+        )
+        self.confirm_deadline_check.setVisible(False)
+        self.confirm_deadline_edit.setVisible(False)
         self.confirm_no = QPushButton("No")
         self.confirm_no.setFixedWidth(64)
         self.confirm_no.clicked.connect(self._on_confirm_no)
         bar_layout.addWidget(self.confirm_label, stretch=1)
+        bar_layout.addWidget(self.confirm_deadline_check)
+        bar_layout.addWidget(self.confirm_deadline_edit)
         bar_layout.addWidget(self.confirm_yes)
         bar_layout.addWidget(self.confirm_no)
         root.addWidget(self.confirm_bar)
@@ -1417,12 +1924,17 @@ class ChatPanel(QWidget):
         root.addWidget(self.attach_chips_container)
         self.attach_chips_container.setVisible(False)
 
-        # --- Input Row ---
-        input_row = QHBoxLayout()
+        # --- Elevated Composer Card ---
+        self.composer_card = QFrame()
+        self.composer_card.setObjectName("composerCard")
+        input_row = QHBoxLayout(self.composer_card)
+        input_row.setContentsMargins(8, 8, 8, 8)
+        input_row.setSpacing(6)
         self.input_box = QTextEdit()
-        self.input_box.setPlaceholderText("Speak, Player... (Enter to send, Shift+Enter for new line)")
-        self.input_box.setMaximumHeight(100)
-        self.input_box.setMinimumHeight(44)
+        self.input_box.setObjectName("composerInput")
+        self.input_box.setPlaceholderText("Ask, search web, or add a task...")
+        self.input_box.setMaximumHeight(120)
+        self.input_box.setMinimumHeight(36)
         self.input_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.input_box.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.input_box.installEventFilter(self)
@@ -1430,36 +1942,70 @@ class ChatPanel(QWidget):
         self.input_box.setAccessibleDescription("Type your message here. Press Enter to send, Shift+Enter for a new line")
         # Paperclip button for attachments
         self.attach_btn = QPushButton()
+        self.attach_btn.setObjectName("composerToggle")
         self.attach_btn.setIcon(get_icon("attach"))
-        self.attach_btn.setFixedWidth(36)
-        self.attach_btn.setFixedHeight(36)
+        self.attach_btn.setFixedWidth(30)
+        self.attach_btn.setFixedHeight(30)
         self.attach_btn.setToolTip("Attach document (PDF, DOCX, HTML, TXT, MD, CSV...)")
         self.attach_btn.setAccessibleName("Attach document")
         self.attach_btn.setAccessibleDescription("Attach a file to include in your message")
         self.attach_btn.clicked.connect(self._on_attach_clicked)
+        # Deep Research toggle (B2): recursive crawl via the standalone
+        # worker binary, downloaded on first enable in frozen builds.
+        self._research_thread: QThread | None = None
+        self._research_worker: _ResearchWorkerInstallWorker | None = None
+        self._research_dialog: QProgressDialog | None = None
+        self._browser_worker: _ResearchBrowserInstallWorker | None = None
+        self._browser_thread: QThread | None = None
+        self._browser_dialog: QProgressDialog | None = None
+        self.research_btn = QPushButton()
+        self.research_btn.setObjectName("composerToggle")
+        self.research_btn.setIcon(get_icon("research"))
+        self.research_btn.setFixedWidth(30)
+        self.research_btn.setFixedHeight(30)
+        self.research_btn.setCheckable(True)
+        self.research_btn.setAccessibleName("Toggle Deep Research")
+        self.research_btn.setAccessibleDescription(
+            "Allow the AI to recursively crawl websites for deeper research"
+        )
+        self._sync_research_button_from_config()
+        self.research_btn.toggled.connect(self._on_deep_research_toggled)
         self.send_button = QPushButton()
-        self.send_button.setIcon(get_icon("send"))
-        self.send_button.setFixedWidth(36)
-        self.send_button.setFixedHeight(36)
+        self.send_button.setObjectName("composerSend")
+        self.send_button.setIcon(
+            get_icon("send_up", role="sys_color_text_muted", size=16)
+        )
+        self.send_button.setIconSize(QSize(16, 16))
+        self.send_button.setFixedWidth(32)
+        self.send_button.setFixedHeight(32)
+        self.send_button.setEnabled(False)
         self.send_button.setToolTip("Send message (Enter)")
         self.send_button.setAccessibleName("Send message")
         self.send_button.setAccessibleDescription("Send the typed message to the assistant")
         self.send_button.clicked.connect(self._on_send)
         self.stop_button = QPushButton()
-        self.stop_button.setIcon(get_icon("stop"))
-        self.stop_button.setFixedWidth(36)
-        self.stop_button.setFixedHeight(36)
-        self.stop_button.setEnabled(False)
+        self.stop_button.setObjectName("composerStop")
+        self.stop_button.setIcon(
+            get_icon("stop", role="sys_color_on_alert", size=14)
+        )
+        self.stop_button.setIconSize(QSize(14, 14))
+        self.stop_button.setFixedWidth(32)
+        self.stop_button.setFixedHeight(32)
+        self.stop_button.setVisible(False)
         self.stop_button.setToolTip("Interrupt the reply")
         self.stop_button.setAccessibleName("Stop reply")
         self.stop_button.setAccessibleDescription("Interrupt the currently streaming assistant reply")
         self.stop_button.clicked.connect(self._on_stop)
+        self.input_box.textChanged.connect(self._on_input_changed)
         input_row.addWidget(self.input_box, stretch=1)
         input_row.addWidget(self.attach_btn)
+        input_row.addWidget(self.research_btn)
         input_row.addWidget(self.send_button)
         input_row.addWidget(self.stop_button)
         input_row.setAlignment(Qt.AlignmentFlag.AlignBottom)
-        root.addLayout(input_row)
+        self._input_row_layout = input_row
+        self._apply_composer_shadow(get_current_theme_tokens())
+        root.addWidget(self.composer_card)
 
         # Queue badge: shows how many messages are waiting to be sent.
         # Placed under the input row so it never competes with the input
@@ -1475,95 +2021,280 @@ class ChatPanel(QWidget):
         self.queue_badge.clicked.connect(self._on_queue_badge_clicked)
         root.addWidget(self.queue_badge)
 
+        # Streaming status and "Jump to latest" pill (shown only while streaming).
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(2, 0, 2, 0)
+        self.streaming_label = QLabel("Streaming...")
+        self.streaming_label.setObjectName("usageLabel")
+        self.streaming_label.setVisible(False)
+        self.jump_to_latest = _ClickableLabel("Jump to latest")
+        self.jump_to_latest.setObjectName("queueBadge")
+        self.jump_to_latest.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.jump_to_latest.setAccessibleName("Jump to latest message")
+        self.jump_to_latest.setVisible(False)
+        self.jump_to_latest.clicked.connect(self._scroll_to_bottom)
+        status_row.addWidget(self.streaming_label, alignment=Qt.AlignmentFlag.AlignLeft)
+        status_row.addStretch(1)
+        status_row.addWidget(self.jump_to_latest, alignment=Qt.AlignmentFlag.AlignRight)
+        root.addLayout(status_row)
+        self.transcript.verticalScrollBar().valueChanged.connect(self._on_transcript_scrolled)
+
         # Enable drag & drop on the panel itself
         self.setAcceptDrops(True)
 
-        # Reopen the conversation that was on screen when the app last closed
-        # (or start the first one) before the model dropdown is filled, so the
-        # dropdown selects the model that conversation was last using.
-        self._restore_active_conversation()
+        # Reopen this tab's conversation before the model dropdown is filled,
+        # so the dropdown selects the model that conversation was last using.
+        # Only the cheap index lookup happens here: the transcript (which opens
+        # the SQLite checkpointer and imports LangGraph) is loaded on first
+        # show, and the model list is filled then too. A restored background
+        # tab therefore costs nothing until the Player actually looks at it.
+        self._history_pending = False
+        self._model_list_ready = False
+        if thread_id:
+            self._open_thread(thread_id, load_history=False)
+        else:
+            self._restore_active_conversation(load_history=False)
 
-        # Initialize model list. The local-server scan runs in the background;
-        # the dropdown is usable immediately.
-        self._populate_model_list()
+        # Connect only once the widgets a scan result would refresh exist.
+        self._discovery.modelsChanged.connect(self._on_models_discovered)
+        self._discovery.failed.connect(self._on_discovery_failed)
+        self._discovery.runningChanged.connect(self._on_discovery_running)
+
+        # The local-server scan is a background worker; the dropdown is filled
+        # on first show (or as soon as a result arrives).
+        self._docked = False
         self._start_discovery()
+
+    def set_docked(self, docked: bool) -> None:
+        """Compact layout for the persistent right-hand Agent dock."""
+        self._docked = bool(docked)
+        if self._docked:
+            self.input_box.setPlaceholderText("Ask, search, or add a task...")
+            self.model_combo.setMinimumWidth(100)
+        else:
+            self.input_box.setPlaceholderText("Ask anything...")
+            self.model_combo.setMinimumWidth(140)
+        self._apply_composer_compact(self._composer_compact)
+
+    def _apply_composer_compact(self, compact: bool) -> None:
+        """Shrink the composer's fixed controls when the dock gets narrow."""
+        self._composer_compact = bool(compact)
+        if compact:
+            tool_width, send_width = 26, 28
+            margins, spacing = (6, 6, 6, 6), 4
+        elif self._docked:
+            tool_width, send_width = 30, 32
+            margins, spacing = (8, 8, 8, 8), 6
+        else:
+            tool_width, send_width = 36, 32
+            margins, spacing = (8, 8, 8, 8), 6
+        self.attach_btn.setFixedWidth(tool_width)
+        self.research_btn.setFixedWidth(tool_width)
+        self.send_button.setFixedWidth(send_width)
+        self.stop_button.setFixedWidth(send_width)
+        self._input_row_layout.setContentsMargins(*margins)
+        self._input_row_layout.setSpacing(spacing)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().resizeEvent(event)
+        if hasattr(self, "_input_row_layout"):
+            self._apply_composer_compact(self.width() < 280)
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().showEvent(event)
+        if self._theme_dirty:
+            tokens = self._pending_theme_tokens
+            self._theme_dirty = False
+            self._pending_theme_tokens = None
+            self.refresh_theme(tokens)
+        if not self._model_list_ready:
+            self._model_list_ready = True
+            if self._pending_provider_entry is not None:
+                self._apply_conversation_provider(self._pending_provider_entry)
+                self._pending_provider_entry = None
+            self._populate_model_list()
+        self._load_pending_history()
+
+    def _load_pending_history(self) -> None:
+        """Start reading the transcript of the initial thread, once shown.
+
+        The read happens on a worker so the first frame is never blocked by
+        the checkpointer import or a large SQLite query. The transcript is
+        filled when the worker returns; sending before then falls back to a
+        synchronous read (see ``_ensure_history_loaded``).
+        """
+        if not self._history_pending or self._history_thread is not None:
+            return
+        self._history_generation += 1
+        worker = _HistoryLoadWorker(self._thread_id, self._history_generation)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.loaded.connect(self._on_history_loaded)
+        worker.failed.connect(self._on_history_failed)
+        worker.loaded.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.loaded.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(self._on_history_thread_finished)
+        self._history_worker = worker
+        self._history_thread = thread
+        thread.start()
+
+    def _on_history_loaded(self, generation: int, messages: list) -> None:
+        if generation != self._history_generation:
+            return  # a newer conversation was opened meanwhile
+        self._history_pending = False
+        self._render_transcript(messages)
+        self._estimate_context(messages)
+
+    def _on_history_failed(self, generation: int, error: str) -> None:
+        if generation != self._history_generation:
+            return
+        self._history_pending = False
+        logger.warning("could not load conversation history: %s", error)
+
+    def _on_history_thread_finished(self) -> None:
+        sender = self.sender()
+        current = self._history_thread
+        if sender is not None and sender is not current:
+            # A retired read from an earlier conversation finished late; do
+            # not let it clear the refs of the current one.
+            if isinstance(sender, QThread):
+                sender.deleteLater()
+            return
+        if current is not None:
+            current.deleteLater()
+        self._history_thread = None
+        self._history_worker = None
+
+    def _ensure_history_loaded(self) -> None:
+        """Load the transcript synchronously before a turn needs it."""
+        if not self._history_pending:
+            return
+        thread = self._history_thread
+        if thread is not None:
+            # A read is in flight. Let it finish, then discard its result and
+            # read here so this turn sees the messages immediately.
+            worker = self._history_worker
+            self._history_thread = None
+            self._history_worker = None
+            thread.quit()
+            if thread.wait(5000):
+                _delete_later_safely(worker)
+                thread.deleteLater()
+            else:
+                _retire_thread(thread, worker)
+            self._history_generation += 1
+        self._history_pending = False
+        messages = self._messages_for_thread(self._thread_id)
+        self._render_transcript(messages)
+        self._estimate_context(messages)
 
     # ----- Model Management -----
 
+    def _effective_config(self, base: "ChatConfig | None" = None) -> "ChatConfig":
+        """Return the config that will actually answer this conversation."""
+        from dataclasses import replace
+        from system_sl.chatbot import load_config
+
+        config = base if base is not None else load_config()
+        if self._provider_override is not None:
+            config = replace(
+                config,
+                provider=self._provider_override.provider,
+                base_url=self._provider_override.base_url,
+                api_key=self._provider_override.api_key,
+            )
+        if self._current_model:
+            config = replace(config, system_model=self._current_model)
+        return config
+
+    def _apply_conversation_provider(self, entry: dict) -> None:
+        """Restore the provider/endpoint saved with a conversation, if usable."""
+        from dataclasses import replace
+
+        from system_sl.chatbot import load_config
+        from system_sl.chatbot.model_catalog import ModelChoice, choice_config
+
+        self._provider_override = None
+        self._override_preset = ""
+        preset = entry.get("last_preset") or ""
+        base_config = load_config()
+        if preset and preset != "custom" and self._current_model:
+            effective = choice_config(
+                ModelChoice("", self._current_model, preset=preset), base_config
+            )
+            if effective is not None:
+                self._provider_override = effective
+                self._override_preset = preset
+                return
+        provider = entry.get("last_provider") or ""
+        base_url = entry.get("last_base_url") or ""
+        if (provider or base_url) and (provider, base_url) != (
+            base_config.provider,
+            base_config.base_url,
+        ):
+            # No API keys are stored in the conversation index; the active
+            # key belongs to a different endpoint, so do not reuse it here.
+            self._provider_override = replace(
+                base_config,
+                provider=provider or base_config.provider,
+                base_url=base_url or None,
+                api_key="",
+            )
+            self._override_preset = "custom"
+
     def _populate_model_list(self) -> None:
-        """Populate the model dropdown with configured + discovered + cached models.
+        """Populate the model dropdown with every configured provider's models.
 
-        Local-server discovery is slow (up to ~11s of timeouts), so it runs
-        in a background worker. This method only renders whatever the last
-        discovery produced and shows a placeholder while a scan is running.
-
-        Each model ID is added only once, preferring the richest source entry:
-        current configured > discovered local > cached OpenRouter > cloud presets.
+        Includes the active conversation model, the saved default, discovered
+        local models, cached fetched models, and the default model of every
+        named provider preset (so all 7 provider choices are selectable).
+        Local-server discovery is slow (up to ~11s of timeouts), so it runs in
+        a background worker and shows a placeholder while a scan is running.
         """
-        from system_sl.chatbot import load_config, get_model_cache, get_preset_models
+        from system_sl.chatbot import load_config
+        from system_sl.chatbot.model_catalog import (
+            build_dropdown_choices,
+            matching_preset_key,
+        )
+
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
 
-        config = load_config()
+        # Display-only read: the dropdown never needs the API key, and asking
+        # for it would probe the keyring backend (hundreds of milliseconds)
+        # while the first window is still painting.
+        config = load_config(include_secret=False)
         # A per-conversation choice survives discovery refreshes; only fall
         # back to the configured default when nothing has been picked yet.
         current_model = self._current_model or config.system_model
+        active = self._provider_override or config
+        active_preset = self._override_preset or matching_preset_key(
+            active.provider, active.base_url
+        )
 
-        has_config = bool(current_model and config.provider)
-
-        # Each group is a list of (display, model_id, enabled). Groups are
-        # added in priority order with a separator between non-empty ones; a
-        # model already listed by an earlier group is skipped.
-        groups: list[list[tuple[str, str, bool]]] = []
-
-        # 1. Current configured model, or a placeholder when nothing is set.
-        if has_config:
-            groups.append([(f"✦ {current_model}", current_model, True)])
-        else:
-            groups.append([("⚙ Configure LLM in Settings…", "", False)])
-
-        # 2. Discovered local models — a placeholder while the scan runs,
-        #    otherwise the models found by the last scan.
-        if self._discovery_running:
-            groups.append([("🔍 Discovering local models…", "", False)])
-        else:
-            groups.append([(d, m, True) for d, m in self._local_models])
-
-        # 3. Cached models from OpenRouter (if any). provider is only ever
-        #    "google" or "openai"; the endpoint is what identifies OpenRouter.
-        if config.base_url and "openrouter.ai" in config.base_url.lower():
-            cached = get_model_cache("openrouter") or []
-            groups.append([
-                (f"☁️ {'✨ ' if m.is_free else ''}{m.name} ({m.id})", m.id, True)
-                for m in cached
-            ])
-
-        # 4. Cloud preset models (lowest priority).
-        groups.append([(d, m, True) for d, m in get_preset_models()])
-
-        seen_models: set[str] = set()
+        groups = build_dropdown_choices(
+            config,
+            current_model=current_model,
+            active_preset=active_preset,
+            local_models=self._local_models,
+            discovery_running=self._discovery_running,
+        )
         for group in groups:
-            entries = []
-            for display, model_id, enabled in group:
-                if model_id:
-                    if model_id in seen_models:
-                        continue
-                    seen_models.add(model_id)
-                entries.append((display, model_id, enabled))
-            if not entries:
-                continue
             if self.model_combo.count():
                 self.model_combo.insertSeparator(self.model_combo.count())
-            for display, model_id, enabled in entries:
-                self.model_combo.addItem(display, model_id)
-                if not enabled:
+            for choice in group:
+                self.model_combo.addItem(choice.display, choice)
+                if not choice.enabled:
                     last = self.model_combo.count() - 1
                     self.model_combo.model().item(last).setEnabled(False)
 
         # Select current model
         self.model_combo.blockSignals(False)
         self._current_model = current_model
-        if has_config:
+        if current_model and config.provider:
             # Reuses the restored conversation's model even when discovery has
             # not returned it yet, so the dropdown matches what will answer.
             self._select_model_in_combo(current_model)
@@ -1572,48 +2303,36 @@ class ChatPanel(QWidget):
             self.model_combo.setCurrentIndex(0)
             self.model_combo.blockSignals(False)
         self._update_default_button()
+        self.model_combo.setToolTip(self.model_combo.currentText())
 
     # ----- Background model discovery -----
 
     def _start_discovery(self) -> None:
-        """Probe the local model servers without blocking the GUI thread."""
-        if self._discovery_running:
-            return
+        """Ask the shared service to probe local model servers."""
+        self._discovery.refresh()
 
-        self._discovery_running = True
-        self._populate_model_list()
-
-        self._discovery_thread = QThread(self)
-        self._discovery_worker = _ModelDiscoveryWorker()
-        self._discovery_worker.moveToThread(self._discovery_thread)
-        self._discovery_thread.started.connect(self._discovery_worker.run)
-        self._discovery_worker.finished.connect(self._on_models_discovered)
-        self._discovery_worker.failed.connect(self._on_discovery_failed)
-        self._discovery_worker.finished.connect(self._discovery_thread.quit)
-        self._discovery_worker.failed.connect(self._discovery_thread.quit)
-        self._discovery_thread.finished.connect(self._cleanup_discovery_thread)
-        self._discovery_thread.start()
+    def _on_discovery_running(self, running: bool) -> None:
+        """Show the scan placeholder / final list in this tab's dropdown."""
+        self._discovery_running = running
+        # A panel restored into a background tab has not been shown yet; its
+        # model list is built on first show, so do not pay for it here.
+        if self._model_list_ready:
+            self._populate_model_list()
 
     def _on_models_discovered(self, models: list) -> None:
-        """Handle a completed local-server scan."""
-        self._local_models = models
+        """Handle a completed local-server scan shared by all tabs."""
+        self._local_models = list(models)
         self._discovery_running = False
-        self._populate_model_list()
+        if self._model_list_ready:
+            self._populate_model_list()
 
     def _on_discovery_failed(self, error: str) -> None:
         """Handle a failed local-server scan."""
         self._local_models = []
         self._discovery_running = False
-        self._populate_model_list()
+        if self._model_list_ready:
+            self._populate_model_list()
         self._append_alert(f"model discovery failed: {error}")
-
-    def _cleanup_discovery_thread(self) -> None:
-        if self._discovery_worker is not None:
-            self._discovery_worker.deleteLater()
-            self._discovery_worker = None
-        if self._discovery_thread is not None:
-            self._discovery_thread.deleteLater()
-            self._discovery_thread = None
 
     def _refresh_models(self) -> None:
         """Refresh the model list from local servers."""
@@ -1621,18 +2340,64 @@ class ChatPanel(QWidget):
         self._start_discovery()
 
     def _on_model_changed(self, index: int) -> None:
-        """Handle model selection change for this conversation only."""
+        """Handle model selection change for this conversation only.
+
+        A choice from another provider switches the effective provider, base
+        URL and API key for this conversation without touching llm_config.json.
+        """
+        from system_sl.chatbot import load_config
+        from system_sl.chatbot.model_catalog import ModelChoice, choice_config
+
         if index < 0:
             return
 
-        model_id = self.model_combo.itemData(index)
-        if not model_id or model_id == self._current_model:
+        choice = self.model_combo.itemData(index)
+        if not isinstance(choice, ModelChoice) or not choice.model:
             return
+        if choice.action == "configure":
+            self._select_model_in_combo(
+                self._current_model or load_config(include_secret=False).system_model
+            )
+            self._open_settings()
+            return
+
+        config = load_config()
+        effective = choice_config(
+            choice, config, active_override=self._provider_override
+        )
+        if effective is None:
+            QMessageBox.information(
+                self,
+                "API key needed",
+                f"An API key is required for {choice.preset}.\n"
+                "Add one in Settings → LLM to use this model.",
+            )
+            self._select_model_in_combo(self._current_model or config.system_model)
+            self.settings_preset_requested.emit(choice.preset)
+            return
+
+        current = self._effective_config(config)
+        if choice.model == self._current_model and (
+            effective.provider,
+            effective.base_url,
+            effective.api_key,
+        ) == (current.provider, current.base_url, current.api_key):
+            return
+
+        if choice.use_active_config:
+            # Keep the conversation's own provider/endpoint (or the default).
+            preset_key = self._override_preset
+        elif choice.preset and choice.preset != "custom":
+            self._provider_override = effective
+            self._override_preset = choice.preset
+            preset_key = choice.preset
+        else:
+            preset_key = self._override_preset
 
         # Deliberately not saved to the global config: browsing the dropdown
         # must not change the default for every future conversation. The
         # "Set as default" button is the explicit way to persist it.
-        self._current_model = model_id
+        self._current_model = choice.model
         self._clear_proposals()
         # Queued messages were composed for the previous model; sending them
         # to a different one would surprise the Player.
@@ -1643,37 +2408,120 @@ class ChatPanel(QWidget):
             self._append_alert(f"dropped {dropped} queued message(s) — model changed")
 
         # The conversation (thread) and its transcript stay exactly as they
-        # are: the new model answers from the same message history. Only the
-        # agent behind the session is replaced.
+        # are: the new model/provider answers from the same message history.
         from system_sl.chatbot.memory import update_conversation
 
-        update_conversation(self._thread_id, last_model=model_id)
+        update_conversation(
+            self._thread_id,
+            last_model=choice.model,
+            last_preset=preset_key,
+            last_provider=effective.provider,
+            last_base_url=effective.base_url,
+        )
         self._refresh_history_combo()
         self._update_default_button()
-        self._append_note(f"Switched to {model_id} — the conversation continues")
+        self._append_note(f"Switched to {choice.model} — the conversation continues")
 
     def _update_default_button(self) -> None:
         """Offer to save the current model only when it is not the default."""
         from system_sl.chatbot import load_config
 
+        saved = load_config(include_secret=False)
+        current = self._effective_config(saved)
         is_default = bool(
             self._current_model
-            and self._current_model == load_config().system_model
+            and self._current_model == saved.system_model
+            and current.provider == saved.provider
+            and current.base_url == saved.base_url
         )
-        self.default_model_btn.setEnabled(bool(self._current_model) and not is_default)
+        self._overflow_set_default_action.setEnabled(bool(self._current_model) and not is_default)
+
+    def _build_overflow_menu(self) -> None:
+        """Build the ⋯ overflow menu with Refresh, Settings, Set default, History, Delete."""
+        from PySide6.QtWidgets import QMenu
+
+        self._overflow_menu = QMenu(self)
+        self._overflow_menu.setObjectName("chatOverflowMenu")
+
+        self._overflow_refresh_action = self._overflow_menu.addAction(
+            get_icon("refresh"), "Refresh Models", self._refresh_models
+        )
+        self._overflow_menu.addSeparator()
+
+        self._overflow_settings_action = self._overflow_menu.addAction(
+            get_icon("settings"), "LLM Settings", self._open_settings
+        )
+        self._overflow_set_default_action = self._overflow_menu.addAction(
+            get_icon("check"), "Set as Default Model", self._set_model_as_default
+        )
+        self._overflow_menu.addSeparator()
+
+        self._overflow_history_action = self._overflow_menu.addAction(
+            get_icon("history"), "Conversation History…", self._show_history_dialog
+        )
+        self._overflow_delete_action = self._overflow_menu.addAction(
+            get_icon("delete_chat"), "Delete This Conversation", self._on_delete_chat
+        )
+
+    def _show_overflow_menu(self) -> None:
+        """Open the overflow menu anchored under its button."""
+        button = self.overflow_btn
+        self._overflow_menu.exec(button.mapToGlobal(QPoint(0, button.height() + 2)))
+
+    def _show_history_dialog(self) -> None:
+        """Show a dialog to pick from conversation history."""
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QListWidget, QDialogButtonBox
+        from system_sl.chatbot.memory import list_conversations
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Conversation History")
+        dialog.resize(400, 300)
+        layout = QVBoxLayout(dialog)
+        list_widget = QListWidget()
+        for entry in list_conversations():
+            title = (entry.get("title") or "").strip() or "New conversation"
+            updated = entry.get("updated") or entry.get("created") or ""
+            model = entry.get("last_model") or "default model"
+            list_widget.addItem(f"{title}\n  {updated} · {model}")
+            list_widget.item(list_widget.count() - 1).setData(Qt.UserRole, entry["id"])
+        layout.addWidget(list_widget)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.Accepted:
+            current_item = list_widget.currentItem()
+            if current_item:
+                thread_id = current_item.data(Qt.UserRole)
+                self._open_conversation(thread_id)
 
     def _set_model_as_default(self) -> None:
-        """Persist the current model as the default, on explicit request."""
+        """Persist the current model/provider as the default, on explicit request."""
         if not self._current_model:
             return
 
+        from dataclasses import replace
+
         from system_sl.chatbot import load_config, save_config, reload_agent
 
-        config = load_config()
-        if config.system_model == self._current_model:
+        effective = self._effective_config()
+        current = load_config()
+        if (
+            current.system_model == self._current_model
+            and current.provider == effective.provider
+            and current.base_url == effective.base_url
+        ):
             return
-        config.system_model = self._current_model
-        save_config(config)
+        config = replace(
+            current,
+            provider=effective.provider,
+            base_url=effective.base_url,
+            api_key=effective.api_key,
+            system_model=self._current_model,
+        )
+        save_config(config, preset_key=self._override_preset or None)
+        self._provider_override = None
+        self._override_preset = ""
         # The shared agent was built for the old default; rebuild it and drop
         # the session so the next turn uses the newly saved configuration.
         reload_agent()
@@ -1683,23 +2531,77 @@ class ChatPanel(QWidget):
 
     # ----- Conversations -----
 
-    def _restore_active_conversation(self) -> None:
+    def _restore_active_conversation(self, *, load_history: bool = True) -> None:
         """Open the conversation that was active when the app last closed."""
-        from system_sl.chatbot import load_config
         from system_sl.chatbot.memory import ensure_active_conversation
 
-        try:
-            default_model = load_config().system_model
-        except Exception:
-            default_model = ""
+        # The start-up path defers the default-model lookup: it reads the
+        # encrypted keyring (a ~100–300 ms probe) and the model is only needed
+        # once the tab is shown, where ``_populate_model_list`` resolves it.
+        default_model = ""
+        if load_history:
+            from system_sl.chatbot import load_config
+
+            try:
+                default_model = load_config(include_secret=False).system_model
+            except Exception:
+                default_model = ""
 
         entry = ensure_active_conversation(model_name=default_model)
-        self._thread_id = entry["id"]
-        self._current_model = entry.get("last_model") or ""
+        self._open_thread(
+            entry["id"],
+            last_model=entry.get("last_model") or None,
+            load_history=load_history,
+        )
+
+    def _open_thread(
+        self,
+        thread_id: str,
+        *,
+        last_model: str | None = None,
+        load_history: bool = True,
+    ) -> None:
+        """Show a specific conversation without changing the global active one.
+
+        Used when a tab is created from a saved session or explicitly opened
+        with a thread id. The history dropdown and transcript are rebuilt from
+        that thread's checkpoints; other tabs keep their own conversations.
+
+        ``load_history=False`` only records the id/model and refreshes the
+        dropdown. The start-up path uses it so a restored tab does not read the
+        checkpointer (and import LangGraph) until it is first shown.
+        """
+        from system_sl.chatbot.memory import get_conversation
+
+        entry = get_conversation(thread_id) or {}
+        self._thread_id = thread_id
+        # Invalidate any transcript read still in flight for the old thread.
+        self._history_generation += 1
+        model = entry.get("last_model") or ""
+        if not model and load_history:
+            # A brand-new thread has no index entry yet; use the configured
+            # default so the dropdown and the first turn agree. The deferred
+            # start-up path skips this (see _restore_active_conversation).
+            from system_sl.chatbot import load_config
+
+            try:
+                model = load_config(include_secret=False).system_model
+            except Exception:
+                model = ""
+        self._current_model = last_model if last_model is not None else model
+        if load_history:
+            self._apply_conversation_provider(entry)
+        else:
+            self._pending_provider_entry = entry
         self._refresh_history_combo()
-        messages = self._messages_for_thread(self._thread_id)
-        self._render_transcript(messages)
-        self._estimate_context(messages)
+        if load_history:
+            self._history_pending = False
+            messages = self._messages_for_thread(thread_id)
+            self._render_transcript(messages)
+            self._estimate_context(messages)
+        else:
+            self._history_pending = True
+        self.thread_changed.emit(self._thread_id)
 
     def _conversation_label(self, entry: dict) -> str:
         """Display name for a conversation in the history dropdown."""
@@ -1707,35 +2609,8 @@ class ChatPanel(QWidget):
         return title or "New conversation"
 
     def _refresh_history_combo(self) -> None:
-        """Rebuild the conversation dropdown, keeping the open one selected."""
-        from system_sl.chatbot.memory import list_conversations
-
-        self.history_combo.blockSignals(True)
-        self.history_combo.clear()
-        selected = -1
-        for entry in list_conversations():
-            self.history_combo.addItem(
-                self._conversation_label(entry), entry["id"]
-            )
-            updated = entry.get("updated") or entry.get("created") or ""
-            model = entry.get("last_model") or "default model"
-            index = self.history_combo.count() - 1
-            self.history_combo.setItemData(
-                index,
-                f"{self._conversation_label(entry)}\nlast used {updated}\nmodel: {model}",
-                Qt.ItemDataRole.ToolTipRole,
-            )
-            if entry["id"] == self._thread_id:
-                selected = index
-        if selected < 0 and self._thread_id:
-            # A new chat has no index entry until its first message. Without a
-            # row of its own, the combo would show (and "select") the most
-            # recent conversation, which then could not be picked to reopen.
-            self.history_combo.insertItem(0, "New conversation", self._thread_id)
-            selected = 0
-        if selected >= 0:
-            self.history_combo.setCurrentIndex(selected)
-        self.history_combo.blockSignals(False)
+        """No-op: conversation history is now accessed via the ⋯ overflow menu dialog."""
+        pass
 
     def _on_new_chat(self) -> None:
         """Start a new conversation with a fresh thread id."""
@@ -1745,7 +2620,7 @@ class ChatPanel(QWidget):
         from system_sl.chatbot.memory import new_thread_id
 
         try:
-            model = self._current_model or load_config().system_model
+            model = self._current_model or load_config(include_secret=False).system_model
         except Exception:
             model = self._current_model
 
@@ -1753,8 +2628,10 @@ class ChatPanel(QWidget):
         # is never used must not leave an empty "New conversation" behind. The
         # entry is created by the first sent message (see _send_now).
         self._thread_id = new_thread_id()
+        self._history_generation += 1
         self._current_model = model
         self._session = None
+        self._history_pending = False
         self._reset_stream_state()
         self._cancel_edit(clear_input=False)
         self._turn_user_id = None
@@ -1763,6 +2640,8 @@ class ChatPanel(QWidget):
         self._render_transcript([])
         self._estimate_context([])
         self._refresh_history_combo()
+        self.thread_changed.emit(self._thread_id)
+        self.conversation_titled.emit("")
         self.input_box.setFocus()
 
     def _on_delete_chat(self) -> None:
@@ -1810,12 +2689,8 @@ class ChatPanel(QWidget):
             self._on_new_chat()
 
     def _on_history_changed(self, index: int) -> None:
-        """Reopen the conversation picked in the dropdown."""
-        if index < 0 or self.is_busy():
-            return
-        thread_id = self.history_combo.itemData(index)
-        if thread_id and thread_id != self._thread_id:
-            self._open_conversation(thread_id)
+        """No-op: conversation history is now accessed via the ⋯ overflow menu dialog."""
+        pass
 
     def _open_conversation(self, thread_id: str) -> None:
         """Show a stored conversation and make it the active one."""
@@ -1828,7 +2703,9 @@ class ChatPanel(QWidget):
         self._clear_proposals()
 
         self._thread_id = thread_id
+        self._history_generation += 1
         self._session = None
+        self._history_pending = False
         self._reset_stream_state()
         self._cancel_edit(clear_input=False)
         self._turn_user_id = None
@@ -1838,28 +2715,50 @@ class ChatPanel(QWidget):
 
         entry = get_conversation(thread_id) or {}
         last_model = entry.get("last_model")
-        if last_model and last_model != self._current_model:
+        if last_model:
             self._current_model = last_model
-            self._select_model_in_combo(last_model)
-            self._update_default_button()
+        self._apply_conversation_provider(entry)
+        self._select_model_in_combo(self._current_model)
+        self._update_default_button()
 
         messages = self._messages_for_thread(thread_id)
         self._render_transcript(messages)
         self._estimate_context(messages)
         self._refresh_history_combo()
+        self.thread_changed.emit(thread_id)
+        title = (entry.get("title") or "").strip()
+        self.conversation_titled.emit(title)
         self.input_box.setFocus()
 
     def _select_model_in_combo(self, model_name: str) -> None:
         """Show ``model_name`` in the dropdown without triggering a switch."""
-        index = self.model_combo.findData(model_name)
+        from system_sl.chatbot.model_catalog import ModelChoice
+
+        index = -1
+        for i in range(self.model_combo.count()):
+            choice = self.model_combo.itemData(i)
+            if isinstance(choice, ModelChoice) and choice.model == model_name:
+                index = i
+                break
         self.model_combo.blockSignals(True)
         if index < 0:
             # The model is not in the list (discovery has not found it, or it
             # is not in the cached presets). Still show what will answer.
-            self.model_combo.insertItem(0, f"✦ {model_name}", model_name)
+            active_key = self._override_preset or "custom"
+            self.model_combo.insertItem(
+                0,
+                model_name,
+                ModelChoice(
+                    model_name,
+                    model_name,
+                    preset=active_key,
+                    use_active_config=True,
+                ),
+            )
             index = 0
         self.model_combo.setCurrentIndex(index)
         self.model_combo.blockSignals(False)
+        self.model_combo.setToolTip(self.model_combo.currentText())
 
     def _messages_for_thread(self, thread_id: str) -> list:
         """Read a conversation's messages straight from the checkpointer."""
@@ -1884,8 +2783,10 @@ class ChatPanel(QWidget):
         self._redraw_transcript()
         self._scroll_to_bottom()
 
-    def _redraw_transcript(self) -> None:
+    def _redraw_transcript(self, *, chunked: bool = True) -> None:
         """Draw every message in the model again, in the current colours."""
+        self._redraw_timer.stop()
+        self._redraw_queue = []
         self._stream_message_id = None
         self._theme_redraw_pending = False
         self.transcript.clear()
@@ -1901,15 +2802,69 @@ class ChatPanel(QWidget):
                 f"… {hidden} earlier message(s) hidden — the conversation is unchanged"
             )
             shown = shown[-limit:]
-        for message in shown:
+
+        # Render the first screenful now and the rest in small batches so a
+        # long history never blocks the event loop for hundreds of ms. Short
+        # conversations are cheap enough to draw in one pass.
+        if not shown:
+            self._render_empty_state()
+            return
+
+        self.empty_state.setVisible(False)
+        self.transcript.setVisible(True)
+        if not chunked or len(shown) <= 60:
+            self.transcript.setUpdatesEnabled(False)
+            for message in shown:
+                self._render_message(message)
+            self.transcript.setUpdatesEnabled(True)
+            return
+
+        first_batch = shown[:40]
+        self.transcript.setUpdatesEnabled(False)
+        for message in first_batch:
             self._render_message(message)
+        self.transcript.setUpdatesEnabled(True)
+        self._redraw_queue = list(shown[40:])
+        self._redraw_timer.start()
+
+    def _render_empty_state(self) -> None:
+        """Show the calm empty state with real starter pill buttons."""
+        self.transcript.setVisible(False)
+        self.empty_state.setVisible(True)
+
+    def _drain_redraw_queue(self) -> None:
+        """Draw the next batch of a long history without blocking a frame."""
+        if not self._redraw_queue:
+            return
+        batch = self._redraw_queue[:25]
+        del self._redraw_queue[:25]
+        self.transcript.setUpdatesEnabled(False)
+        for message in batch:
+            self._render_message(message)
+        self.transcript.setUpdatesEnabled(True)
+        if self._redraw_queue:
+            self._redraw_timer.start()
+        else:
+            self._scroll_to_bottom()
+
+    def _cancel_redraw_queue(self) -> None:
+        """Finish any queued history draw now, so new messages stay in order."""
+        if not self._redraw_queue:
+            return
+        self._redraw_timer.stop()
+        batch = self._redraw_queue
+        self._redraw_queue = []
+        self.transcript.setUpdatesEnabled(False)
+        for message in batch:
+            self._render_message(message)
+        self.transcript.setUpdatesEnabled(True)
 
     def _redraw_for_theme(self) -> None:
         """Redraw the transcript after a palette change, keeping the scroll."""
         bar = self.transcript.verticalScrollBar()
         at_bottom = self._is_at_bottom()
         position = bar.value()
-        self._redraw_transcript()
+        self._redraw_transcript(chunked=False)
         if at_bottom:
             self._scroll_to_bottom()
         else:
@@ -1924,6 +2879,11 @@ class ChatPanel(QWidget):
             NOTE,
             USER,
         )
+
+        # The first message replaces the empty state (including when a message
+        # is sent directly from a starter pill without a full redraw).
+        self.empty_state.setVisible(False)
+        self.transcript.setVisible(True)
 
         if message.role == USER:
             self._append_player(message)
@@ -2014,17 +2974,304 @@ class ChatPanel(QWidget):
     def _open_settings(self) -> None:
         self.settings_requested.emit()
 
-    def reload_llm_settings(self) -> None:
-        """Pick up a newly saved LLM config."""
-        from system_sl.chatbot import reload_agent
-        reload_agent()
+    def reload_llm_settings(self, *, reload_global: bool = True) -> None:
+        """Pick up a newly saved LLM config.
+
+        ``reload_global=False`` skips the process-wide agent reset when other
+        open tabs also need refreshing; one tab does it for all of them.
+        """
+        if reload_global:
+            from system_sl.chatbot import reload_agent
+            reload_agent()
         # The session holds an agent built from the previous config.
         self._session = None
+        self._sync_research_button_from_config()
         self._populate_model_list()
         self._start_discovery()
 
+    def reload_tool_settings(self, *, reload_global: bool = True) -> None:
+        """Drop this tab's agent after a tool toggle in General settings."""
+        if reload_global:
+            from system_sl.chatbot import reload_agent
+
+            reload_agent()
+        self._session = None
+        self._sync_research_button_from_config()
+
+    def _sync_research_button_from_config(self) -> None:
+        """Reflect the saved Deep Research setting in the input-row button."""
+        from system_sl.chatbot import load_config
+
+        enabled = bool(load_config().deep_research_enabled)
+        if self.research_btn.isChecked() != enabled:
+            self.research_btn.setChecked(enabled)
+        self._update_research_button_tooltip()
+
+    def _update_research_button_tooltip(self) -> None:
+        from system_sl.chatbot.deep_research import worker_status
+
+        state = "ON" if self.research_btn.isChecked() else "OFF"
+        status = worker_status()
+        worker_note = "worker installed" if status["installed"] else "worker downloads on first enable"
+        if not getattr(sys, "frozen", False) and not status["installed"]:
+            worker_note = "source-checkout worker"
+        self.research_btn.setToolTip(
+            f"Deep Research: {state}\n"
+            "Click to toggle. Recursively crawls websites (minutes, many pages).\n"
+            f"Browser: {status['browser']}\n{worker_note.capitalize()}"
+        )
+
+    def _on_deep_research_toggled(self, checked: bool) -> None:
+        """Persist the Deep Research toggle, downloading the worker first if needed."""
+        from system_sl.chatbot import load_config, reload_agent, save_config
+
+        config = load_config()
+        if config.deep_research_enabled == checked:
+            return  # a programmatic refresh, not a Player click
+        if checked and not self._ensure_research_worker_prompt():
+            # Download started (completion enables the toggle) or declined.
+            if self._research_worker is None:
+                self.research_btn.setChecked(False)
+            return
+        config.deep_research_enabled = checked
+        save_config(config)
+        reload_agent()
+        # The session holds an agent built with the previous tool set.
+        self._session = None
+        self._update_research_button_tooltip()
+        if checked:
+            self._maybe_offer_browser_download()
+
+    def _maybe_offer_browser_download(self) -> None:
+        """Offer the optional headless-shell download when no Chromium exists."""
+        from system_sl.chatbot import load_config
+        from system_sl.research import browser_install, browser_detect, browser_launch
+
+        if self._browser_worker is not None:
+            return
+        choice = browser_detect.detect_system_browser()
+        override = str(getattr(load_config(), "research_browser_executable", "") or "").strip()
+        if override:
+            choice = browser_detect.BrowserChoice(
+                kind="executable", executable_path=override, label=f"Configured browser ({override})"
+            )
+        if browser_launch.resolve_browser_executable(choice) is not None:
+            return
+        info = browser_install.browser_status()
+        if not info["configured"] or info["installed"]:
+            return
+        size = info.get("download_size")
+        size_text = f" (~{size / (1024 * 1024):.0f} MB)" if size else ""
+        answer = QMessageBox.question(
+            self,
+            "Download optional browser?",
+            "No Chromium-family browser (Chrome, Chromium, Brave, Edge) was found. "
+            "Deep Research still works on ordinary web pages, but JavaScript-heavy "
+            "pages need one.\n\nDownload Chrome Headless Shell"
+            f"{size_text} now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._start_research_browser_download()
+
+    def _start_research_browser_download(self) -> None:
+        self._browser_worker = _ResearchBrowserInstallWorker()
+        self._browser_thread = QThread(self)
+        self._browser_worker.moveToThread(self._browser_thread)
+        self._browser_thread.started.connect(self._browser_worker.run)
+        self._browser_worker.finished.connect(self._on_research_browser_ready)
+        self._browser_worker.failed.connect(self._on_research_browser_failed)
+        self._browser_worker.progress.connect(self._on_research_browser_progress)
+        self._browser_worker.finished.connect(self._browser_thread.quit)
+        self._browser_worker.failed.connect(self._browser_thread.quit)
+        thread = self._browser_thread
+        thread.finished.connect(lambda: self._cleanup_research_browser_thread(thread))
+        dialog = QProgressDialog(
+            "Downloading Chrome Headless Shell...", "Cancel", 0, 0, self
+        )
+        dialog.setWindowTitle("Deep Research browser")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._browser_worker.cancel)
+        dialog.show()
+        self._browser_dialog = dialog
+        self._browser_thread.start()
+
+    def _on_research_browser_progress(self, done: int, total: int) -> None:
+        if self.sender() is not self._browser_worker or self._browser_dialog is None:
+            return
+        if total > 0:
+            self._browser_dialog.setMaximum(total)
+            self._browser_dialog.setValue(done)
+        else:
+            self._browser_dialog.setMaximum(0)
+
+    def _close_research_browser_dialog(self) -> None:
+        if self._browser_dialog is not None:
+            self._browser_dialog.close()
+            self._browser_dialog.deleteLater()
+            self._browser_dialog = None
+
+    def _on_research_browser_ready(self, _path: str) -> None:
+        if self.sender() is not self._browser_worker:
+            return
+        self._close_research_browser_dialog()
+        self._update_research_button_tooltip()
+        QMessageBox.information(
+            self,
+            "Optional browser ready",
+            "Chrome Headless Shell is installed. Deep Research can now render "
+            "JavaScript-heavy pages.",
+        )
+
+    def _on_research_browser_failed(self, error: str) -> None:
+        if self.sender() is not self._browser_worker:
+            return
+        self._close_research_browser_dialog()
+        if "cancel" in error.lower():
+            QMessageBox.information(
+                self, "Deep Research browser", "Browser download cancelled."
+            )
+        else:
+            QMessageBox.warning(self, "Optional browser download failed", error)
+
+    def _cleanup_research_browser_thread(self, thread: QThread | None = None) -> None:
+        if thread is not None and thread is not self._browser_thread:
+            return
+        self._close_research_browser_dialog()
+        if self._browser_worker is not None:
+            self._browser_worker.deleteLater()
+            self._browser_worker = None
+        if self._browser_thread is not None:
+            self._browser_thread.deleteLater()
+            self._browser_thread = None
+
+    def _ensure_research_worker_prompt(self) -> bool:
+        """True if a worker is runnable now; otherwise prompt/download and False."""
+        from system_sl.chatbot.deep_research import worker_status
+        from system_sl.services.research_installer import worker_status as installer_status
+
+        status = worker_status()
+        if status["runnable"]:
+            return True
+        info = installer_status()
+        if not info["configured"]:
+            QMessageBox.warning(
+                self,
+                "Deep Research unavailable",
+                "The research worker download has not been published for this "
+                "build yet. Deep Research will become available in a later release.",
+            )
+            return False
+        size = info.get("download_size")
+        size_text = f" (~{size / (1024 * 1024):.0f} MB)" if size else ""
+        answer = QMessageBox.question(
+            self,
+            "Download research worker?",
+            "Deep Research uses a separate crawl worker that is downloaded "
+            f"once{size_text} and verified before use. Download it now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        self._start_research_worker_download()
+        return False
+
+    def _start_research_worker_download(self) -> None:
+        self.research_btn.setEnabled(False)
+        self._research_worker = _ResearchWorkerInstallWorker()
+        self._research_thread = QThread(self)
+        self._research_worker.moveToThread(self._research_thread)
+        self._research_thread.started.connect(self._research_worker.run)
+        self._research_worker.finished.connect(self._on_research_worker_ready)
+        self._research_worker.failed.connect(self._on_research_worker_failed)
+        self._research_worker.progress.connect(self._on_research_worker_progress)
+        self._research_worker.finished.connect(self._research_thread.quit)
+        self._research_worker.failed.connect(self._research_thread.quit)
+        thread = self._research_thread
+        thread.finished.connect(lambda: self._cleanup_research_thread(thread))
+
+        dialog = QProgressDialog(
+            "Downloading the Deep Research worker...", "Cancel", 0, 0, self
+        )
+        dialog.setWindowTitle("Deep Research")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._research_worker.cancel)
+        dialog.show()
+        self._research_dialog = dialog
+        self._research_thread.start()
+
+    def _on_research_worker_progress(self, done: int, total: int) -> None:
+        if self.sender() is not self._research_worker or self._research_dialog is None:
+            return
+        if total > 0:
+            self._research_dialog.setMaximum(total)
+            self._research_dialog.setValue(done)
+        else:
+            self._research_dialog.setMaximum(0)
+
+    def _close_research_dialog(self) -> None:
+        if self._research_dialog is not None:
+            self._research_dialog.close()
+            self._research_dialog.deleteLater()
+            self._research_dialog = None
+
+    def _on_research_worker_ready(self, _path: str) -> None:
+        if self.sender() is not self._research_worker:
+            return
+        self._close_research_dialog()
+        from system_sl.chatbot import load_config, reload_agent, save_config
+
+        config = load_config()
+        config.deep_research_enabled = True
+        save_config(config)
+        reload_agent()
+        self._session = None
+        self.research_btn.setChecked(True)
+        self._update_research_button_tooltip()
+        self._maybe_offer_browser_download()
+        show_toast(
+            self,
+            "Research worker installed — Deep Research is on",
+            duration_ms=3000,
+        )
+
+    def _on_research_worker_failed(self, error: str) -> None:
+        if self.sender() is not self._research_worker:
+            return
+        self._close_research_dialog()
+        self.research_btn.setChecked(False)
+        self._update_research_button_tooltip()
+        if "cancel" in error.lower():
+            show_toast(self, "Research worker download cancelled")
+        else:
+            QMessageBox.critical(self, "Research worker download failed", error)
+
+    def _cleanup_research_thread(self, thread: QThread | None = None) -> None:
+        if thread is not None and thread is not self._research_thread:
+            return  # a retired download thread finishing late
+        self._close_research_dialog()
+        if self._research_worker is not None:
+            self._research_worker.deleteLater()
+            self._research_worker = None
+        if self._research_thread is not None:
+            self._research_thread.deleteLater()
+            self._research_thread = None
+        self.research_btn.setEnabled(True)
+
     def eventFilter(self, obj: QObject, event) -> bool:
-        """Handle Enter/Shift+Enter in the input box."""
+        """Handle Enter/Shift+Enter and composer focus styling in the input box."""
+        if obj is self.input_box and event.type() == event.Type.FocusIn:
+            self.composer_card.setProperty("focused", True)
+            self.composer_card.style().unpolish(self.composer_card)
+            self.composer_card.style().polish(self.composer_card)
+        elif obj is self.input_box and event.type() == event.Type.FocusOut:
+            self.composer_card.setProperty("focused", False)
+            self.composer_card.style().unpolish(self.composer_card)
+            self.composer_card.style().polish(self.composer_card)
         if obj is self.input_box and event.type() == event.Type.KeyPress:
             from PySide6.QtCore import Qt
             from PySide6.QtGui import QKeyEvent
@@ -2078,7 +3325,14 @@ class ChatPanel(QWidget):
 
     def _add_attachments(self, paths: list[Path]) -> None:
         """Add file paths to attachments and update chip UI."""
+        from system_sl.utils.private_paths import is_activity_path
+
         for path in paths:
+            if is_activity_path(path):
+                self.attachment_notice.emit(
+                    "ActivityWatch data is private and cannot be attached to a chat."
+                )
+                continue
             if path not in self._attachments:
                 self._attachments.append(path)
         self._update_attach_chips()
@@ -2106,25 +3360,9 @@ class ChatPanel(QWidget):
 
     def _create_attachment_chip(self, path: Path) -> QWidget:
         """Create a chip widget for an attached file."""
-        tokens = get_current_theme_tokens()
-        chip_background = tokens.get("sys_color_surface_raised", "#0e1626")
-        chip_hover = tokens.get("sys_color_primary_dim", "rgba(0, 217, 255, 0.08)")
-        chip_text = tokens.get("sys_color_text_main", "#d6e7ff")
-        alert = tokens.get("sys_color_alert", "#ff6b8a")
-
         chip = QFrame()
         chip.setObjectName("attachmentChip")
         chip.setFrameShape(QFrame.StyledPanel)
-        chip.setStyleSheet(f"""
-            QFrame#attachmentChip {{
-                background-color: {chip_background};
-                border-radius: 12px;
-                padding: 2px 8px;
-            }}
-            QFrame#attachmentChip:hover {{
-                background-color: {chip_hover};
-            }}
-        """)
         layout = QHBoxLayout(chip)
         layout.setContentsMargins(8, 2, 4, 2)
         layout.setSpacing(4)
@@ -2136,23 +3374,14 @@ class ChatPanel(QWidget):
         else:
             size_str = f"{size_kb:.0f} KB"
         label = QLabel(f"{path.name} ({size_str})")
-        label.setStyleSheet(f"color: {chip_text}; font-size: 11px;")
+        label.setObjectName("chipText")
         layout.addWidget(label)
 
         # Remove button
         remove_btn = QPushButton()
+        remove_btn.setObjectName("chipRemove")
         remove_btn.setIcon(get_icon("remove", role="sys_color_text_secondary", size=14))
         remove_btn.setFixedSize(18, 18)
-        remove_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: 9px;
-            }}
-            QPushButton:hover {{
-                background: {alert};
-            }}
-        """)
         remove_btn.setToolTip("Remove attachment")
         remove_btn.setAccessibleName("Remove attachment")
         remove_btn.setAccessibleDescription(f"Remove the attached file {path.name}")
@@ -2279,6 +3508,8 @@ class ChatPanel(QWidget):
         if url_str.startswith("alert-detail:"):
             message_id = url_str.split(":", 1)[1]
             self._handle_alert_detail_link(message_id)
+        elif url_str.startswith("starter:"):
+            self._run_starter(url_str.split(":", 1)[1])
         else:
             # External link - open in browser
             from PySide6.QtGui import QDesktopServices
@@ -2325,49 +3556,23 @@ class ChatPanel(QWidget):
 
     def _create_quote_chip(self, quote) -> QWidget:
         """Create a preview chip for one quoted excerpt."""
-        tokens = get_current_theme_tokens()
-        chip_background = tokens.get("sys_color_surface_raised", "#0e1626")
-        chip_hover = tokens.get("sys_color_primary_dim", "rgba(0, 217, 255, 0.08)")
-        chip_text = tokens.get("sys_color_text_main", "#d6e7ff")
-        alert = tokens.get("sys_color_alert", "#ff6b8a")
-
         chip = QFrame()
         chip.setObjectName("quoteChip")
         chip.setFrameShape(QFrame.StyledPanel)
-        chip.setStyleSheet(f"""
-            QFrame#quoteChip {{
-                background-color: {chip_background};
-                border-radius: 12px;
-                border-left: 3px solid {tokens.get("sys_color_primary", "#00d9ff")};
-                padding: 2px 8px;
-            }}
-            QFrame#quoteChip:hover {{
-                background-color: {chip_hover};
-            }}
-        """)
         layout = QHBoxLayout(chip)
         layout.setContentsMargins(8, 2, 4, 2)
         layout.setSpacing(4)
 
         preview = f'↩ {quote.label}: “{_truncate_preview(quote.text)}”'
         label = QLabel(preview)
-        label.setStyleSheet(f"color: {chip_text}; font-size: 11px;")
+        label.setObjectName("chipText")
         label.setToolTip(quote.text)
         layout.addWidget(label)
 
         remove_btn = QPushButton()
+        remove_btn.setObjectName("chipRemove")
         remove_btn.setIcon(get_icon("remove", role="sys_color_text_secondary", size=14))
         remove_btn.setFixedSize(18, 18)
-        remove_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: 9px;
-            }}
-            QPushButton:hover {{
-                background: {alert};
-            }}
-        """)
         remove_btn.setToolTip("Remove this quote")
         remove_btn.setAccessibleName("Remove quote")
         remove_btn.setAccessibleDescription("Remove this quoted excerpt from the message")
@@ -2377,6 +3582,36 @@ class ChatPanel(QWidget):
         return chip
 
     # ----- Session Management -----
+
+    def prewarm_agent(self) -> None:
+        """Build the open conversation's agent off the GUI thread after start-up.
+
+        The first turn otherwise imports the provider SDK and constructs the
+        client (one to two seconds) before any token arrives. Building it once,
+        after the window is visible, moves that cost to idle time.
+        """
+        if self._shut_down or self.is_busy():
+            return
+        model_name = self._current_model
+        if not model_name:
+            return
+        worker = _AgentPrewarmWorker(
+            model_name, self._thread_id, config_override=self._provider_override
+        )
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.done.connect(thread.quit)
+        worker.done.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._on_prewarm_finished)
+        self._prewarm_worker = worker
+        self._prewarm_thread = thread
+        thread.start()
+
+    def _on_prewarm_finished(self) -> None:
+        self._prewarm_thread = None
+        self._prewarm_worker = None
 
     def _get_session(self) -> "ChatSession | None":
         """Return the session for the open conversation, built for the model.
@@ -2390,17 +3625,22 @@ class ChatPanel(QWidget):
         from system_sl.chatbot.system import build_agent_for_model
 
         model_name = self._current_model or load_config().system_model
+        override = self._provider_override
 
         try:
             if self._session is not None and self._session.thread_id == self._thread_id:
                 # Asked every time: the agent is rebuilt when the config file
                 # changed, and the open session must pick that up too.
-                agent, llm = build_agent_for_model(model_name)
+                agent, llm = build_agent_for_model(
+                    model_name, session_id=self._thread_id, config_override=override
+                )
                 if self._session.model_name != model_name or self._session.agent is not agent:
                     self._session.switch_model(model_name, agent=agent, llm=llm)
                 return self._session
 
-            agent, llm = build_agent_for_model(model_name)
+            agent, llm = build_agent_for_model(
+                model_name, session_id=self._thread_id, config_override=override
+            )
             self._session = ChatSession(
                 thread_id=self._thread_id,
                 model_name=model_name,
@@ -2438,10 +3678,29 @@ class ChatPanel(QWidget):
     def _get_live_tokens(self) -> dict:
         """Fetches the live theme colors based on the selected theme mode.
 
-        Respects the player's theme choice (System / Light / Dark / Dynamic)
+        Respects the player's theme choice (Default / Light / Dark / Dynamic)
         stored in QSettings. Falls back to default tokens when unavailable.
         """
         return get_current_theme_tokens()
+
+    def _in_hidden_tab(self) -> bool:
+        """True when this panel lives in a tab that is not the current one."""
+        from PySide6.QtWidgets import QTabWidget
+
+        widget = self.parentWidget()
+        while widget is not None:
+            if isinstance(widget, QTabWidget):
+                return not self.isVisible()
+            widget = widget.parentWidget()
+        return False
+
+    def _apply_composer_shadow(self, tokens: dict) -> None:
+        """No drop shadow - clean 1px border via stylesheet provides elevation."""
+        # Remove any existing drop shadow effect
+        effect = self.composer_card.graphicsEffect()
+        if effect is not None:
+            self.composer_card.setGraphicsEffect(None)
+            effect.deleteLater()
 
     def refresh_theme(self, tokens: dict | None = None) -> None:
         """Recolour the panel and the transcript for a new palette.
@@ -2454,23 +3713,38 @@ class ChatPanel(QWidget):
         streamed in the old colours.
         """
         tokens = tokens or self._get_live_tokens()
+        # A background tab is not visible; recolouring its transcript would
+        # redraw up to 200 messages that nobody can see. Remember the palette
+        # and repaint on the next show instead.
+        if self._in_hidden_tab() and not self.is_busy():
+            self._pending_theme_tokens = tokens
+            self._theme_dirty = True
+            return
         if self.is_busy():
             self._theme_redraw_pending = True
         else:
             self._redraw_for_theme()
-        from system_sl.frontend.gui.popup_windows import BatchProposalDialog
+        # Only touch the proposal dialogs when that module has already been
+        # imported: importing it here would pull in the goal engine and NumPy
+        # during a theme switch (a several-hundred-ms freeze).
+        import sys as _sys
 
-        for dialog in self.findChildren(BatchProposalDialog):
-            dialog.refresh_theme(tokens)
-        self._dots_bright = tokens.get("sys_color_primary", "#00d9ff")
+        popup_module = _sys.modules.get("system_sl.frontend.gui.popup_windows")
+        if popup_module is not None:
+            for cls in (
+                popup_module.BatchProposalDialog,
+                popup_module.GoalBatchProposalDialog,
+            ):
+                for dialog in self.findChildren(cls):
+                    dialog.refresh_theme(tokens)
+        self._dots_bright = tokens.get("sys_color_primary", "#5b9bf8")
         self._dots_dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
-        if self.reasoning_view.isVisible():
-            dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
-            self.reasoning_view.setStyleSheet(
-                f"QTextEdit {{ color: {dim}; font-style: italic;"
-                f" border: none; border-left: 2px solid {dim};"
-                f" background: transparent; padding-left: 6px; }}"
-            )
+        self.setStyleSheet(
+            get_chip_stylesheet(tokens)
+            + get_reasoning_stylesheet(tokens)
+            + get_usage_label_stylesheet(tokens)
+        )
+        self._apply_composer_shadow(tokens)
 
     def _is_at_bottom(self, threshold: int = 48) -> bool:
         """Return True when the transcript is scrolled to (or near) the bottom.
@@ -2487,6 +3761,12 @@ class ChatPanel(QWidget):
         """Force the transcript to the end (a deliberate user action)."""
         self.transcript.moveCursor(QTextCursor.MoveOperation.End)
         self.transcript.ensureCursorVisible()
+        self.jump_to_latest.setVisible(False)
+
+    def _on_transcript_scrolled(self, _value: int) -> None:
+        self.jump_to_latest.setVisible(
+            self.is_busy() and not self._is_at_bottom() and self._messages is not None
+        )
 
     @staticmethod
     def _format_timestamp(timestamp: str) -> tuple[str, str]:
@@ -2504,10 +3784,10 @@ class ChatPanel(QWidget):
             return "", ""
 
     def _append_player(self, message: "ChatMessage") -> None:
-        """Append a user (PLAYER) message as a right-aligned bubble, no label."""
+        """Append a user (PLAYER) message as a calm right-aligned row."""
         tokens = self._get_live_tokens()
-        bg = tokens.get("sys_color_primary", "#00d9ff")
-        fg = tokens.get("sys_color_on_primary", "#04121a")
+        bg = tokens.get("sys_color_surface_raised", "#1a1f28")
+        fg = tokens.get("sys_color_text_main", "#edf0f5")
         self._insert_bubble_html(
             self._player_html(message),
             align_right=True,
@@ -2531,12 +3811,12 @@ class ChatPanel(QWidget):
 
     @staticmethod
     def _attachment_summary_html(paths: list[str], documents: list[str] = ()) -> str:
-        """The "📎 Attached:" preview shown inside a Player message.
+        """The "Attached:" preview shown inside a Player message.
 
         ``documents`` are names only (a message reopened from history: the
         text was read when it was sent).
         """
-        attach_lines = ["📎 Attached:"]
+        attach_lines = ["Attached:"]
         for path_str in paths:
             path = Path(path_str)
             try:
@@ -2570,7 +3850,7 @@ class ChatPanel(QWidget):
     def _append_bot(self, message: "ChatMessage") -> None:
         """Append a complete SYSTEM message as a left-aligned bubble, no label."""
         tokens = self._get_live_tokens() or self._stream_tokens
-        body_color = tokens.get("sys_color_text_main", "#d6e7ff")
+        body_color = tokens.get("sys_color_text_main", "#edf0f5")
         bg = tokens.get("sys_color_surface", "#2a2a40")
         self._append_markdown_bubble(
             message.text,
@@ -2618,8 +3898,8 @@ class ChatPanel(QWidget):
         # Block format for alignment (right for user, left for system)
         block_fmt = QTextBlockFormat()
         block_fmt.setAlignment(Qt.AlignmentFlag.AlignRight if align_right else Qt.AlignmentFlag.AlignLeft)
-        block_fmt.setTopMargin(4)
-        block_fmt.setBottomMargin(4)
+        block_fmt.setTopMargin(8)
+        block_fmt.setBottomMargin(8)
         cursor.insertBlock(block_fmt)
         start = cursor.block().position()
 
@@ -2707,15 +3987,24 @@ class ChatPanel(QWidget):
     def _enhance_markdown_html(self, html: str, text_color: str, bg_color: str) -> str:
         """Post-process markdown HTML to improve code blocks and tables."""
         import re
-        
-        # Enhance code blocks: add monospace, background, padding
+
+        from system_sl.frontend.gui.theme import derive_tokens, get_current_theme_tokens
+
+        derived = derive_tokens(get_current_theme_tokens())
+        code_bg = derived["sys_color_code_bg"]
+        code_border = derived["sys_color_edge_light"]
+        aqua = derived["sys_color_accent_data"]
+
+        # Enhance code blocks: rounded card with a subtle aqua top/left accent.
         # Qt markdown produces <pre><code>...</code></pre>
         def enhance_code_block(match):
             code_content = match.group(1)
             return (
-                f'<pre style="background:#1e1e2e; color:#d6e7ff; padding:8px 12px; '
+                f'<pre style="background:{code_bg}; color:{text_color}; '
+                f'border:1px solid {code_border}; border-top:2px solid {aqua}; '
+                f'border-left:2px solid {aqua}; border-radius:8px; padding:8px 12px; '
                 f'overflow-x:auto; font-family:\'JetBrains Mono\',\'Fira Code\',\'Consolas\',monospace; '
-                f'font-size:12px; line-height:1.5; margin:4px 0;">{code_content}</pre>'
+                f'font-size:12px; line-height:1.5; margin:6px 0;">{code_content}</pre>'
             )
         
         # Match <pre><code>...</code></pre> patterns
@@ -2764,7 +4053,7 @@ class ChatPanel(QWidget):
     def _append_alert_bubble(self, text: str, message_id: str | None = None, timestamp: str = "") -> None:
         safe = html.escape(text).replace("\n", "<br>")
         tokens = self._get_live_tokens()
-        alert_color = tokens.get("sys_color_alert", "#ff6b8a")
+        alert_color = tokens.get("sys_color_alert", "#f87171")
         alert_text = tokens.get("sys_color_on_alert", "#ffffff")
         self._append_bubble(
             safe,
@@ -2787,7 +4076,7 @@ class ChatPanel(QWidget):
         """Draw an alert whose raw error is kept on the message."""
         friendly = message.text
         tokens = self._get_live_tokens()
-        alert_color = tokens.get("sys_color_alert", "#ff6b8a")
+        alert_color = tokens.get("sys_color_alert", "#f87171")
         alert_text = tokens.get("sys_color_on_alert", "#ffffff")
         dim_text = tokens.get("sys_color_text_secondary", "#9ab8e5")
 
@@ -2952,7 +4241,7 @@ class ChatPanel(QWidget):
 
         fmt = self._stream_char_format(
             self._stream_tokens.get("sys_color_surface", "#2a2a40"),
-            self._stream_tokens.get("sys_color_text_main", "#d6e7ff"),
+            self._stream_tokens.get("sys_color_text_main", "#edf0f5"),
         )
 
         cursor = QTextCursor(doc)
@@ -3016,7 +4305,7 @@ class ChatPanel(QWidget):
         answer is always rendered from the complete markdown.
         """
         tokens = self._stream_tokens or self._get_live_tokens()
-        body_color = tokens.get("sys_color_text_main", "#d6e7ff")
+        body_color = tokens.get("sys_color_text_main", "#edf0f5")
         self._stream_tokens = tokens
         if final and self._answer_start is not None:
             self._stream_tail_start = self._answer_start
@@ -3049,7 +4338,7 @@ class ChatPanel(QWidget):
                     tail_html = _colorize_markdown_html(body, body_color)
 
         if self._answer_stopped:
-            alert = tokens.get("sys_color_alert", "#ff6b8a")
+            alert = tokens.get("sys_color_alert", "#f87171")
             on_alert = tokens.get("sys_color_on_alert", "#ffffff")
             tail_html += (
                 '<div style="margin-top:4px;">'
@@ -3101,13 +4390,13 @@ class ChatPanel(QWidget):
             ASSISTANT, "", streaming=True
         ).id
 
-        self._dots_bright = tokens.get("sys_color_primary", "#00d9ff")
+        self._dots_bright = tokens.get("sys_color_primary", "#5b9bf8")
         self._dots_dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
 
         # Loading dots live in the answer block until the first token arrives.
         cursor.setCharFormat(self._stream_char_format(
             tokens.get("sys_color_surface", "#2a2a40"),
-            tokens.get("sys_color_text_main", "#d6e7ff"),
+            tokens.get("sys_color_text_main", "#edf0f5"),
         ))
         cursor.insertText(" " + _DOT_CHAR * _DOT_COUNT)
 
@@ -3152,13 +4441,6 @@ class ChatPanel(QWidget):
         if self._reasoning_shown:
             return
         self._reasoning_shown = True
-        tokens = self._stream_tokens or self._get_live_tokens()
-        dim = tokens.get("sys_color_text_secondary", "#9ab8e5")
-        self.reasoning_view.setStyleSheet(
-            f"QTextEdit {{ color: {dim}; font-style: italic;"
-            f" border: none; border-left: 2px solid {dim};"
-            f" background: transparent; padding-left: 6px; }}"
-        )
         self.reasoning_view.setVisible(True)
 
     def _on_reasoning(self, delta: str) -> None:
@@ -3197,6 +4479,9 @@ class ChatPanel(QWidget):
             "snooze_goal": "Snoozing goal reminders…",
             "propose_goals_batch": "Proposing goals from document…",
             "read_persona": "Reading your profile…",
+            "web_search": "Searching the web…",
+            "web_fetch": "Reading web page…",
+            "deep_research": "Deep Research crawl…",
         }
 
         if status == "end" and tool_name in {
@@ -3216,6 +4501,10 @@ class ChatPanel(QWidget):
             # Replace the reasoning view content with the tool activity
             self.reasoning_view.clear()
             self.reasoning_view.setPlainText(friendly)
+        elif status == "progress":
+            # Mid-tool progress (e.g. Deep Research crawl updates).
+            self._show_reasoning()
+            self.reasoning_view.setPlainText(detail or friendly)
         elif status == "end":
             # Tool finished: show a brief tick, then hide the view unless
             # something else (reasoning, another tool) has replaced it.
@@ -3252,7 +4541,20 @@ class ChatPanel(QWidget):
             self._reasoning_shown = False
             self._render_answer()
         elif not self._md_timer.isActive():
+            # Longer answers cost more to re-parse and lay out; throttle them
+            # harder so the pane keeps up without a visible drop in cadence
+            # (the committed-block renderer only rewrites the growing tail).
+            self._md_timer.setInterval(self._stream_render_interval())
             self._md_timer.start()
+
+    def _stream_render_interval(self) -> int:
+        """Milliseconds between live markdown re-renders, by answer size."""
+        size = len(self._answer_text)
+        if size < 4_096:
+            return 120
+        if size < 16_384:
+            return 200
+        return 280
 
     def _mark_stopped(self) -> None:
         if not self._answer_open:
@@ -3355,6 +4657,8 @@ class ChatPanel(QWidget):
         queued = len(self._pending_proposals)
         suffix = f"   (+{queued} more queued)" if queued else ""
         if proposal.get("type") == "goal":
+            self.confirm_deadline_check.setVisible(False)
+            self.confirm_deadline_edit.setVisible(False)
             self.confirm_label.setText(self._goal_proposal_label(proposal) + suffix)
             self.confirm_yes.setEnabled(True)
             self.confirm_no.setEnabled(True)
@@ -3363,7 +4667,25 @@ class ChatPanel(QWidget):
 
         title = str(proposal.get("title") or "(untitled)")
         category = str(proposal.get("category") or "none")
-        self.confirm_label.setText(f'Add "{title}" to {category}?{suffix}')
+        raw_deadline = proposal.get("deadline")
+        deadline_text = (
+            f" (deadline {raw_deadline.strip().replace('T', ' ')})"
+            if isinstance(raw_deadline, str) and raw_deadline.strip()
+            else ""
+        )
+        self.confirm_label.setText(
+            f'Add "{title}" to {category}{deadline_text}?{suffix}'
+        )
+        parsed_deadline = _parse_proposal_deadline(raw_deadline)
+        now = datetime.now()
+        initial = parsed_deadline or datetime.combine(now.date(), dt_time(23, 59))
+        self.confirm_deadline_check.setChecked(parsed_deadline is not None)
+        self.confirm_deadline_edit.setDateTime(
+            QDateTime(initial.date(), QTime(initial.hour, initial.minute))
+        )
+        self.confirm_deadline_edit.setEnabled(parsed_deadline is not None)
+        self.confirm_deadline_check.setVisible(True)
+        self.confirm_deadline_edit.setVisible(True)
         self.confirm_bar.setVisible(True)
 
     @staticmethod
@@ -3397,18 +4719,36 @@ class ChatPanel(QWidget):
         return "Apply this goal change?"
 
     def _on_confirm_yes(self) -> None:
+        global add_tasks, load_tasks
+        if add_tasks is None:
+            from system_sl.core import add_tasks as _add_tasks
+
+            add_tasks = _add_tasks
+        if load_tasks is None:
+            from system_sl.core import load_tasks as _load_tasks
+
+            load_tasks = _load_tasks
+
         proposal = self._current_proposal
         if proposal is not None and proposal.get("type") == "goal":
             self._confirm_goal_proposal(proposal)
             return
 
-        self._current_proposal = None
-
         if proposal is not None:
             session = proposal.get("_session")
             title = str(proposal.get("title") or "").strip()
             category = str(proposal.get("category") or "none")
-            deadline = proposal.get("deadline")
+            picker_dt = self.confirm_deadline_edit.dateTime().toPython()
+            if self.confirm_deadline_check.isChecked() and picker_dt < datetime.now().replace(second=0, microsecond=0):
+                self._append_alert("Deadline cannot be in the past.")
+                return  # keep the proposal on screen to fix the picker
+            deadline = _picker_deadline_value(
+                self.confirm_deadline_check.isChecked(), picker_dt
+            )
+
+        self._current_proposal = None
+
+        if proposal is not None:
 
             existing = {str(task.get("title", "")) for task in load_tasks()}
             if not title:
@@ -3432,6 +4772,7 @@ class ChatPanel(QWidget):
                         self._append_confirmation, f'Added "{title}" to {category}.'
                     )
                     self._record_task_confirmation(added=[(title, category)], session=session)
+                    self.tasks_changed.emit()
 
         self._show_next_proposal()
 
@@ -3704,6 +5045,12 @@ class ChatPanel(QWidget):
         session=None,
     ) -> None:
         """Add the tasks the Player kept in the batch dialog."""
+        global add_tasks
+        if add_tasks is None:
+            from system_sl.core import add_tasks as _add_tasks
+
+            add_tasks = _add_tasks
+
         added_tasks = []  # Track (title, category) for confirmation feedback
         failed_tasks: list[tuple[str, str]] = []
         added = 0
@@ -3733,6 +5080,7 @@ class ChatPanel(QWidget):
             self._show_after_turn(
                 self._append_confirmation, f"Added {added} task(s) from document."
             )
+            self.tasks_changed.emit()
         # One summarizing note for the whole batch: which were added, which
         # were skipped in the dialog, and which failed (duplicates, save errors).
         self._record_task_confirmation(
@@ -3746,6 +5094,11 @@ class ChatPanel(QWidget):
 
     def _show_goal_batch_dialog(self, proposal: dict, session=None) -> None:
         """Show the batch goal proposal dialog (non-modal)."""
+        global load_goals
+        if load_goals is None:
+            from system_sl.core.goals import load_goals as _load_goals
+
+            load_goals = _load_goals
         from system_sl.frontend.gui.popup_windows import GoalBatchProposalDialog
 
         goals = proposal.get("goals", [])
@@ -3909,7 +5262,7 @@ class ChatPanel(QWidget):
             text,
             align_right=False,
             bg_color=tokens.get("sys_color_surface", "#2a2a40"),
-            text_color=tokens.get("sys_color_primary", "#00d9ff"),
+            text_color=tokens.get("sys_color_primary", "#5b9bf8"),
             message_id=message_id,
             timestamp=timestamp,
         )
@@ -4094,18 +5447,40 @@ class ChatPanel(QWidget):
 
     # ----- Input Flow -----
 
+    def _run_starter(self, prompt: str) -> None:
+        """Send one of the empty-state starter prompts."""
+        self.input_box.setPlainText(prompt)
+        self._on_send()
+
+    def _has_input(self) -> bool:
+        return bool(self.input_box.toPlainText().strip())
+
+    def _on_input_changed(self) -> None:
+        self._update_send_state()
+
+    def _update_send_state(self, enabled: bool | None = None) -> None:
+        """Enable the send button only when there is something to send."""
+        if enabled is None:
+            enabled = self._has_input() and not self.is_busy()
+        self.send_button.setEnabled(enabled)
+        role = "sys_color_primary" if enabled else "sys_color_text_muted"
+        self.send_button.setIcon(get_icon("send_up", role=role, size=16))
+
     def _set_busy(self, busy: bool) -> None:
-        self.send_button.setEnabled(not busy)
+        self.send_button.setVisible(not busy)
+        self.stop_button.setVisible(busy)
+        self.streaming_label.setVisible(busy)
+        if not busy:
+            self.jump_to_latest.setVisible(False)
+        self._update_send_state(not busy and self._has_input())
+        # Toggling mid-turn would rebuild the agent under the running worker.
+        self.research_btn.setEnabled(not busy and self._research_thread is None)
         # The input stays enabled while the assistant works: the Player can
         # compose the next message and queue it.
         self.input_box.setEnabled(True)
         self.model_combo.setEnabled(not busy)
-        self.refresh_btn.setEnabled(not busy)
-        self.settings_btn.setEnabled(not busy)
-        # Switching conversations mid-reply would orphan the running turn.
-        self.history_combo.setEnabled(not busy)
         self.new_chat_btn.setEnabled(not busy)
-        self.delete_chat_btn.setEnabled(not busy)
+        self.overflow_btn.setEnabled(not busy)
         self.stop_button.setEnabled(busy)
         self.busy_changed.emit(busy)
 
@@ -4194,9 +5569,50 @@ class ChatPanel(QWidget):
             self._append_alert(f"quote: {notice}")
         return format_quotes(fitted, body)
 
+    def _make_session(self, model_name: str) -> "ChatSession":
+        """Build a fresh session for this conversation, for the worker thread.
+
+        Only the build; it does not touch ``self._session`` (the GUI owns
+        that). The worker reports the result with ``session_ready`` so the
+        panel can adopt it and reuse the LLM on the following turn.
+        """
+        from system_sl.chatbot import ChatSession
+        from system_sl.chatbot.system import build_agent_for_model
+
+        agent, llm = build_agent_for_model(
+            model_name,
+            session_id=self._thread_id,
+            config_override=self._provider_override,
+        )
+        return ChatSession(
+            thread_id=self._thread_id,
+            model_name=model_name,
+            agent=agent,
+            llm=llm,
+        )
+
+    def _on_session_ready(self, session) -> None:
+        """Adopt the session a worker built for this tab's first turn."""
+        if self._halted:
+            return
+        if getattr(session, "thread_id", None) == self._thread_id:
+            self._session = session
+
     def _send_now(self, text: str, attachment_paths: list[str]) -> None:
         """Run a turn immediately with the given message and attachments."""
-        from system_sl.chatbot import load_config
+        # A restored tab loads its transcript on first show. If the Player
+        # sends before that (or the tab was never shown), make sure the older
+        # messages are in the model before appending this turn.
+        self._ensure_history_loaded()
+        # A long history may still be drawing in batches; finish it first so
+        # this turn's messages are appended after it, not in the middle.
+        self._cancel_redraw_queue()
+
+        from system_sl.chatbot import (
+            ChatConfigError,
+            load_config,
+            validate_config,
+        )
         from system_sl.chatbot.llm_factory import (
             get_cached_llm_clients,
             register_active_llm,
@@ -4205,17 +5621,46 @@ class ChatPanel(QWidget):
         from system_sl.chatbot.memory import (
             ensure_conversation,
             title_from_message,
+            update_conversation,
         )
+        from system_sl.chatbot.system import agent_is_cached
 
-        model = self._current_model or load_config().system_model
-        session = self._get_session()
-        if session is None:
-            # No usable session (LLM not configured, or the provider
-            # rejected the credentials). The message was already taken out
-            # of the input box, so put it back rather than losing it.
+        try:
+            config = load_config()
+        except ChatConfigError as exc:
+            self._prompt_llm_config(str(exc))
             self.input_box.setPlainText(text)
             self.input_box.setFocus()
             return
+
+        effective = self._effective_config(config)
+        model = effective.system_model
+
+        # A cold agent build imports the provider SDK (1–2 s) and would freeze
+        # the GUI. Only build it here when it is already cached; otherwise hand
+        # the build to the worker. The config is still validated here, while
+        # the input box still has the text, so a missing key or model shows the
+        # "configure me" prompt instead of becoming a failed turn.
+        warm = agent_is_cached(
+            model, self._thread_id, config_override=self._provider_override
+        )
+        session = None
+        session_factory = None
+        if warm:
+            session = self._get_session()
+            if session is None:
+                # The provider rejected the credentials; put the text back.
+                self.input_box.setPlainText(text)
+                self.input_box.setFocus()
+                return
+        else:
+            errors = validate_config(effective)
+            if errors:
+                self._prompt_llm_config("; ".join(errors))
+                self.input_box.setPlainText(text)
+                self.input_box.setFocus()
+                return
+            session_factory = lambda: self._make_session(model)
 
         # The Player's turn joins the transcript model first; the view and the
         # conversation title both read from it.
@@ -4237,12 +5682,21 @@ class ChatPanel(QWidget):
         # comes from what the Player typed, not from the quotes above it.
         # The conversation may still be local-only (New chat was never used);
         # the first message is what makes it appear in history.
+        title = title_from_message(player_message.body or text)
         ensure_conversation(
             self._thread_id,
             model_name=model,
-            title=title_from_message(player_message.body or text),
+            title=title,
+        )
+        update_conversation(
+            self._thread_id,
+            last_preset=self._override_preset,
+            last_provider=effective.provider,
+            last_base_url=effective.base_url,
+            touch=False,
         )
         self._refresh_history_combo()
+        self.conversation_titled.emit(title)
 
         self._render_message(player_message)
         # The previous reply's numbers no longer describe this turn; the
@@ -4255,11 +5709,13 @@ class ChatPanel(QWidget):
         self._set_busy(True)
         self._start_answer_line()
 
-        # Track the HTTP clients of the LLM that will actually answer, so
-        # Stop cancels this stream and not another model's.
-        register_active_llm(session.llm)
-        sync_client, async_client = get_cached_llm_clients()
-        _set_current_llm_clients(sync_client, async_client)
+        if session is not None:
+            # Track the HTTP clients of the LLM that will actually answer,
+            # keyed by this tab's thread id so Stop cannot cancel another
+            # tab's stream. (The worker does this itself after a cold build.)
+            register_active_llm(self._thread_id, session.llm)
+            sync_client, async_client = get_cached_llm_clients(self._thread_id)
+            _set_current_llm_clients(self._thread_id, sync_client, async_client)
 
         self._thread = QThread(self)
         self._worker = _ChatWorker(
@@ -4268,9 +5724,11 @@ class ChatPanel(QWidget):
             attachment_paths,
             typed_text=player_message.body,
             message_id=player_message.source_id,
+            session_factory=session_factory,
         )
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
+        self._worker.session_ready.connect(self._on_session_ready)
         self._worker.reasoning.connect(self._on_reasoning)
         self._worker.chunk.connect(self._on_chunk)
         self._worker.usage.connect(self._on_usage)
@@ -4311,16 +5769,22 @@ class ChatPanel(QWidget):
             self._append_alert(f"stopped — dropped {dropped} queued message(s)")
         # Clear pending proposals and feed back "declined" to the model
         self._clear_proposals()
-        # Cancel the in-flight HTTP request by closing the LLM's HTTP client(s).
+        # Cancel only this tab's in-flight HTTP request by closing its LLM's
+        # client(s); other tabs keep streaming through their own clients.
         from system_sl.chatbot.llm_factory import cancel_current_stream
-        cancel_current_stream()
-        # Reset the agent cache so the next request gets a fresh LLM with new HTTP clients.
+        cancel_current_stream(self._thread_id)
+        # Evict only this conversation's agent, so the next turn here gets a
+        # fresh LLM/clients without disturbing answers running in other tabs.
         from system_sl.chatbot import reset_agent_cache
-        reset_agent_cache()
+        reset_agent_cache(session_id=self._thread_id)
         # Drop the session object; the next turn rebuilds it for the same
         # conversation on a fresh agent. The checkpoint is untouched, and any
         # dangling tool call is repaired before the following turn.
         self._session = None
+        if self._worker is not None:
+            # Stop cancellable tool work (Deep Research subprocess) now;
+            # closing HTTP clients alone does not interrupt a crawl.
+            self._worker.cancel()
         self._thread.requestInterruption()
         self.stop_button.setEnabled(False)
         self.stop_button.setToolTip("Stopping...")
@@ -4450,7 +5914,7 @@ class ChatPanel(QWidget):
         colour = tokens.get("sys_color_text_secondary", "#9ab8e5")
         if self._context_tokens and getattr(self, "_usage_context_ratio", 0) >= 0.8:
             # Nearly full: older turns are about to be trimmed or summarised.
-            colour = tokens.get("sys_color_alert", "#ff6b8a")
+            colour = tokens.get("sys_color_alert", "#f87171")
         self.usage_label.setStyleSheet(f"color: {colour}; font-size: 11px;")
         self.usage_label.setText("  ·  ".join(parts))
         self.usage_label.setVisible(True)
@@ -4519,9 +5983,10 @@ class ChatPanel(QWidget):
         if self._thread is not None:
             self._thread.deleteLater()
             self._thread = None
-        # Clear tracked LLM HTTP clients so they can be re-acquired for next request.
+        # Clear this tab's tracked LLM HTTP clients; other tabs' clients stay
+        # registered for their in-flight replies.
         from system_sl.chatbot.llm_factory import _clear_current_llm_clients
-        _clear_current_llm_clients()
+        _clear_current_llm_clients(self._thread_id)
         # The worker has stopped, so the checkpoint is safe to write again:
         # close a turn that was cancelled mid-tool, then record any task
         # outcome the Player answered while it was streaming.
@@ -4573,6 +6038,35 @@ class ChatPanel(QWidget):
         self._shut_down = True
         self._message_queue.clear()
         self._cancel_edit(clear_input=False)
+
+        # Stop the first-show history read and any agent pre-warm. Both are
+        # short, but neither may outlive the panel while holding references to
+        # it through their slots.
+        history_thread, self._history_thread = self._history_thread, None
+        history_worker, self._history_worker = self._history_worker, None
+        if history_thread is not None:
+            _retire_thread(history_thread, history_worker)
+        else:
+            _delete_later_safely(history_worker)
+        prewarm_thread, self._prewarm_thread = self._prewarm_thread, None
+        prewarm_worker, self._prewarm_worker = self._prewarm_worker, None
+        if prewarm_thread is not None:
+            _retire_thread(prewarm_thread, prewarm_worker)
+        else:
+            _delete_later_safely(prewarm_worker)
+        research_worker, self._research_worker = self._research_worker, None
+        research_thread, self._research_thread = self._research_thread, None
+        if research_worker is not None:
+            try:
+                research_worker.cancel()
+            except Exception:
+                logger.debug("could not cancel the research worker download", exc_info=True)
+        self._close_research_dialog()
+        if research_thread is not None:
+            _retire_thread(research_thread, research_worker)
+        else:
+            _delete_later_safely(research_worker)
+        self._redraw_timer.stop()
 
         goal_thread = self._goal_write_thread
         if goal_thread is not None:

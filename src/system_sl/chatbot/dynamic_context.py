@@ -13,6 +13,8 @@ import logging
 from datetime import date, datetime
 from typing import Any, Optional
 
+from system_sl.utils.task_display import QUADRANT_DISPLAY
+
 logger = logging.getLogger(__name__)
 
 
@@ -37,12 +39,9 @@ _PERSONA_LABELS = {
 # A persona summary is a summary: keep it short enough to read at a glance.
 MAX_PERSONA_CHARS = 700
 
-# Quadrant -> priority label, from the ranking engine's output.
+# Quadrant -> unified display label, shared with the Tasks Matrix and notifier.
 _QUADRANT_PRIORITIES = {
-    "Q1": "high",
-    "Q2": "medium",
-    "Q3": "medium",
-    "Q4": "low",
+    key: cfg["title"] for key, cfg in QUADRANT_DISPLAY.items()
 }
 
 
@@ -104,7 +103,13 @@ def load_goals_summary() -> str:
         return "none set"
     if not goals:
         return "none set"
-    parts = [f"{g.text} (impact {g.impact}/5)" for g in goals]
+    parts = []
+    for g in goals:
+        part = f"{g.text} (impact {g.impact}/5)"
+        notes = " ".join(str(getattr(g, "notes", "") or "").split())
+        if notes:
+            part += f" — notes: {notes[:120]}{'…' if len(notes) > 120 else ''}"
+        parts.append(part)
     summary = "; ".join(parts)
     if len(summary) > MAX_PERSONA_CHARS:
         summary = summary[: MAX_PERSONA_CHARS - 1].rstrip() + "…"
@@ -220,7 +225,7 @@ def load_top_tasks(top_n: int = TOP_TASK_COUNT) -> list[dict]:
             if isinstance(rank, int) and not isinstance(rank, bool):
                 return (0, float(rank), title)
             try:
-                score = float(ranked.get("score") or 0)
+                score = float(ranked.get("do_now_score") or 0)
             except (TypeError, ValueError):
                 score = 0.0
             return (0, -score, title)
@@ -274,9 +279,17 @@ def build_context_block(
             deadline = task.get("deadline")
             when = f"deadline {deadline}" if deadline else "no deadline"
             priority = _task_priority(task, priorities)
-            lines.append(f"{index}. {title} — {when} — priority {priority}")
+            line = f"{index}. {title} — {when} — priority {priority}"
+            notes = " ".join(str(task.get("notes") or "").split())
+            if notes:
+                line += f" — 📝 {notes[:160]}{'…' if len(notes) > 160 else ''}"
+            lines.append(line)
     else:
         lines.append("Open tasks: none.")
 
     lines.append("[/CONTEXT]")
-    return "\n".join(lines)
+    block = "\n".join(lines)
+    from system_sl.utils.logging_setup import bound_payload
+
+    logger.debug("[context] block chars=%d\n%s", len(block), bound_payload(block))
+    return block

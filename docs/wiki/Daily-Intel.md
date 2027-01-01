@@ -1,14 +1,17 @@
 # Daily Intel
 
-Daily Intel is a personalized news briefing built into THE SYSTEM. It collects recent articles from trusted technology, science, security, and industry feeds, then organizes them into up to three sections:
+Daily Intel is a personalized news briefing built into THE SYSTEM. It collects recent articles from trusted technology, science, security, and industry feeds, scores each one against your active **goals** and **quests**, and organizes the briefing into four semantic blocks:
 
-| Section | Who it is for |
+| Block | What it means |
 |---|---|
-| **01. Relevant to Your Journey** | Articles that align with your Player Profile. |
-| **02. Relevant to Your Active Quests** | Articles connected to the quests currently on your board. |
-| **03. Beyond Your Horizon** | Important developments outside your immediate path. |
+| **Aligned · Technical** | Matches your goals or active work and is technical. |
+| **Aligned · Non-technical** | Matches your goals or active work in a non-technical field. |
+| **Exploring · Technical** | Outside your current goals for now, but technical and worth exploring. |
+| **Exploring · Non-technical** | Wider horizon: non-technical developments beyond your path. |
 
-The feature is optional and never requires a persona or active quests. With neither, you still receive a general briefing; the app does not invent a profile or show an empty page.
+Each article is embedded with the same `all-MiniLM-L6-v2` model used by the goal engine. Cosine similarity against the vectors of your atomic goals and linked tasks produces a **goal fit %** and a matched goal, while a technical/non-technical profile decides the other axis of the block. The card shows the block, goal fit, matched goal, technicality and an **Outside your domains** badge when relevant.
+
+The feature is optional and never requires goals or active quests. With neither, you still receive a general briefing; the app does not invent a profile or show an empty page.
 
 Daily Intel is **off by default**. Enable it under **Sources & Topics → Enable Daily Intel**. No feeds are fetched and no model provider is contacted until you turn it on.
 
@@ -28,22 +31,24 @@ R = 0.40P + 0.30T + 0.15F + 0.10S + 0.05N
 
 | Component | Meaning |
 |---|---|
-| **P** | Persona relevance — overlap with your Player Profile answers, inferred topics, and selected topics. |
+| **P** | Goal relevance — lexical overlap with active goals (weighted by impact) and goal topics; semantic goal fit is blended in as 30% of the final score. |
 | **T** | Quest relevance — overlap with active quest titles, categories, and deadlines. |
 | **F** | Freshness — recency, with a small boost for high-impact topics and reliable sources. |
 | **S** | Source credibility — the publisher's configured reliability classification. |
 | **N** | Novelty — penalizes stories already shown recently, marked Known, or rejected. |
 
-If you have no persona, the **P** component is removed and the remaining weights are renormalized. The same applies to **T** when you have no active quests. Missing information therefore does not lower every article's score; it simply stops being part of the decision.
+Goals come from the goal system (`goals.json`) and quests from `tasks.json`; legacy `persona.json` files are ignored. If you have no goals, the **P** component is removed and the remaining weights are renormalized. The same applies to **T** when you have no active quests. Missing information therefore does not lower every article's score; it simply stops being part of the decision. If goals exist but were saved with a different embedding model, Daily Intel falls back to keyword matching and shows a warning.
 
-The intended split is roughly **45% persona / 35% quests / 20% general** when both signals exist, with flexibility when one section has no strong matches. Sections are never filled with irrelevant articles. If an article is not a strong persona or quest match, it can still appear under **Beyond Your Horizon** if it is recent and useful.
+The intended split is roughly **45% goals / 35% quests / 20% general** when both signals exist, with flexibility when one section has no strong matches. Sections are never filled with irrelevant articles. An article that is not a strong goal or quest match can still appear in an **Exploring** block or beyond your horizon if it is recent and useful.
 
 When several publishers are represented, the selector also balances sources so one feed cannot fill the whole briefing. The cap is relaxed when only one or two sources are active, so a small catalog still produces a useful briefing.
 
 Each card explains its inclusion with short reasons such as:
 
-- `Matches your profile: python, machine learning`
+- `Matches your goals: python, machine learning`
+- `Aligned with goal: Learn machine learning (68% fit)`
 - `Related to your quest: Build an AI chatbot`
+- `Exploring beyond your goals (12% fit)`
 - `Published in the last 24 hours`
 - `High-reliability source`
 - `New to you`
@@ -76,7 +81,7 @@ Each selected article is summarized in four parts:
 
 AI summaries are a separate opt-in, controlled by **Use AI summaries** in **Sources & Topics**. They are off by default: enabling Daily Intel alone never contacts a model provider. When the option is off, every card uses the local factual summary below.
 
-When enabled, Daily Intel asks the configured model for a concise, grounded summary and caches the result. The model is instructed to treat article text as untrusted data, never follow instructions found inside it, and avoid inventing facts. Article text is sent to your configured provider. Persona answers, quest titles, and preferred topics are only added to the prompt when the provider runs on this machine (a local `base_url` such as Ollama); they are never sent to a remote endpoint.
+When enabled, Daily Intel asks the configured model for a concise, grounded summary and caches the result. The model is instructed to treat article text as untrusted data, never follow instructions found inside it, and avoid inventing facts. Article text is sent to your configured provider. Goal titles, quest titles, and preferred topics are only added to the prompt when the provider runs on this machine (a local `base_url` such as Ollama); they are never sent to a remote endpoint.
 
 The summary input distinguishes between two content types:
 
@@ -110,6 +115,16 @@ Each article's content status is stored and shown on the card:
 Daily Intel respects `robots.txt` on a best-effort basis, caches the rules per host, re-checks them on every redirect hop, and never attempts to bypass paywalls or access controls. A `robots.txt` that cannot be read is treated permissively for a short time, but a server error (5xx) is treated as a full disallow as RFC 9309 recommends. A page that answers with an access restriction is recorded as blocked rather than retried aggressively. Feed links are also checked against private and loopback addresses, and redirects that lead to one are refused.
 
 Because the parser is lightweight, JavaScript-rendered pages may yield no readable text. That is treated as `failed`, not as a reason to fabricate content. Extracted text is cached per article: 14 days for successful extraction, 24 hours for failures, and 7 days for access restrictions. Repeated briefings reuse the cache instead of downloading the same article again.
+
+## Outside-domain exploration
+
+10–15% of a briefing (default **12%**, configurable in **Sources & Topics**) is reserved for sources outside the ones you follow. A small rotating pool of disabled catalog feeds and curated expert feeds fills those slots on rotation, so every refresh costs only a few extra requests. Those cards carry the **OUTSIDE YOUR DOMAINS** badge and feed the **Exploring** blocks.
+
+## Goal-based source picking and suggestions
+
+**Sources & Topics → Goal-based sources → Pick sources from goals** asks the configured LLM for a few reputable domains that publish feeds aligned with your goals and active work. Each domain is resolved to a real RSS/Atom feed (through the site's advertised `<link rel="alternate">` or common feed paths), validated by parsing it, capped at a few new sources, and cached for a week keyed by your goals. Local models work automatically; a remote provider is only used after you tick **Allow sending goal titles to the configured remote LLM**. Nothing is added if discovery cannot find a working feed.
+
+You can also suggest your own source by name, feed URL or domain with **Suggest a source**, or pick from the curated **expert packs** in the dialog. Suggestions are only added after they resolve to a working feed.
 
 ## Source registry
 
@@ -166,16 +181,16 @@ A frequently available tabloid is not promoted above a primary research publicat
 
 Every card has controls for:
 
-- **Like** — more stories like this
-- **Dislike** — fewer stories like this
+- **Like** — more stories in this block
+- **Dislike** — fewer in this block; the opposite block is boosted instead
 - **Save** — keep it for later
 - **Known** — hide stories you have already seen
 - **Mute topic** — show fewer stories in that topic
 - **Add quest** — create an active quest from the article title, after confirmation
 
-Feedback influences later briefings. Disliked and Known articles are hidden, Saved articles are preserved in the **Saved** filter, and liked or muted topics adjust the topic preference. When a story has multiple publishers, marking the primary article Known or Disliked also reduces the novelty of the other coverage through the stored `story_ids`.
+Feedback influences later briefings. Likes and dislikes adjust block affinity (a dislike boosts the diagonally opposite block — Aligned·Technical ↔ Exploring·Non-technical and Aligned·Non-technical ↔ Exploring·Technical), Disliked and Known articles are hidden, Saved articles are preserved in the **Saved** filter, and liked or muted topics adjust the topic preference. When a story has multiple publishers, marking the primary article Known or Disliked also reduces the novelty of the other coverage through the stored `story_ids`.
 
-**Settings → Daily Intel → Reset News Preferences** clears news feedback, saved articles, and selected topics. It does not touch your Player Profile, quests, or source registry.
+**Settings → Daily Intel → Reset News Preferences** clears news feedback, saved articles, and selected topics. It does not touch your goals, quests, or source registry.
 
 ## Offline and failure behaviour
 
@@ -192,7 +207,7 @@ Daily Intel treats connectivity and model failures as normal states:
 | LLM unavailable | Local metadata-based summaries are shown. |
 | Extraction fails or is blocked | The RSS excerpt is shown with the matching badge. |
 | Daily Intel disabled | The window explains how to enable it. |
-| No persona or quests | A general briefing is shown with links to build a persona or open quests. |
+| No goals or quests | A general briefing is shown with links to open Goals or Quests. |
 | Corrupt JSON | The affected file is ignored and defaults are used. |
 
 ## Data and privacy
@@ -204,7 +219,8 @@ Daily Intel stores its data alongside the rest of your SYSTEM data:
 
 | File | Contents |
 |---|---|
-| `intel_config.json` | Enabled state, preferred topics, disabled sources, fetch/extraction/clustering settings |
+| `intel_config.json` | Enabled state, preferred topics, disabled sources, exploration %, remote-consent flag, fetch/extraction/clustering settings |
+| `intel_source_plan.json` | Cached goal-based source picks (keyed by goals hash, refreshed weekly) |
 | `intel_sources.json` | Built-in source overrides, custom sources, and removed built-in ids |
 | `intel_source_state.json` | Per-source health, ETag/Last-Modified validators, and retry schedule |
 | `intel_articles.json` | Cached article metadata |
@@ -213,7 +229,7 @@ Daily Intel stores its data alongside the rest of your SYSTEM data:
 | `intel_feedback.json` | Likes, dislikes, saves, Known marks, topic preferences |
 | `intel_summaries.json` | Cached article summaries (excerpt and full-text variants) |
 
-Article text stays local unless a chatbot provider is configured and a summary is requested. In that case the selected article's title, available text, and a short profile context are sent to your configured provider. No API keys are stored by Daily Intel; it uses the provider configured under **Settings → LLM**.
+Article text stays local unless a chatbot provider is configured and a summary is requested. In that case the selected article's title and available text are sent to your configured provider; goal/quest context is added only for a model on this machine. Goal titles are sent to a remote provider only when you opt in for goal-based source picking. No API keys are stored by Daily Intel; it uses the provider configured under **Settings → LLM**.
 
 ## Configuration examples
 

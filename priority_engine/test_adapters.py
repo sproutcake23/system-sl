@@ -70,10 +70,10 @@ class AdapterTests(unittest.TestCase):
         r = rank_tasks(view, NOW, PrioritySettings())
         by_id = {t.task_id: t for t in r.tasks}
         self.assertTrue(by_id["s1"].stalled_boost_applied)
-        self.assertEqual(by_id["s1"].quadrant, Quadrant.Q1)   # I=0.8, U=0.5
+        self.assertEqual(by_id["s1"].quadrant, Quadrant.Q2)   # I=0.8, U=0.42 (impact 4/5)
         self.assertEqual(by_id["o1"].quadrant, Quadrant.Q2)   # I=1.0, U=0.1
         self.assertEqual(by_id["free"].quadrant, Quadrant.Q4)  # baseline I, flat U
-        # s1: 0.6*0.8 + 0.4*0.5 = 0.68   o1: 0.6*1.0 + 0.4*0.1 = 0.64   free: 0.22
+        # s1: 0.6*0.8 + 0.4*0.42 = 0.648   o1: 0.6*1.0 + 0.4*0.1 = 0.64   free: 0.154
         self.assertEqual([t.task_id for t in r.tasks], ["s1", "o1", "free"])
 
     def test_only_adapters_module_mentions_goal_engine(self):

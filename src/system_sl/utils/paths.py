@@ -56,6 +56,24 @@ def get_system_data_path() -> Path | None:
     return None
 
 
+def get_asset_path(name: str) -> Path:
+    """Resolve a file from ``system_sl/assets`` in dev and frozen builds.
+
+    PyInstaller puts bundled data in ``_MEIPASS/assets``; one-folder builds
+    may nest that under ``_internal`` (AppImage). A source checkout falls back
+    to the package directory. The returned path is not guaranteed to exist,
+    so callers that draw an icon should still have a fallback.
+    """
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        bundle_dir = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+        candidates.append(bundle_dir / "assets" / name)
+        candidates.append(bundle_dir / "_internal" / "assets" / name)
+    pkg_asset = Path(__file__).resolve().parent.parent / "assets" / name
+    candidates.append(pkg_asset)
+    return next((path for path in candidates if path.is_file()), pkg_asset)
+
+
 def get_sounds_dir() -> Path:
     """Returns the sounds directory, with fallback to system-wide location.
 

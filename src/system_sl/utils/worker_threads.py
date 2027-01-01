@@ -10,10 +10,12 @@ closed or deleted at any time; a result arriving after that is dropped
 because Qt disconnects signals to destroyed receivers.
 """
 
+from collections.abc import Callable
 import logging
 import time
+from typing import Any
 
-from PySide6.QtCore import QObject, QThread, Slot
+from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 
 log = logging.getLogger(__name__)
@@ -78,6 +80,58 @@ def new_worker_thread(worker: QObject) -> QThread:
     return thread
 
 
+class FunctionWorker(QObject):
+    """Generic one-shot worker that executes a callable off the GUI thread.
+
+    Results and errors are emitted as Qt signals so receivers on the GUI
+    thread handle them safely via queued delivery. If a receiver QObject is
+    deleted before the call finishes, Qt automatically disconnects its slots
+    and drops the late delivery.
+    """
+
+    result = Signal(object)
+    failed = Signal(str)
+    done = Signal()
+
+    def __init__(self, fn: Callable[[], Any]) -> None:
+        super().__init__()
+        self._fn = fn
+
+    def run(self) -> None:
+        try:
+            value = self._fn()
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+        else:
+            self.result.emit(value)
+        finally:
+            self.done.emit()
+
+
+def run_in_background(
+    fn: Callable[[], Any],
+    *,
+    on_result: Callable[[Any], None] | None = None,
+    on_error: Callable[[str], None] | None = None,
+    on_done: Callable[[], None] | None = None,
+) -> tuple[FunctionWorker, QThread]:
+    """Run ``fn()`` on a tracked worker thread without blocking the GUI.
+
+    Pass bound methods of a ``QObject`` as callbacks whenever possible so Qt
+    automatically drops results if the owner is closed/deleted mid-flight.
+    """
+    worker = FunctionWorker(fn)
+    thread = new_worker_thread(worker)
+    if on_result is not None:
+        worker.result.connect(on_result)
+    if on_error is not None:
+        worker.failed.connect(on_error)
+    if on_done is not None:
+        worker.done.connect(on_done)
+    thread.start()
+    return worker, thread
+
+
 def _release(thread: QThread) -> None:
     """Drop a finished thread and its worker."""
     if _live.pop(thread, None) is None:
@@ -110,13 +164,22 @@ def wait_for_workers(timeout_ms: int | None = None) -> bool:
     return running_count() == 0
 
 
-def shutdown_workers(grace_ms: int = 3000) -> None:
+def shutdown_workers(grace_ms: int = 1500, hard_ms: int = 750) -> None:
     """Exit-path helper: wait for running workers so none is destroyed live.
 
     Called when the application is quitting, after its windows are hidden, so
-    the wait is not a visible freeze. After ``grace_ms`` it logs and keeps
-    waiting: destroying a running QThread would abort the process, which is
-    worse than finishing a ranking pass nobody sees.
+    the wait is not a visible freeze. Most workers finish inside ``grace_ms``;
+    the ones that do not are stuck in blocking I/O (a ranking pass against a
+    slow server, an Activity sync). Waiting for them forever made closing the
+    window hang for as long as those timeouts, which felt like a freeze.
+
+    After ``grace_ms`` interruption is requested and a short ``hard_ms`` wait
+    is given. If a worker is still inside a call that ignores interruption,
+    its thread is deliberately left alive and tracked rather than terminated:
+    terminating a QThread from another thread can leave Qt/Python state
+    corrupted and later destroy the live thread. The process is exiting
+    anyway, and keeping the reference prevents a "QThread: Destroyed while
+    thread is still running" abort.
     """
     if wait_for_workers(grace_ms):
         return
@@ -124,4 +187,12 @@ def shutdown_workers(grace_ms: int = 3000) -> None:
         "Waiting for %d background task(s) to finish before exiting",
         running_count(),
     )
-    wait_for_workers(None)
+    for thread in list(_live):
+        if thread.isRunning():
+            thread.requestInterruption()
+    if wait_for_workers(hard_ms):
+        return
+    log.warning(
+        "Leaving %d background task(s) running during exit",
+        running_count(),
+    )

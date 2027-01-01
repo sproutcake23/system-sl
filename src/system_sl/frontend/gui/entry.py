@@ -27,18 +27,60 @@ def main() -> int:
 
         return aw_bg_main()
 
+    if "--process-links" in sys.argv or "--summarize-chats" in sys.argv:
+        configure_logging()
+        from system_sl.knowledge.cli import main as links_main
+
+        return links_main(sys.argv)
+
     configure_logging()
+    # Repair installs that created the ActivityWatch database world-readable.
+    # This runs before any window or tracker starts, and is a no-op when the
+    # directory does not exist.
+    from system_sl.utils.private_paths import harden_permissions
+
+    harden_permissions()
     # Old pip/editable installs still have the retired spaCy packages. Remove
     # them before any GUI or model import; frozen builds skip this internally.
+    # The scan walks package metadata (~50 ms), so it runs beside start-up
+    # instead of delaying the window.
+    import threading
+
     from system_sl.utils.nlp_migration import cleanup_legacy_nlp
 
-    cleanup_legacy_nlp()
+    threading.Thread(
+        target=cleanup_legacy_nlp, name="nlp-cleanup", daemon=True
+    ).start()
     args = sys.argv[1:]
     if "--cli" in args or (args and args[0] == "cli"):
         from system_sl.frontend.cli import main as cli_main
         return cli_main()
 
     from system_sl.utils.audio_manager import initialize_audio
+
+    # Warm the SQLite checkpointer while the rest of start-up runs. Opening it
+    # on the first chat paint would otherwise pay the LangGraph SQLite import
+    # (~0.5 s) on the GUI thread. The saver is created once under a lock with
+    # ``check_same_thread=False``, so building it here is safe. The notifier
+    # path does not use conversation memory, so skip it there.
+    if "--bg" not in sys.argv:
+        def _warm_checkpointer() -> None:
+            try:
+                from system_sl.chatbot.memory import get_checkpointer
+
+                get_checkpointer()
+            except Exception:
+                pass
+
+        threading.Thread(
+            target=_warm_checkpointer, name="checkpointer-warmup", daemon=True
+        ).start()
+
+    if "--profile-startup" in sys.argv:
+        import os as _os
+        import time as _time
+
+        _os.environ["SYSTEM_SL_STARTUP_T0"] = str(_time.perf_counter())
 
     initialize_audio()
     if "--bg" in sys.argv:
