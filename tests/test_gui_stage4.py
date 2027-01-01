@@ -362,6 +362,56 @@ def test_motion_short_circuits_offscreen(gui_env, monkeypatch):
     assert motion.motion_enabled() is False
 
 
+def test_animate_width_fallback_does_not_touch_deleted_group(gui_env, monkeypatch, capfd):
+    """A finished/cancelled width animation must not leave its fallback armed.
+
+    Regression: animate_width's safety timer fired ~150ms after the
+    QParallelAnimationGroup had already been deleted (DeleteWhenStopped)
+    and raised ``RuntimeError: ... already deleted`` from its slot.
+    """
+    import time
+
+    from PySide6.QtWidgets import QWidget
+
+    from system_sl.frontend.gui import motion
+
+    monkeypatch.setattr(motion, "motion_enabled", lambda settings=None: True)
+
+    widget = QWidget()
+    widget.resize(200, 100)
+    widget.show()
+    QApplication.processEvents()
+
+    def _pump_ms(ms: int) -> None:
+        deadline = time.monotonic() + ms / 1000
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        QApplication.processEvents()
+
+    motion.animate_width(widget, 64)
+    _pump_ms(600)
+    assert widget.minimumWidth() == 64
+    assert widget.maximumWidth() == 64
+
+    # A superseding animation cancels the first; neither fallback may fire
+    # against a deleted group afterwards.
+    motion.animate_width(widget, 120)
+    motion.animate_width(widget, 80)
+    _pump_ms(600)
+    assert widget.minimumWidth() == 80
+    assert widget.maximumWidth() == 80
+
+    captured = capfd.readouterr()
+    # Scope to this regression: other tests' async callbacks can legitimately
+    # log unrelated deleted-object noise while we pump the event loop.
+    assert "QParallelAnimationGroup) already deleted" not in captured.err
+    assert "motion.py" not in captured.err
+
+    widget.deleteLater()
+    QApplication.processEvents()
+
+
 def test_task_row_delegate_paints_offscreen(gui_env):
     """Painting a populated task row must not raise (flag/deadline/chip/G paths).
 

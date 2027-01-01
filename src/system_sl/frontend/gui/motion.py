@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QWidget,
 )
+from shiboken6 import isValid
 
 REDUCE_MOTION_KEY = "reduce_motion"
 DEFAULT_DURATION_MS = 180
@@ -59,6 +60,16 @@ def _forget(animation: QObject) -> None:
         group.discard(animation)
         if not group:
             _TARGET_ANIMATIONS.pop(key, None)
+    # Disarm any safety fallback timer tied to this animation; leaving it
+    # armed makes it fire after a DeleteWhenStopped animation is gone.
+    try:
+        fallback = getattr(animation, "_fallback_timer", None)
+    except RuntimeError:
+        fallback = None
+    if fallback is not None and isValid(fallback):
+        fallback.stop()
+    if not isValid(animation):
+        return
     # Children of a QParallelAnimationGroup are tracked with their target widget.
     parent = animation.parent()
     if isinstance(parent, QParallelAnimationGroup):
@@ -155,14 +166,24 @@ def animate_width(
         animation.setStartValue(start)
         animation.setEndValue(end_width)
         group.addAnimation(animation)
-    _track(group, widget, _apply_final)
-    group.start(QParallelAnimationGroup.DeletionPolicy.DeleteWhenStopped)
-
     # Safety net: even if Qt drops the animation or the event loop stalls,
-    # the widget always reaches its exact target geometry.
+    # the widget always reaches its exact target geometry. The timer is
+    # disarmed by _forget() when the animation finishes or is cancelled.
     fallback = QTimer(widget)
     fallback.setSingleShot(True)
-    fallback.timeout.connect(lambda: (group.stop(), _apply_final()))
+    group._fallback_timer = fallback  # noqa: SLF001 - tracked for _forget()
+
+    def _on_fallback() -> None:
+        if isValid(group):
+            try:
+                group.stop()
+            except RuntimeError:
+                pass
+        _apply_final()
+
+    fallback.timeout.connect(_on_fallback)
+    _track(group, widget, _apply_final)
+    group.start(QParallelAnimationGroup.DeletionPolicy.DeleteWhenStopped)
     fallback.start(duration_ms + 150)
 
 
@@ -181,19 +202,21 @@ def fade_in(widget: QWidget, duration_ms: int = DEFAULT_DURATION_MS) -> None:
             return
         finished = True
         # Never leave a partially transparent effect on a content pane.
-        effect.setOpacity(1.0)
-        widget.setGraphicsEffect(None)
+        if isValid(effect):
+            effect.setOpacity(1.0)
+        if isValid(widget):
+            widget.setGraphicsEffect(None)
 
     animation = QPropertyAnimation(effect, b"opacity", widget)
     animation.setDuration(duration_ms)
     animation.setEasingCurve(QEasingCurve.Type.OutCubic)
     animation.setEndValue(1.0)
-    _track(animation, widget, _cleanup)
-    animation.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
-
     fallback = QTimer(widget)
     fallback.setSingleShot(True)
+    animation._fallback_timer = fallback  # noqa: SLF001 - tracked for _forget()
     fallback.timeout.connect(_cleanup)
+    _track(animation, widget, _cleanup)
+    animation.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
     fallback.start(duration_ms + 150)
 
 
