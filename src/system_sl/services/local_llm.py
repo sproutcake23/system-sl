@@ -59,8 +59,17 @@ def ensure_llama_server(progress_cb=None, cancel_event=None) -> str:
         return found
     from system_sl.services import llama_server_installer
 
+    def _dl_progress(done: int, total: int | None) -> None:
+        if progress_cb is None:
+            return
+        try:
+            detail = f" ({done // (1024 * 1024)} / {total // (1024 * 1024)} MB)" if total else ""
+            progress_cb(f"Downloading llama-server{detail}…")
+        except Exception:
+            logger.debug("llama-server progress callback failed", exc_info=True)
+
     return llama_server_installer.ensure_installed(
-        progress_cb=progress_cb, cancel_event=cancel_event
+        progress_cb=_dl_progress, cancel_event=cancel_event
     )
 
 

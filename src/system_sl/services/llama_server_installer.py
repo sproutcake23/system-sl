@@ -153,7 +153,9 @@ def _safe_target(root: Path, member_name: str) -> Path:
 def _extract_archive(archive: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     root = dest.resolve()
-    if archive.suffix == ".zip":
+    # ensure_installed() extracts the in-progress download, named "<file>.part".
+    name = archive.name.removesuffix(".part")
+    if name.endswith(".zip"):
         with zipfile.ZipFile(archive) as zf:
             for member in zf.infolist():
                 target = _safe_target(root, member.filename)
@@ -164,7 +166,7 @@ def _extract_archive(archive: Path, dest: Path) -> None:
                 with zf.open(member) as src, open(target, "wb") as out:
                     shutil.copyfileobj(src, out)
         return
-    if archive.name.endswith(".tar.gz") or archive.name.endswith(".tgz"):
+    if name.endswith(".tar.gz") or name.endswith(".tgz"):
         with tarfile.open(archive, "r:gz") as tf:
             for member in tf.getmembers():
                 target = _safe_target(root, member.name)

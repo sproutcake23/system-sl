@@ -109,6 +109,46 @@ def test_service_without_config_is_unavailable(app):
         LocalModelService().resolve_endpoint()
 
 
+def test_extract_archive_accepts_part_suffix(tmp_path):
+    """ensure_installed() extracts the in-progress "<file>.part" download."""
+    import tarfile
+
+    from system_sl.services import llama_server_installer
+
+    inner = tmp_path / "llama-server"
+    inner.write_bytes(b"#!/bin/sh\n")
+    archive = tmp_path / "llama-bin-ubuntu-x64.tar.gz.part"  # as named during download
+    with tarfile.open(archive, "w:gz") as tf:
+        tf.add(inner, arcname="llama-server")
+
+    dest = tmp_path / "out"
+    llama_server_installer._extract_archive(archive, dest)
+    assert (dest / "llama-server").read_bytes() == b"#!/bin/sh\n"
+
+
+def test_ensure_llama_server_adapts_progress_callback(monkeypatch):
+    """The dialog passes a one-arg (message) callback; the installer reports (done, total)."""
+    from system_sl.services import llama_server_installer, local_llm
+
+    monkeypatch.setattr(local_llm, "find_llama_server", lambda: None)
+    captured = {}
+
+    def fake_ensure_installed(*, progress_cb=None, cancel_event=None, manifest=None):
+        captured["cb"] = progress_cb
+        if progress_cb:
+            progress_cb(2 * 1024 * 1024, 4 * 1024 * 1024)  # bytes-style, as download() does
+        return "/fake/llama-server"
+
+    monkeypatch.setattr(
+        llama_server_installer, "ensure_installed", fake_ensure_installed
+    )
+
+    messages = []
+    url = local_llm.ensure_llama_server(progress_cb=messages.append)
+    assert url == "/fake/llama-server"
+    assert messages == ["Downloading llama-server (2 / 4 MB)…"]
+
+
 def test_pinned_manifests():
     from system_sl.services import llama_server_installer, model_installer
 
