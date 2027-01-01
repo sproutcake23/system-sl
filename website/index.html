@@ -433,7 +433,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
    <a class="btn ghost" href="#tour">See it in action ↓</a>
   </div>
  </div>
- <div class="win"><img src="main.gif" data-dark="main.gif" data-light="main-light.gif" width="720" height="466" alt="The System main window"></div>
+ <div class="win"><img src="main.gif" width="720" height="466" alt="The System main window"></div>
 </div></header>
 
 <section class="say" id="say">A to-do list waits for you. The System tells you what comes next, reminds you when you drift, talks it through with you — and keeps your data yours.</section>
@@ -453,7 +453,7 @@ footer{padding:44px 5vw 30px;color:var(--mute);font-size:.85rem;border-top:1px s
   <article class="step"><h2>Hard to ignore.</h2><p>Styled desktop reminders with your own sounds, plus an hourly nudge you can switch off.</p></article>
   <article class="step"><h2>Yours to tune.</h2><p>Light, dark or colors drawn from your wallpaper. Pick Gemini, Ollama, LM Studio and more.</p></article>
  </div>
- <div class="screen"><img src="tasks.gif" data-dark="tasks.gif" data-light="tasks-light.gif" width="720" height="394" loading="lazy" alt="Task manager"><img src="chat.gif" data-dark="chat.gif" data-light="chat-light.gif" width="720" height="466" loading="lazy" alt="Chat with the System"><img src="notification.gif" data-dark="notification.gif" data-light="notification-light.gif" data-dark-h="450" data-light-h="458" width="720" height="450" loading="lazy" alt="Reminder popup"><img src="settings.gif" data-dark="settings.gif" data-light="settings-light.gif" width="720" height="526" loading="lazy" alt="Settings"></div>
+ <div class="screen"><img src="tasks.gif" width="720" height="394" loading="lazy" alt="Task manager"><img src="chat.gif" width="720" height="466" loading="lazy" alt="Chat with the System"><img src="notification.gif" width="720" height="458" loading="lazy" alt="Reminder popup"><img src="settings.gif" width="720" height="526" loading="lazy" alt="Settings"></div>
 </section>
 
 <section class="engine" id="priority">
@@ -809,15 +809,6 @@ function pickDyn(avoid){
  const pool=DYNAMIC_PALETTES.filter(p=>p.id!==avoid);
  return pool[Math.floor(Math.random()*pool.length)]||DYNAMIC_PALETTES[0];
 }
-function syncDemoGifs(name){
- const light=name==='porcelain';
- $$('img[data-light]').forEach(img=>{
-  const src=light?img.dataset.light:img.dataset.dark;
-  if(img.getAttribute('src')!==src)img.setAttribute('src',src);
-  const h=light?img.dataset.lightH:img.dataset.darkH;
-  if(h)img.setAttribute('height',h);
- });
-}
 function applyTheme(name,save,restore){
  const valid=themeBtns.some(b=>b.dataset.theme===name);
  if(!valid)name='system';
@@ -832,7 +823,6 @@ function applyTheme(name,save,restore){
   html.removeAttribute('data-dyn');
  }
  const mt=$('meta[name="theme-color"]');if(mt)mt.setAttribute('content',bg);
- syncDemoGifs(name);
  if(save){try{localStorage.setItem('sl-theme',name)}catch(e){}}
 }
 let savedTheme=null,savedDyn=null;try{savedTheme=localStorage.getItem('sl-theme');savedDyn=localStorage.getItem(DYN_KEY)}catch(e){}
