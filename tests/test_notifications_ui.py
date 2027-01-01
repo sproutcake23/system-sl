@@ -30,15 +30,21 @@ def test_notification_is_the_centred_window_with_a_dismiss_button():
     window = notifications_ui.SystemNotification()
     window.display_message(["First task", "Second task"])
 
-    # Small compact centered card (not the old 800x500 giant panel).
-    assert window.width() == 360
-    assert window.height() <= 360
+    # Wide mock-up style card, capped to the host/screen bounds.
+    assert window.width() == 760
+    assert window.height() <= notifications_ui._MAX_CARD_HEIGHT
     assert window.header_text.text() == "NOTIFICATION"
     assert window.hint_label.text() == (
-        "Select a task, then press C to complete it, or snooze it below"
+        "Select a task, then press C to mark it completed"
     )
     assert window.dismiss_btn.text() == "DISMISS"
     assert window.dismiss_btn.isVisible()
+    # DISMISS sits at the bottom now, not in the centred header box;
+    # the snooze actions remain available underneath it.
+    assert not window.header_frame.isAncestorOf(window.dismiss_btn)
+    assert window.snooze_1h_btn.isVisible()
+    assert window.snooze_tomorrow_btn.isVisible()
+    assert window.mute_btn.isVisible()
     # It stays open until dismissed: no auto-dismiss timer.
     assert not hasattr(window, "_auto_dismiss")
 
@@ -255,3 +261,75 @@ def test_background_worker_passes_enriched_ranked_tasks_and_meta(monkeypatch):
         "urgency_weight": 0.4,
         "low_energy": False,
     }
+
+
+def test_notification_width_capped_on_narrow_host():
+    from PySide6.QtWidgets import QWidget
+
+    app = QApplication.instance() or QApplication([])
+    notifications_ui.play_sound = lambda *a, **k: None
+    notifications_ui.get_current_sound = lambda *a, **k: "dummy.wav"
+
+    host = QWidget()
+    host.resize(400, 700)
+    host.show()
+    app.processEvents()
+    window = notifications_ui.SystemNotification(host=host)
+    window.display_message([{"id": "a1", "title": "In-app task"}])
+    # 400px host minus the centring margins; never the full 560px card.
+    assert window.width() < 400
+    assert window.width() == window._target_width(host.rect())
+    expected = notifications_ui.compute_center_position(
+        window.width(), window.height(), host.rect()
+    )
+    assert window.pos() == expected
+    window.close()
+    host.close()
+    app.processEvents()
+
+
+def test_notification_card_shows_four_chips_and_rank():
+    app = QApplication.instance() or QApplication([])
+    notifications_ui.play_sound = lambda *a, **k: None
+    notifications_ui.get_current_sound = lambda *a, **k: "dummy.wav"
+
+    window = notifications_ui.SystemNotification()
+    window.display_message(
+        [
+            {
+                "id": "t3",
+                "title": "Build autonomous research agent prototype for resume",
+                "rank": 3,
+                "quadrant": "Q2",
+                "importance": 0.9,
+                "urgency": 0.2,
+                "stalled_boost_applied": True,
+                "deadline": "2027-01-04",
+                "goal_name": "Autonomous Research Agent",
+                "goal_source": "auto",
+                "cognitive_weight": "heavy",
+            }
+        ],
+        context={
+            "context": "pressure",
+            "importance_weight": 0.35,
+            "urgency_weight": 0.65,
+            "low_energy": False,
+        },
+    )
+    row = window.task_rows[0]
+    assert row.rank_label.text() == "#3"
+    assert row.quad_label.text() == "PLAN AHEAD"
+    chip_texts = [chip.text() for chip, _kind in row.badge_labels]
+    # Goal, STALLED, deadline and weight all fit on the meta row.
+    assert len(chip_texts) == 4
+    assert "01-04" in chip_texts
+    assert "STALLED" in chip_texts
+    assert "H" in chip_texts
+    # Selecting the card restyles it (brighter tint) without losing chips.
+    row.click()
+    app.processEvents()
+    assert "QFrame#notifTaskCard" in row.card_widget.styleSheet()
+    assert "border-left: 3px" in row.card_widget.styleSheet()
+    window.close()
+    app.processEvents()
