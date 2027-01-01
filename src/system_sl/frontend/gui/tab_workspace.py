@@ -93,21 +93,20 @@ class _TabCloseButton(QToolButton):
 
 
 class TabBar(QTabBar):
-    """Tab bar with an inline "+" button, permanent Agent toggle, and drag-to-detach support.
+    """Tab bar with permanent Agent toggle and drag-to-detach support.
 
-    QTabWidget has no API for placing a widget between tabs, so the buttons are
-    painted directly into the bar just after the last tab. Dragging a tab
+    QTabWidget has no API for placing a widget between tabs, so the Agent button
+    is painted directly into the bar just after the last tab. Dragging a tab
     within the strip still reorders it; dragging it out of the strip requests
-    a separate window instead.
+    a separate window instead. The "+" button has been removed (new Agent tabs
+    are created via the dock only).
     """
 
-    addRequested = Signal()
     tabDetachRequested = Signal(int)
     agentToggled = Signal(bool)
 
-    _ADD_WIDTH = 22
-    _ADD_MARGIN = 6
-    _AGENT_BTN_WIDTH = 80
+    _AGENT_BTN_WIDTH = 100
+    _AGENT_BTN_MARGIN = 8
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -118,99 +117,57 @@ class TabBar(QTabBar):
         self._drag_index = -1
         self._drag_origin: Optional[QPoint] = None
         self._detaching = False
-        self._hover_add = False
         self._hover_agent = False
         self._agent_visible = True
 
     def tabSizeHint(self, index: int) -> QSize:
         size = super().tabSizeHint(index)
         if index == self.count() - 1:
-            # Reserve room for the painted "+" button and Agent button after the last tab.
-            size.setWidth(size.width() + self._ADD_WIDTH + self._AGENT_BTN_WIDTH + 2 * self._ADD_MARGIN)
+            # Reserve room for the painted Agent button after the last tab.
+            size.setWidth(size.width() + self._AGENT_BTN_WIDTH + 2 * self._AGENT_BTN_MARGIN)
         return size
 
-    def _add_rect(self) -> QRect:
-        x = self.tabRect(self.count() - 1).right() + self._ADD_MARGIN if self.count() else self._ADD_MARGIN
-        height = min(self._ADD_WIDTH, self.height() - 4)
-        if height <= 0:
-            return QRect()
-        return QRect(x, (self.height() - height) // 2, self._ADD_WIDTH, height)
-
     def _agent_rect(self) -> QRect:
-        add_rect = self._add_rect()
-        x = add_rect.right() + self._ADD_MARGIN
-        height = min(self._ADD_WIDTH, self.height() - 4)
+        x = self.tabRect(self.count() - 1).right() + self._AGENT_BTN_MARGIN if self.count() else self._AGENT_BTN_MARGIN
+        height = min(28, self.height() - 4)
         if height <= 0:
             return QRect()
         return QRect(x, (self.height() - height) // 2, self._AGENT_BTN_WIDTH, height)
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
-        rect = self._add_rect()
-        if rect.isEmpty():
+        agent_rect = self._agent_rect()
+        if agent_rect.isEmpty():
             return
         tokens = get_current_theme_tokens()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # Draw "+" button
-        background = tokens.get(
-            "sys_color_primary_soft" if self._hover_add else "sys_color_surface",
-            "#5b9bf8" if self._hover_add else "#0c0e12",
+        # Draw Agent toggle button
+        bg_color = tokens.get(
+            "sys_color_primary_soft" if self._hover_agent else "sys_color_surface",
+            "#5b9bf8" if self._hover_agent else "#0c0e12",
         )
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(background))
-        painter.drawRoundedRect(self._add_rect(), 8, 8)
+        painter.setBrush(QColor(bg_color))
+        painter.drawRoundedRect(agent_rect, 8, 8)
         painter.setPen(
             QPen(
                 QColor(
                     tokens.get(
-                        "sys_color_text_highlight" if self._hover_add else "sys_color_text_muted",
-                        "#8db8fb" if self._hover_add else "#687385",
+                        "sys_color_text_highlight" if self._hover_agent else "sys_color_text_main",
+                        "#ffffff" if self._hover_agent else "#eaf7f7",
                     )
                 )
             )
         )
-        center = self._add_rect().center()
-        arm = 5
-        painter.drawLine(
-            QPoint(center.x() - arm, center.y()), QPoint(center.x() + arm, center.y())
-        )
-        painter.drawLine(
-            QPoint(center.x(), center.y() - arm), QPoint(center.x(), center.y() + arm)
-        )
-
-        # Draw Agent toggle button
-        agent_rect = self._agent_rect()
-        if not agent_rect.isEmpty():
-            bg_color = tokens.get(
-                "sys_color_primary_soft" if self._hover_agent else "sys_color_surface",
-                "#5b9bf8" if self._hover_agent else "#0c0e12",
-            )
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(bg_color))
-            painter.drawRoundedRect(agent_rect, 8, 8)
-            painter.setPen(
-                QPen(
-                    QColor(
-                        tokens.get(
-                            "sys_color_text_highlight" if self._hover_agent else "sys_color_text_main",
-                            "#ffffff" if self._hover_agent else "#eaf7f7",
-                        )
-                    )
-                )
-            )
-            text = "Hide Agent" if self._agent_visible else "Show Agent"
-            painter.drawText(agent_rect, Qt.AlignmentFlag.AlignCenter, text)
+        # Inverted label fix: "Hide Agent" when dock IS visible (open), "Show Agent" when dock IS hidden (closed)
+        text = "Hide Agent" if self._agent_visible else "Show Agent"
+        painter.drawText(agent_rect, Qt.AlignmentFlag.AlignCenter, text)
 
         painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self._add_rect().contains(
-            event.position().toPoint()
-        ):
-            self.addRequested.emit()
-            return
         if event.button() == Qt.MouseButton.LeftButton and self._agent_rect().contains(
             event.position().toPoint()
         ):
@@ -228,12 +185,6 @@ class TabBar(QTabBar):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        add_rect = self._add_rect()
-        hovered = add_rect.contains(event.position().toPoint())
-        if hovered != self._hover_add:
-            self._hover_add = hovered
-            self.update(add_rect)
-
         agent_rect = self._agent_rect()
         agent_hovered = agent_rect.contains(event.position().toPoint())
         if agent_hovered != self._hover_agent:
@@ -268,9 +219,6 @@ class TabBar(QTabBar):
         super().mouseReleaseEvent(event)
 
     def leaveEvent(self, event) -> None:
-        if self._hover_add:
-            self._hover_add = False
-            self.update(self._add_rect())
         if self._hover_agent:
             self._hover_agent = False
             self.update(self._agent_rect())
@@ -417,7 +365,6 @@ class TabWorkspace(QWidget):
         self.tabs.currentChanged.connect(self._on_current_changed)
 
         bar = self._tab_bar
-        bar.addRequested.connect(self.new_agent_tab)
         bar.tabDetachRequested.connect(self.detach_tab)
         bar.tabMoved.connect(lambda *_: self.save_session())
         bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -894,7 +841,6 @@ class TabWorkspace(QWidget):
         """Build the right-click menu; kept separate so it can be inspected."""
         index = self._tab_bar.tabAt(position)
         menu = QMenu(self)
-        menu.addAction(get_icon("add"), "New Agent Tab\tCtrl+T", self.new_agent_tab)
         if index >= 0:
             menu.addAction(
                 "Open in New Window", lambda: self.detach_tab(index)
