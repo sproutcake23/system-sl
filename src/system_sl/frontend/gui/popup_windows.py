@@ -1056,12 +1056,12 @@ class _MatrixContainer(QWidget):
         return None
 
     def relayout(self, active_quadrants: list[str], style: str = "side_by_side") -> None:
-        """Rebuild the grid based on which quadrants have tasks.
+        """Keep all four quadrants visible in a fixed 2×2 grid.
 
-        * 0 or 1 active → full width
-        * 2 active → side by side (or top/below for Q1+Q4 when style says so)
-        * 3 active → two on top, one spanning full width below
-        * 4 active → 2×2 grid with theme-colored cross lines
+        The grid never collapses, resizes, or reorders based on which
+        quadrants have tasks; empty panels stay in place so the matrix does
+        not shift under the user. ``active_quadrants`` and ``style`` are kept
+        for call-site compatibility and ignored.
         """
         # Clear existing placements.
         while self._layout.count():
@@ -1069,53 +1069,17 @@ class _MatrixContainer(QWidget):
             if child.widget() is not None:
                 child.widget().setParent(None)
 
-        # Hide all panels first.
         for panel in self._panels.values():
             panel.hide()
-
-        active = [q for q in _QUADRANT_ORDER if q in active_quadrants]
-        n = len(active)
-
-        if n == 0:
-            return
 
         # Every quadrant card paints its own soft accent border & tint.
         tokens = get_current_theme_tokens()
         for panel in self._panels.values():
             panel.refresh_theme(tokens)
 
-        if n == 1:
-            panel = self._panels[active[0]]
-            panel.show()
-            self._layout.addWidget(panel, 0, 0, 1, 1)
-            self._layout.setColumnStretch(0, 1)
-            self._layout.setRowStretch(0, 1)
-            return
-
-        if n == 2:
-            q1, q2 = active
-            if set(active) == {"Q1", "Q4"} and style == "top_below":
-                self._place_top_below(q1, q2)
-            else:
-                self._place_side_by_side(q1, q2)
-            return
-
-        if n == 3:
-            top = active[:2]
-            bottom = active[2]
-            self._place_side_by_side(top[0], top[1], row=0)
-            panel = self._panels[bottom]
-            panel.show()
-            self._layout.addWidget(panel, 1, 0, 1, 2)
-            self._layout.setColumnStretch(0, 1)
-            self._layout.setColumnStretch(1, 1)
-            self._layout.setRowStretch(0, 1)
-            self._layout.setRowStretch(1, 1)
-            return
-
-        # n == 4: 2×2 grid with cross lines.
-        self._place_side_by_side(active[0], active[1], row=0)
-        self._place_side_by_side(active[2], active[3], row=1)
+        # Fixed 2×2 grid: Q1 top-left, Q2 top-right, Q3 bottom-left, Q4 bottom-right.
+        self._place_side_by_side(_QUADRANT_ORDER[0], _QUADRANT_ORDER[1], row=0)
+        self._place_side_by_side(_QUADRANT_ORDER[2], _QUADRANT_ORDER[3], row=1)
         self._layout.setColumnStretch(0, 1)
         self._layout.setColumnStretch(1, 1)
         self._layout.setRowStretch(0, 1)

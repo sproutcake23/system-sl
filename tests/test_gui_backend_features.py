@@ -439,3 +439,39 @@ def test_live_weighted_axes_subtitles_sorting_and_mode_banner(gui_env):
     window.shutdown(timeout_ms=2000)
     window.close()
     window.deleteLater()
+
+
+def test_matrix_always_shows_all_four_quadrants_in_fixed_grid(gui_env):
+    from system_sl.frontend.gui.popup_windows import _MatrixContainer
+
+    matrix = _MatrixContainer()
+    matrix.show()
+    QApplication.processEvents()
+
+    # Even with only one quadrant active (or none), all four panels stay
+    # visible in the same 2x2 positions; layout style preferences cannot
+    # collapse or reflow the matrix.
+    for active, style in (
+        ([], "side_by_side"),
+        (["Q1"], "side_by_side"),
+        (["Q1", "Q4"], "top_below"),
+        (["Q2", "Q3", "Q4"], "side_by_side"),
+    ):
+        matrix.relayout(active, style=style)
+        QApplication.processEvents()
+        for q in ("Q1", "Q2", "Q3", "Q4"):
+            panel = matrix.panels()[q]
+            assert not panel.isHidden()
+            idx = matrix._layout.indexOf(panel)
+            assert idx >= 0
+            row, col, _rows, _cols = matrix._layout.getItemPosition(idx)
+            expected = {
+                "Q1": (0, 0),
+                "Q2": (0, 1),
+                "Q3": (1, 0),
+                "Q4": (1, 1),
+            }[q]
+            assert (row, col) == expected
+
+    matrix.close()
+    matrix.deleteLater()
