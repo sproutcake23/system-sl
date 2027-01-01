@@ -448,7 +448,7 @@ class MainWindow(QMainWindow):
         self.theme_quick_btn.setIcon(get_icon("theme"))
         self.theme_quick_btn.setFixedHeight(SIDEBAR_BUTTON_SIZE)
         self.theme_quick_btn.setCursor(Qt.PointingHandCursor)
-        self.theme_quick_btn.setToolTip("Cycle theme: System / Light / Dark / Dynamic")
+        self.theme_quick_btn.setToolTip("Cycle theme: Default / Light / Dark / Dynamic")
         self.theme_quick_btn.setAccessibleName("Cycle theme mode")
         self.theme_quick_btn.clicked.connect(self._cycle_theme_mode)
         self._sidebar_labels[self.theme_quick_btn] = "Theme"
@@ -664,6 +664,11 @@ class MainWindow(QMainWindow):
             except Exception:
                 return ws
 
+        def _notification_page():
+            pane = _page(SETTINGS)
+            page = getattr(pane, "notification_page", None)
+            return page or pane
+
         return [
             TourStep(
                 "Welcome to THE SYSTEM",
@@ -693,53 +698,65 @@ class MainWindow(QMainWindow):
             ),
             TourStep(
                 "Tasks & the Eisenhower matrix",
-                "Your quests, ranked into DO NOW / PLAN / URGENT / BACKLOG. "
-                "Drag a task to another quadrant to pin it there (right-"
-                "click resets it to automatic). The [edit] button opens each "
-                "task's persistent notepad, and Edit sets its deadline and "
-                "a custom remind time. Empty quadrants hide themselves.",
+                "Your quests are ranked into DO NOW / PLAN AHEAD / "
+                "URGENT · LOW IMPACT / BACKLOG; empty quadrants hide "
+                "themselves. Add a task below with a title, optional "
+                "description, weight, goal and deadline. Select a task and "
+                "press C to complete, R to remove, or E (or double-click) "
+                "to edit it; right-click converts it into a goal, and "
+                "Suggested shows matches waiting for review.",
                 lambda: getattr(_page(TASKS), "matrix", None) or _page(TASKS),
                 navigate=lambda: ws.open_or_focus(TASKS),
             ),
             TourStep(
                 "Goals",
                 "Atomic goals with impact 1–5. Tasks auto-link to goals by "
-                "meaning; stalled goals remind you at startup. Each goal "
-                "has its own [notepad] too, and Snooze silences a goal's "
-                "reminders for a few days.",
+                "meaning, and suggested matches wait for your review. Add "
+                "a goal here; stalled or neglected goals remind you at "
+                "startup. Snooze / Unsnooze silences a goal's reminders "
+                "for 3, 7 or 14 days (or clears the snooze), and Linked "
+                "Tasks shows its tasks.",
                 lambda: getattr(_page(GOALS), "goals_table", None) or _page(GOALS),
                 navigate=lambda: ws.open_or_focus(GOALS),
             ),
             TourStep(
                 "Daily Intel",
                 "A personalized daily briefing from trusted feeds, ranked "
-                "by your goals and topics — what happened, why it matters, "
-                "what to learn, and a possible action, all cached offline.",
+                "by your goals and topics. Toggle the Your topics pills or "
+                "open Sources & Topics; each story explains what happened, "
+                "why it matters, what to learn and a possible action, "
+                "cached for offline reading.",
                 lambda: _page(INTEL),
                 navigate=lambda: ws.open_or_focus(INTEL),
             ),
             TourStep(
                 "Activity",
-                "Where your time actually went: local window/Focus tracking "
-                "summarized by day. Nothing here ever leaves this machine.",
+                "Where your time actually went: local ActivityWatch "
+                "tracking summarized by day with apps, focus time and "
+                "window titles. Nothing here ever leaves this machine.",
                 lambda: _page(ACTIVITY),
                 navigate=lambda: ws.open_or_focus(ACTIVITY),
             ),
             TourStep(
                 "Settings",
-                "Everything configurable lives here: LLM provider and keys, "
-                "web search, the knowledge folder (visited-link notes and "
-                "daily chat summaries), notifications, themes, and more.",
+                "Everything configurable lives here in tabs: General "
+                "(ActivityWatch, web search, knowledge folder, themes), "
+                "LLM provider and keys, Goals scoring, Knowledge, Local "
+                "Model, Notifications, and News preferences.",
                 lambda: _page(SETTINGS),
                 navigate=lambda: self.open_settings(),
             ),
             TourStep(
-                "Reminders, quietly",
-                "At login a reminder popup appears silently (no sound); "
-                "after that it re-checks on your chosen interval (default "
-                "1 hour). Snooze any task right from the popup — 1 hour, "
-                "until tomorrow, or mute it for good.",
-                lambda: self.settings_button,
+                "Task reminders & sounds",
+                "The Notifications tab controls reminders: turn popups on "
+                "or off, set the interval (default 1 hour), choose or add "
+                "a custom sound, and preview them with Test Sound / Test "
+                "Notification. At login the popup appears silently; later "
+                "reminders play your sound. In a popup, select a task and "
+                "press C to complete it, or Snooze 1h / Snooze Tomorrow / "
+                "Mute Task. Login autostart is separate from reminders.",
+                _notification_page,
+                navigate=lambda: self.open_settings(SettingsPane.NOTIFICATION_TAB),
             ),
         ]
 
@@ -1308,15 +1325,15 @@ class MainWindow(QMainWindow):
             self._set_searxng_status_text(f"Checking SearXNG at {ws_url}...")
             self._start_searxng_status_probe(ws_url)
 
-        # Theme picker: System, Light, Dark or Dynamic.
+        # Theme picker: Default, Light, Dark or Dynamic.
         self.theme_combo = QComboBox()
         self.theme_combo.setMinimumWidth(170)
         self.theme_combo.setCursor(Qt.PointingHandCursor)
         for mode in THEME_MODES:
             self.theme_combo.addItem(THEME_MODE_LABELS[mode], mode)
         self.theme_combo.setToolTip(
-            "System follows your operating system's light/dark setting.\n"
-            "Dark is a darker, near-black palette.\n"
+            "Default is the built-in ember & steel dark palette.\n"
+            "Dark is a softer charcoal palette.\n"
             "Dynamic derives the palette from your wallpaper with wallust."
         )
         current_mode = self.theme_manager.mode
@@ -2020,6 +2037,16 @@ class MainWindow(QMainWindow):
 
         for button, label in self._sidebar_labels.items():
             self._set_sidebar_button_label(button, label)
+        # Collapsed rail is icon-only: centre each icon instead of keeping the
+        # left-aligned text padding, otherwise icons sit left of the card centre.
+        for widget in (*self._sidebar_labels, self.sidebar_toggle):
+            widget.setProperty("railCollapsed", collapsed)
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+        self._sidebar_layout.setAlignment(
+            self.sidebar_toggle,
+            Qt.AlignmentFlag.AlignHCenter if collapsed else Qt.AlignmentFlag.AlignLeft,
+        )
 
         from system_sl.frontend.gui.motion import motion_enabled
 
@@ -2100,27 +2127,47 @@ class MainWindow(QMainWindow):
         painter.end()
         return pixmap
 
+    def _refresh_theme_target(self, target, tokens: dict) -> None:
+        """Apply page-local theme styles, repolish and repaint, without aborting.
+
+        A widget-specific failure used to stop the whole page loop, leaving
+        later pages (notably Tasks) with the previous theme's inline QSS even
+        though the app-wide stylesheet had already changed.
+        """
+        if target is None:
+            return
+        try:
+            if hasattr(target, "refresh_theme"):
+                target.refresh_theme(tokens)
+            if isinstance(target, QWidget):
+                style = target.style()
+                if style is not None:
+                    for widget in (target, *target.findChildren(QWidget)):
+                        if widget.styleSheet():
+                            style.unpolish(widget)
+                            style.polish(widget)
+                        widget.update()
+                else:
+                    target.update()
+        except Exception:
+            logger.exception("Could not refresh theme for %s", type(target).__name__)
+
     def _on_theme_changed(self, tokens: dict) -> None:
         """Recolour the backdrop, tray and every open tab page on palette change."""
-        canvas = self.centralWidget()
-        if canvas is not None and hasattr(canvas, "refresh_theme"):
-            canvas.refresh_theme(tokens)
+        self._refresh_theme_target(self.centralWidget(), tokens)
         if self.tray_icon is not None:
-            self.tray_icon.setIcon(QIcon(self._tray_pixmap(tokens)))
-        overlay = getattr(self, "_corner_overlay", None)
-        if overlay is not None:
-            overlay.refresh_theme(tokens)
-        if self.notifier_view is not None and hasattr(self.notifier_view, "refresh_theme"):
-            self.notifier_view.refresh_theme(tokens)
+            try:
+                self.tray_icon.setIcon(QIcon(self._tray_pixmap(tokens)))
+            except Exception:
+                logger.exception("Could not refresh the tray icon")
+        self._refresh_theme_target(getattr(self, "_corner_overlay", None), tokens)
+        self._refresh_theme_target(self.notifier_view, tokens)
         pages = getattr(self, "tab_workspace", None)
-        if pages is None:
-            return
-        for page in pages.all_pages():
-            if hasattr(page, "refresh_theme"):
-                page.refresh_theme(tokens)
-        dock_panel = getattr(self, "agent_dock_panel", None)
-        if dock_panel is not None:
-            dock_panel.refresh_theme(tokens)
+        if pages is not None:
+            for page in pages.all_pages():
+                self._refresh_theme_target(page, tokens)
+        self._refresh_theme_target(getattr(self, "agent_dock_panel", None), tokens)
+        self.update()
 
     def _on_theme_status(self, message: str) -> None:
         self._theme_status_text = message

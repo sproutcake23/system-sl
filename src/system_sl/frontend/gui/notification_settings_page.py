@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -27,6 +28,7 @@ from system_sl.utils.notification_settings import (
     MAX_INTERVAL_MINUTES,
 )
 from system_sl.utils.audio_manager import (
+    SOUND_EXTENSIONS,
     get_current_sound,
     list_available_sounds,
     set_sound_setting,
@@ -51,6 +53,7 @@ class NotificationSettingsPage(QWidget):
 
         # Reminders group
         reminders_group = QGroupBox(tr("Task Reminders"))
+        self.reminders_group = reminders_group
         reminders_layout = QFormLayout(reminders_group)
         reminders_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         reminders_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
@@ -81,6 +84,7 @@ class NotificationSettingsPage(QWidget):
 
         # Sound group
         sound_group = QGroupBox(tr("Notification Sound"))
+        self.sound_group = sound_group
         sound_layout = QFormLayout(sound_group)
         sound_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
@@ -88,6 +92,19 @@ class NotificationSettingsPage(QWidget):
         self.sound_combo.setMinimumWidth(200)
         self._populate_sounds()
         sound_layout.addRow(tr("Sound:"), self.sound_combo)
+
+        self.add_sound_btn = QPushButton(tr("Add Custom Sound…"))
+        self.add_sound_btn.setIcon(get_icon("add"))
+        self.add_sound_btn.setToolTip(
+            tr("Pick an audio file to use as a notification sound")
+        )
+        self.add_sound_btn.clicked.connect(self._add_custom_sound)
+        sound_layout.addRow("", self.add_sound_btn)
+
+        self.sound_error_label = QLabel("")
+        self.sound_error_label.setWordWrap(True)
+        self.sound_error_label.setVisible(False)
+        sound_layout.addRow("", self.sound_error_label)
 
         self.test_sound_btn = QPushButton(tr("Test Sound"))
         self.test_sound_btn.setIcon(get_icon("sound"))
@@ -148,13 +165,49 @@ class NotificationSettingsPage(QWidget):
     def _populate_sounds(self):
         sounds = list_available_sounds()
         current = get_current_sound()
-        for sound in sounds:
-            # sound is a full path; show just the filename
-            display = os.path.basename(sound)
-            self.sound_combo.addItem(display, sound)
-        idx = self.sound_combo.findData(current)
-        if idx >= 0:
-            self.sound_combo.setCurrentIndex(idx)
+        self.sound_combo.blockSignals(True)
+        try:
+            self.sound_combo.clear()
+            for sound in sounds:
+                # sound is a full path; show just the filename
+                display = os.path.basename(sound)
+                self.sound_combo.addItem(display, sound)
+            idx = self.sound_combo.findData(current)
+            if idx >= 0:
+                self.sound_combo.setCurrentIndex(idx)
+        finally:
+            self.sound_combo.blockSignals(False)
+
+    def _show_sound_error(self, message: str) -> None:
+        self.sound_error_label.setText(message)
+        self.sound_error_label.setVisible(bool(message))
+
+    def _add_custom_sound(self):
+        filters = " ".join(f"*{ext}" for ext in SOUND_EXTENSIONS)
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("Choose a notification sound"),
+            os.path.expanduser("~"),
+            f"{tr('Audio files')} ({filters})",
+        )
+        if not path:
+            return
+        suffix = os.path.splitext(path)[1].lower()
+        if suffix not in SOUND_EXTENSIONS:
+            self._show_sound_error(
+                tr("Unsupported audio file. Choose one of: {formats}").format(
+                    formats=", ".join(SOUND_EXTENSIONS)
+                )
+            )
+            return
+        try:
+            set_sound_setting(path)
+        except (OSError, ValueError) as exc:
+            self._show_sound_error(tr("Could not add sound: {error}").format(error=exc))
+            return
+        self._show_sound_error("")
+        self._populate_sounds()
+        self.saved.emit()
 
     def _load_settings(self):
         self.enabled_check.setChecked(load_notifications_enabled())

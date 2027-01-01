@@ -28,9 +28,9 @@ from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.utils.audio_manager import get_current_sound, play_sound
 from system_sl.utils.i18n import tr
 from system_sl.utils.task_display import (
-    CONTEXT_COLORS,
     QUADRANT_DISPLAY,
     compact_task_badges,
+    context_color,
     format_context_banner,
     quadrant_accent,
     why_here_reason,
@@ -604,7 +604,10 @@ class SystemNotification(QWidget):
             )
             if sug_count:
                 banner += f"  ·  {sug_count} pending goal"
-            ctx_color = CONTEXT_COLORS.get(ctx_name, "#22c55e")
+            from PySide6.QtGui import QColor
+
+            bg = QColor(tokens.get("sys_color_background", "#0a0a0a"))
+            ctx_color = context_color(ctx_name, is_dark=bg.lightnessF() < 0.5)
             self.context_strip.setText(banner)
             self.context_strip.setStyleSheet(
                 f"font-size: 11px; font-weight: 600; color: {ctx_color};"

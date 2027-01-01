@@ -76,7 +76,9 @@ class _TabCloseButton(QToolButton):
         super().__init__()
         self.setObjectName("tabClose")
         self.setIcon(get_icon("close", size=12))
-        self.setFixedSize(16, 16)
+        # Wider than the glyph with right padding so the x sits a little left
+        # of the tab's right edge instead of hugging it.
+        self.setFixedSize(22, 16)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip("Close tab")
         self.setAccessibleName("Close tab")
@@ -149,6 +151,16 @@ class TabBar(QTabBar):
         self._drag_origin = None
         self._detaching = False
         super().mouseReleaseEvent(event)
+
+    def sizeHint(self) -> QSize:
+        """Never report a height smaller than the enforced minimum.
+
+        ``QTabWidget`` lays out the page pane from the bar's ``sizeHint()``;
+        if the bar's ``minimumHeight`` is larger (the 36px corner row), the
+        pane would otherwise start above the bar and paint over its bottom.
+        """
+        hint = super().sizeHint()
+        return QSize(hint.width(), max(hint.height(), self.minimumHeight()))
 
 
 class DetachedTabWindow(QWidget):

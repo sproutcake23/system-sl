@@ -78,7 +78,14 @@ def test_sound_selection_persists_for_both_test_paths(qapp, tmp_path, monkeypatc
     (sounds_dir / "death.mp3").write_bytes(b"death")
 
     page = NotificationSettingsPage()
-    assert page.sound_combo.count() == 2
+    # Bundled sounds stay available alongside user copies, deduplicated by
+    # filename so the user's version wins.
+    assert page.sound_combo.count() >= 2
+    names = [
+        os.path.basename(page.sound_combo.itemData(i))
+        for i in range(page.sound_combo.count())
+    ]
+    assert len(names) == len({name.casefold() for name in names})
     idx = page.sound_combo.findData(str(sounds_dir / "death.mp3"))
     assert idx >= 0
 
@@ -155,4 +162,175 @@ def test_intel_buttons_request_news_settings_tab(qapp):
     window.preferences_button.click()
     window.state_preferences_button.click()
     assert requested == [True, True]
+    window.deleteLater()
+
+
+def test_add_custom_sound_copies_selects_and_persists(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    from system_sl.frontend.gui import notification_settings_page as page_mod
+    from system_sl.utils.audio_manager import get_current_sound
+
+    page = page_mod.NotificationSettingsPage()
+    external = tmp_path / "downloads" / "my bell.ogg"
+    external.parent.mkdir()
+    external.write_bytes(b"custom bell")
+    monkeypatch.setattr(
+        page_mod.QFileDialog,
+        "getOpenFileName",
+        lambda *args, **kwargs: (str(external), "Audio files"),
+    )
+    saved: list[bool] = []
+    page.saved.connect(lambda: saved.append(True))
+
+    page.add_sound_btn.click()
+
+    copied = tmp_path / ".config" / "system-sl" / "sounds" / "my bell.ogg"
+    assert copied.read_bytes() == b"custom bell"
+    assert get_current_sound() == str(copied)
+    assert page.sound_combo.currentData() == str(copied)
+    assert page.sound_combo.currentText() == "my bell.ogg"
+    settings = json.loads(
+        (tmp_path / ".config" / "system-sl" / "settings.json").read_text()
+    )
+    assert settings["notification_sound"] == "my bell.ogg"
+    assert saved
+    page.deleteLater()
+
+
+def test_list_available_sounds_merges_user_and_bundled_without_duplicates(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    from system_sl.utils.audio_manager import list_available_sounds
+
+    sounds_dir = tmp_path / ".config" / "system-sl" / "sounds"
+    sounds_dir.mkdir(parents=True)
+    (sounds_dir / "custom.wav").write_bytes(b"custom")
+    (sounds_dir / "default.mp3").write_bytes(b"override")
+
+    sounds = list_available_sounds()
+    by_name: dict[str, list[str]] = {}
+    for path in sounds:
+        by_name.setdefault(os.path.basename(path).casefold(), []).append(path)
+    assert all(len(paths) == 1 for paths in by_name.values())
+    assert "custom.wav" in by_name
+    # User copy wins over the bundled default.mp3.
+    assert by_name["default.mp3"] == [str(sounds_dir / "default.mp3")]
+    # Bundled sounds remain available even when the user folder has files.
+    assert len(by_name) > 2
+
+
+def test_removed_sounds_are_deleted_and_selection_falls_back(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    from pathlib import Path
+
+    from system_sl.utils import audio_manager
+
+    sounds_dir = tmp_path / ".config" / "system-sl" / "sounds"
+    sounds_dir.mkdir(parents=True)
+    for name in sorted(audio_manager.REMOVED_SOUNDS):
+        (sounds_dir / name).write_bytes(b"obsolete")
+    settings_file = tmp_path / ".config" / "system-sl" / "settings.json"
+    settings_file.write_text(json.dumps({"notification_sound": "gtasa_notification.mp3"}))
+
+    audio_manager._cleanup_removed_sounds()
+
+    for name in audio_manager.REMOVED_SOUNDS:
+        assert not (sounds_dir / name).exists()
+        assert audio_manager._resolve_sound_path(name) is None
+        assert not (
+            Path(audio_manager.__file__).parent.parent / "assets" / "sounds" / name
+        ).exists()
+    settings = json.loads(settings_file.read_text())
+    assert settings["notification_sound"] == "default.mp3"
+
+
+def test_play_sound_routes_to_current_default_output(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    from system_sl.utils import audio_manager
+
+    class FakeAudioOutput:
+        def __init__(self):
+            self.devices = []
+
+        def setDevice(self, device):  # noqa: N802 - Qt naming
+            self.devices.append(device)
+
+    class FakePlayer:
+        def __init__(self):
+            self.sources = []
+            self.plays = 0
+
+        def setSource(self, source):  # noqa: N802 - Qt naming
+            self.sources.append(source)
+
+        def play(self):
+            self.plays += 1
+
+    class FakeMediaDevices:
+        current = object()
+
+        @staticmethod
+        def defaultAudioOutput():  # noqa: N802 - Qt naming
+            return FakeMediaDevices.current
+
+    output = FakeAudioOutput()
+    player = FakePlayer()
+    monkeypatch.setattr(audio_manager, "_initialized", True)
+    monkeypatch.setattr(audio_manager, "_player", player)
+    monkeypatch.setattr(audio_manager, "_audio_output", output)
+    monkeypatch.setattr(audio_manager, "QMediaDevices", FakeMediaDevices)
+
+    first = object()
+    second = object()
+    FakeMediaDevices.current = first
+    audio_manager.play_sound(str(tmp_path / "one.mp3"))
+    FakeMediaDevices.current = second
+    audio_manager.play_sound(str(tmp_path / "two.mp3"))
+
+    assert output.devices == [first, second]
+    assert player.plays == 2
+    assert len(player.sources) == 2
+
+
+def test_topic_chips_reflow_without_overlap(qapp):
+    from system_sl.frontend.gui.intel_window import DailyIntelWindow
+
+    window = DailyIntelWindow(_FakeIntelService())
+    window.resize(780, 620)
+    window.show()
+    qapp.processEvents()
+
+    def assert_clean_layout():
+        buttons = list(window._topic_buttons.values())
+        assert len(buttons) > 4
+        rects = [button.geometry() for button in buttons]
+        assert all(rect.width() > 0 and rect.height() > 0 for rect in rects)
+        for index, first in enumerate(rects):
+            for second in rects[index + 1:]:
+                assert not first.intersects(second), (first, second)
+            assert first.left() >= 0
+            assert first.right() <= window.topic_container.width()
+        # Every wrapped row starts at the same left edge and shares a height.
+        rows: dict[int, list[object]] = {}
+        for button in buttons:
+            rows.setdefault(button.geometry().top(), []).append(button)
+        assert len(rows) >= 2
+        assert {min(b.geometry().left() for b in row) for row in rows.values()} == {0}
+        heights = {b.geometry().height() for b in buttons}
+        assert len(heights) == 1
+        # The container grows to hold every wrapped row.
+        assert max(b.geometry().bottom() for b in buttons) < window.topic_container.height()
+
+    assert_clean_layout()
+    window.resize(360, 620)
+    qapp.processEvents()
+    assert_clean_layout()
+    window.shutdown()
     window.deleteLater()

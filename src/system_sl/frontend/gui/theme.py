@@ -2,11 +2,10 @@
 
 The app has four modes:
 
-* ``system``  – follow the operating system's light/dark appearance; its dark
-  side uses THE SYSTEM's Solo Leveling navy palette
-* ``light``   – the built-in light palette
-* ``dark``    – a darker, OLED-friendly near-black palette
-* ``dynamic`` – colours extracted from the wallpaper by wallust
+* ``default``  – fixed ember/steel dark palette inspired by the artwork
+* ``light``    – the built-in light palette
+* ``dark``     – a softened charcoal palette (dark, not pitch black)
+* ``dynamic``  – colours extracted from the wallpaper by wallust
 
 Every UI target reads :func:`get_current_theme_tokens`, so switching modes (or
 a wallpaper change in Dynamic mode) restyles the whole app, not one window.
@@ -16,74 +15,43 @@ import base64
 import logging
 import re
 
-# --- Light theme: Porcelain (crisp daylight, warm white) ---
-LIGHT_TOKENS = {
-    "sys_color_background": "#f7f7f9",
-    "sys_color_surface": "#ffffff",
-    "sys_color_surface_raised": "#f7fbfd",
-    "sys_color_border": "#dbe1ea",
-    "sys_color_border_muted": "#e9edf3",
-    "sys_color_primary": "#0369eb",
-    "sys_color_primary_light": "#1d4ed8",
-    "sys_color_primary_dim": "rgba(3, 105, 235, 0.09)",
-    "sys_color_primary_hover": "rgba(3, 105, 235, 0.15)",
-    "sys_color_primary_pressed": "rgba(3, 105, 235, 0.24)",
-    "sys_color_text_main": "#0b1320",
-    "sys_color_text_secondary": "#3a5561",
-    "sys_color_text_highlight": "#1d4ed8",
-    "sys_color_text_muted": "#5c7c87",
-    "sys_color_on_primary": "#ffffff",
-    "sys_color_button_text": "#1d4ed8",
-    "sys_color_success": "#059669",
-    "sys_color_alert": "#dc2626",
-    "sys_color_on_alert": "#ffffff",
-    "sys_color_disabled_surface": "rgba(11, 34, 38, 0.04)",
-    "sys_color_selection_text": "#0b1320",
-}
+from system_sl.utils.theme_palettes import (
+    DARK_TOKENS,
+    DEFAULT_TOKENS,
+    LIGHT_TOKENS,
+)
 
-# --- Dark theme: Glass Black (Fey-inspired, pure smoked glass) ---
-DARK_TOKENS = {
-    "sys_color_background": "#050507",
-    "sys_color_surface": "#09090c",
-    "sys_color_surface_raised": "#121216",
-    "sys_color_border": "#1f1f23",
-    "sys_color_border_muted": "#14141a",
-    "sys_color_primary": "#f5f5f7",
-    "sys_color_primary_light": "#f5f5f7",
-    "sys_color_primary_dim": "rgba(245, 245, 247, 0.12)",
-    "sys_color_primary_hover": "rgba(245, 245, 247, 0.18)",
-    "sys_color_primary_pressed": "rgba(245, 245, 247, 0.28)",
-    "sys_color_text_main": "#f5f5f7",
-    "sys_color_text_secondary": "#a1a1aa",
-    "sys_color_text_highlight": "#f5f5f7",
-    "sys_color_text_muted": "#63636b",
-    "sys_color_on_primary": "#09090b",
-    "sys_color_button_text": "#f5f5f7",
-    "sys_color_success": "#30d158",
-    "sys_color_alert": "#ff453a",
-    "sys_color_on_alert": "#09090b",
-    "sys_color_disabled_surface": "rgba(150, 230, 255, 0.04)",
-    "sys_color_selection_text": "#f5f5f7",
-}
-
-THEME_MODES = ("system", "light", "dark", "dynamic")
+THEME_MODES = ("default", "light", "dark", "dynamic")
 THEME_MODE_LABELS = {
-    "system": "System",
+    "default": "Default",
     "light": "Light",
     "dark": "Dark",
     "dynamic": "Dynamic",
 }
-DEFAULT_THEME_MODE = "system"
+DEFAULT_THEME_MODE = "default"
+# Bump when the meaning of a stored mode string changes. Version 1 used
+# "default" for what is now "dark" and "system" for the OS-following palette.
+THEME_MODE_SCHEMA_VERSION = 2
+THEME_MODE_SCHEMA_KEY = "theme_mode_schema"
 
 log = logging.getLogger(__name__)
 
 _active_tokens = None
+_theme_generation = 0
+
+
+def theme_generation() -> int:
+    """Return a counter bumped whenever the active palette changes.
+
+    Pages with page-local stylesheets use this to detect a theme change they
+    may have missed while hidden (or a refresh that aborted part-way) and
+    re-apply their own styling on show.
+    """
+    return _theme_generation
 
 
 def _default_tokens() -> dict:
-    """Lazily load the navy DEFAULT_TOKENS to avoid circular imports."""
-    from system_sl.utils.theme_gen import DEFAULT_TOKENS
-
+    """Return the fixed Default (ember/steel) palette."""
     return dict(DEFAULT_TOKENS)
 
 
@@ -91,9 +59,22 @@ def normalize_theme_mode(mode) -> str:
     """Map legacy values to one of :data:`THEME_MODES`."""
     if mode in THEME_MODES:
         return mode
-    if mode == "default":
-        return "dark"
+    if mode in ("system", "auto"):
+        return DEFAULT_THEME_MODE
     return DEFAULT_THEME_MODE
+
+
+def _resolve_saved_mode(settings) -> str:
+    """Resolve a stored ``theme_mode`` taking its schema version into account."""
+    schema = settings.value(THEME_MODE_SCHEMA_KEY, 1, type=int)
+    raw = settings.value("theme_mode", None, type=str)
+    if not raw:
+        legacy_dynamic = settings.value("dynamic_theming", False, type=bool)
+        return "dynamic" if legacy_dynamic else DEFAULT_THEME_MODE
+    if schema < THEME_MODE_SCHEMA_VERSION and raw == "default":
+        # Pre-2.0 configs called the dark palette "default".
+        return "dark"
+    return normalize_theme_mode(raw)
 
 
 def get_saved_theme_mode(settings=None) -> str:
@@ -105,11 +86,7 @@ def get_saved_theme_mode(settings=None) -> str:
     from PySide6.QtCore import QSettings
 
     settings = settings or QSettings("system-sl", "AppConfig")
-    raw = settings.value("theme_mode", None, type=str)
-    if not raw:
-        legacy_dynamic = settings.value("dynamic_theming", False, type=bool)
-        return "dynamic" if legacy_dynamic else DEFAULT_THEME_MODE
-    return normalize_theme_mode(raw)
+    return _resolve_saved_mode(settings)
 
 
 def migrate_saved_theme_mode(settings=None) -> None:
@@ -122,10 +99,12 @@ def migrate_saved_theme_mode(settings=None) -> None:
 
     settings = settings or QSettings("system-sl", "AppConfig")
     raw = settings.value("theme_mode", None, type=str)
-    mode = get_saved_theme_mode(settings)
-    if raw == mode:
+    schema = settings.value(THEME_MODE_SCHEMA_KEY, 1, type=int)
+    mode = _resolve_saved_mode(settings)
+    if raw == mode and schema == THEME_MODE_SCHEMA_VERSION:
         return
     settings.setValue("theme_mode", mode)
+    settings.setValue(THEME_MODE_SCHEMA_KEY, THEME_MODE_SCHEMA_VERSION)
     settings.sync()
     if settings.status() != QSettings.Status.NoError:
         log.warning("Could not save the migrated theme mode")
@@ -142,18 +121,16 @@ def get_tokens_for_mode(mode: str = DEFAULT_THEME_MODE) -> dict:
         from system_sl.utils.wallust_theme import cached_wallust_tokens
 
         return cached_wallust_tokens()
-
-    from system_sl.utils.system_theme import detect_system_color_scheme
-
-    if detect_system_color_scheme() == "light":
-        return dict(LIGHT_TOKENS)
     return _default_tokens()
 
 
 def set_active_tokens(tokens=None) -> None:
     """Record the tokens the ThemeManager applied; used by every UI target."""
-    global _active_tokens
-    _active_tokens = dict(tokens) if tokens else None
+    global _active_tokens, _theme_generation
+    new_tokens = dict(tokens) if tokens else None
+    if new_tokens != _active_tokens:
+        _theme_generation += 1
+    _active_tokens = new_tokens
 
 
 def get_current_theme_tokens() -> dict:
@@ -364,7 +341,15 @@ def derive_tokens(tokens: dict | None = None) -> dict:
     t["sys_color_ambient_a"] = ambient_a
     t["sys_color_ambient_b"] = ambient_b
     primary_hex = t["sys_color_primary"].lower()
-    if dark and primary_hex == "#1fe0ff":
+    if dark and primary_hex == "#f08a35":
+        # Default (Ember / Steel): orange for primary actions, steel teal for
+        # glass edges and data accents, mirroring the artwork's two halves.
+        glass_fill, glass_raised_fill, interactive_fill = (
+            "#18252c", "#1f3038", "#263a44"
+        )
+        edge_light = "rgba(92, 178, 206, 0.24)"
+        accent_cta, on_accent_cta = "#f08a35", "#1a0e06"
+    elif dark and primary_hex == "#1fe0ff":
         glass_fill, glass_raised_fill, interactive_fill = (
             "#0c2e3b", "#104052", "#14485a"
         )
@@ -402,9 +387,12 @@ def derive_tokens(tokens: dict | None = None) -> dict:
     )
     t["sys_color_accent_cta"] = accent_cta
     t["sys_color_on_accent_cta"] = on_accent_cta
-    t["sys_color_accent_data"] = (
-        t["sys_color_primary_light"] if not dark else t["sys_color_primary"]
-    )
+    if dark and primary_hex == "#f08a35":
+        t["sys_color_accent_data"] = "#5bb2ce"
+    else:
+        t["sys_color_accent_data"] = (
+            t["sys_color_primary_light"] if not dark else t["sys_color_primary"]
+        )
 
     t["radius_sm"] = "8px"
     t["radius_md"] = "12px"
@@ -603,6 +591,71 @@ def _close_icon_uri(color: str) -> str:
     return "none"
 
 
+def _render_chevron_png(color: str, up: bool = False) -> bytes | None:
+    """Paint a small monochrome chevron for spinbox / date-edit arrows."""
+    try:
+        from PySide6.QtCore import QBuffer, QIODevice, QPoint, Qt
+        from PySide6.QtGui import QColor, QImage, QPainter, QPen
+
+        image = QImage(12, 12, QImage.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor(color))
+        pen.setWidth(2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        try:
+            if up:
+                painter.drawLine(QPoint(3, 8), QPoint(6, 5))
+                painter.drawLine(QPoint(6, 5), QPoint(9, 8))
+            else:
+                painter.drawLine(QPoint(3, 4), QPoint(6, 7))
+                painter.drawLine(QPoint(6, 7), QPoint(9, 4))
+        finally:
+            painter.end()
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "PNG")
+        return bytes(buffer.data())
+    except Exception:
+        return None
+
+
+def _chevron_icon_uri(color: str, up: bool = False) -> str:
+    """Stylesheet URL for a themed up/down chevron (cached file, SVG fallback)."""
+    png = _render_chevron_png(color, up)
+    if png is not None:
+        try:
+            import hashlib
+            import os
+            import tempfile
+            from pathlib import Path
+
+            digest = hashlib.sha256(png).hexdigest()[:16]
+            cache_dir = Path(tempfile.gettempdir()) / "system-sl-checkboxes"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            direction = "up" if up else "down"
+            target = cache_dir / f"chevron-{direction}-{digest}.png"
+            if not target.is_file():
+                staging = cache_dir / f".chevron-{direction}-{digest}.{os.getpid()}.tmp"
+                staging.write_bytes(png)
+                os.replace(staging, target)
+            return f"url({target.as_posix()})"
+        except Exception:
+            pass
+    path = "M3 8L6 5L9 8" if up else "M3 4L6 7L9 4"
+    svg = (
+        '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" '
+        'xmlns="http://www.w3.org/2000/svg">'
+        f'<path d="{path}" stroke="{color}" stroke-width="2" '
+        'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    )
+    encoded = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+    return f"url(data:image/svg+xml;base64,{encoded})"
+
+
 def _tick_points():
     from PySide6.QtCore import QPoint
 
@@ -614,6 +667,10 @@ def get_stylesheet(t=None):
 
     checked_mark = _checkmark_uri(t["sys_color_primary"])
     disabled_mark = _checkmark_uri(t["sys_color_text_muted"])
+    arrow_up = _chevron_icon_uri(t["sys_color_button_text"], up=True)
+    arrow_down = _chevron_icon_uri(t["sys_color_button_text"], up=False)
+    arrow_up_muted = _chevron_icon_uri(t["sys_color_text_muted"], up=True)
+    arrow_down_muted = _chevron_icon_uri(t["sys_color_text_muted"], up=False)
 
     return f"""
 /* === THE SYSTEM theme === */
@@ -754,7 +811,9 @@ QTabWidget#mainTabs > QTabBar::tab {{
     border-bottom: none;
     border-radius: 9px 9px 0px 0px;
     color: {t['sys_color_text_muted']};
-    padding: 6px 14px 7px 14px;
+    /* 9px vertical padding makes the tab 36px tall so QTabWidget's pane
+       starts flush with the 36px bar (which hosts the corner controls). */
+    padding: 9px 20px 9px 14px;
     margin-right: 2px;
     margin-bottom: -1px;
 }}
@@ -804,7 +863,7 @@ QTabBar::close-button:selected:hover {{
 QToolButton#tabClose {{
     background-color: transparent;
     border: none;
-    padding: 0px;
+    padding: 0px 6px 0px 0px;
 }}
 
 QToolButton#tabClose:hover {{
@@ -902,7 +961,8 @@ QCheckBox::indicator:checked:disabled {{
 }}
 
 /* --- Text inputs --- */
-QLineEdit, QDateEdit, QTextEdit, QComboBox, QSpinBox, QPlainTextEdit {{
+QLineEdit, QDateEdit, QDateTimeEdit, QTimeEdit, QTextEdit, QComboBox,
+QSpinBox, QDoubleSpinBox, QPlainTextEdit {{
     background-color: {t['sys_color_interactive']};
     color: {t['sys_color_text_main']};
     border: 1px solid {t['sys_color_edge_light']};
@@ -912,16 +972,66 @@ QLineEdit, QDateEdit, QTextEdit, QComboBox, QSpinBox, QPlainTextEdit {{
     selection-color: {t['sys_color_selection_text']};
 }}
 
-QLineEdit:focus, QDateEdit:focus, QTextEdit:focus,
-QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus {{
+/* Reserve the right-hand column for the themed spin arrows. */
+QSpinBox, QDoubleSpinBox, QTimeEdit {{
+    padding-right: 24px;
+}}
+
+QLineEdit:focus, QDateEdit:focus, QDateTimeEdit:focus, QTimeEdit:focus,
+QTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+QPlainTextEdit:focus {{
     border: 1px solid {t['sys_color_accent_data']};
 }}
 
-QLineEdit:disabled, QDateEdit:disabled, QComboBox:disabled,
-QTextEdit:disabled, QSpinBox:disabled, QPlainTextEdit:disabled {{
+QLineEdit:disabled, QDateEdit:disabled, QDateTimeEdit:disabled,
+QTimeEdit:disabled, QComboBox:disabled, QTextEdit:disabled,
+QSpinBox:disabled, QDoubleSpinBox:disabled, QPlainTextEdit:disabled {{
     background-color: {t['sys_color_disabled_surface']};
     color: {t['sys_color_text_muted']};
     border: 1px solid {t['sys_color_border_subtle']};
+}}
+
+/* --- Spin box arrows: QSS needs explicit chevrons or Qt paints empty slivers --- */
+QSpinBox::up-button, QDoubleSpinBox::up-button, QTimeEdit::up-button {{
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 18px;
+    border: none;
+    border-left: 1px solid {t['sys_color_edge_light']};
+    border-top-right-radius: {t['radius_sm']};
+    background-color: transparent;
+}}
+QSpinBox::down-button, QDoubleSpinBox::down-button, QTimeEdit::down-button {{
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 18px;
+    border: none;
+    border-left: 1px solid {t['sys_color_edge_light']};
+    border-bottom-right-radius: {t['radius_sm']};
+    background-color: transparent;
+}}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover,
+QTimeEdit::up-button:hover, QTimeEdit::down-button:hover {{
+    background-color: {t['sys_color_primary_soft']};
+}}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QTimeEdit::up-arrow {{
+    image: {arrow_up};
+    width: 8px;
+    height: 8px;
+}}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QTimeEdit::down-arrow {{
+    image: {arrow_down};
+    width: 8px;
+    height: 8px;
+}}
+QSpinBox:disabled::up-arrow, QDoubleSpinBox:disabled::up-arrow,
+QTimeEdit:disabled::up-arrow {{
+    image: {arrow_up_muted};
+}}
+QSpinBox:disabled::down-arrow, QDoubleSpinBox:disabled::down-arrow,
+QTimeEdit:disabled::down-arrow {{
+    image: {arrow_down_muted};
 }}
 
 /* --- Inline task confirmation bar --- */
@@ -1025,9 +1135,17 @@ QComboBox QAbstractItemView {{
 }}
 
 /* --- Date edit / calendar popup --- */
-QDateEdit::drop-down {{
+QDateEdit::drop-down, QDateTimeEdit::drop-down {{
+    subcontrol-origin: border;
+    subcontrol-position: right;
     border: none;
+    border-left: 1px solid {t['sys_color_edge_light']};
     width: 18px;
+}}
+QDateEdit::down-arrow, QDateTimeEdit::down-arrow {{
+    image: {arrow_down};
+    width: 8px;
+    height: 8px;
 }}
 
 QCalendarWidget {{
@@ -1254,33 +1372,37 @@ QFrame#intelStateCard {{
     border-radius: {t['radius_lg']};
 }}
 QPushButton#intelEnablePrimary, QPushButton#confirmPrimary {{
-    background-color: {t['sys_color_accent_cta']};
+    background-color: {t['sys_color_primary']};
     border: none;
-    color: {t['sys_color_on_accent_cta']};
+    color: {t['sys_color_on_primary']};
     font-weight: 600;
 }}
 QPushButton#intelEnablePrimary:hover, QPushButton#confirmPrimary:hover {{
-    background-color: {t['sys_color_accent_cta']};
+    background-color: {t['sys_color_primary_light']};
+    color: {t['sys_color_on_primary']};
 }}
 
 QPushButton#intelChip {{
-    padding: 5px 12px;
+    padding: 4px 12px;
+    min-height: 22px;
     font-size: 11px;
     font-weight: 500;
-    background-color: transparent;
+    color: {t['sys_color_text_secondary']};
+    background-color: {t['sys_color_surface_raised']};
     border: 1px solid {t['sys_color_border_subtle']};
     border-radius: {t['radius_pill']};
 }}
 
 QPushButton#intelChip:hover {{
     background-color: {t['sys_color_surface_hover']};
+    color: {t['sys_color_text_main']};
     border: 1px solid {t['sys_color_border_hairline']};
 }}
 
 QPushButton#intelChip:checked {{
-    background-color: {t['sys_color_data_soft']};
+    background-color: {t['sys_color_primary_soft']};
     color: {t['sys_color_text_highlight']};
-    border: 1px solid {t['sys_color_accent_data']};
+    border: 1px solid {t['sys_color_primary']};
 }}
 
 QPushButton#intelAction {{
@@ -1677,7 +1799,9 @@ QPushButton#sidebarNav {{
     border-radius: {t['radius_sm']};
     color: {t['sys_color_text_secondary']};
     font-weight: 500;
-    padding: 6px 10px;
+    padding: 6px 10px 6px 8px;
+    /* Left-align icon+text so the icon column lines up with the 36px toggle. */
+    text-align: left;
 }}
 QPushButton#sidebarNav:hover {{
     background-color: {t['sys_color_surface_hover']};
@@ -1697,11 +1821,18 @@ QPushButton#sidebarNav:checked {{
 QPushButton#sidebarNav:focus:unchecked {{
     border: 1px solid {t['sys_color_accent_data']};
 }}
+QPushButton#sidebarNav[railCollapsed="true"],
+QPushButton#themeQuick[railCollapsed="true"] {{
+    padding: 0px 10px;
+    text-align: center;
+}}
 QPushButton#themeQuick {{
     background-color: transparent;
     border: 1px solid {t['sys_color_edge_light']};
     border-radius: {t['radius_sm']};
     color: {t['sys_color_text_secondary']};
+    padding: 6px 10px 6px 8px;
+    text-align: left;
 }}
 QPushButton#themeQuick:hover {{
     background-color: {t['sys_color_surface_hover']};

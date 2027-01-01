@@ -3655,7 +3655,7 @@ class ChatPanel(QWidget):
     def _get_live_tokens(self) -> dict:
         """Fetches the live theme colors based on the selected theme mode.
 
-        Respects the player's theme choice (System / Light / Dark / Dynamic)
+        Respects the player's theme choice (Default / Light / Dark / Dynamic)
         stored in QSettings. Falls back to default tokens when unavailable.
         """
         return get_current_theme_tokens()

@@ -15,6 +15,7 @@ from goal_engine import (
     Goal,
     MatchOutcome,
     Settings as GoalSettings,
+    evaluate_goal,
     match_task_to_goal,
     match_vector_to_goals,
     prepare_goal_matrix,
@@ -23,6 +24,7 @@ from priority_engine import (
     PrioritySettings,
     Quadrant,
     ScoredTask,
+    fit_factor,
     rank_tasks,
     recent_completion_count,
 )
@@ -131,6 +133,10 @@ def _ranked_task_payload(
     goals_by_id: dict[str, Goal],
     low_energy: bool,
     suggested_match=None,
+    *,
+    alignment: float | None = None,
+    goal_state: str | None = None,
+    fit: float = 1.0,
 ) -> dict:
     goal_id = task_dict.get("goal_id")
     goal = goals_by_id.get(goal_id) if goal_id else None
@@ -173,6 +179,9 @@ def _ranked_task_payload(
         "goal_source": task_dict.get("goal_source", "none"),
         "goal_match_score": task_dict.get("goal_match_score"),
         "goal_name": goal_text,
+        "goal_impact": goal.impact if goal is not None else None,
+        "goal_state": goal_state,
+        "alignment": alignment,
         "suggested_goal_id": sug_id,
         "suggested_goal_name": sug_name,
         "suggested_goal_score": sug_score,
@@ -184,6 +193,7 @@ def _ranked_task_payload(
         "score": scored.do_now_score,
         "quadrant": effective_quadrant,
         "imminent": scored.imminent,
+        "fit_factor": fit,
         "fits_now": scored.fits_now,
         "load": scored.load,
         "stalled_boost_applied": scored.stalled_boost_applied,
@@ -324,6 +334,16 @@ def run_prioritization(
 
             by_id = {str(t["id"]): t for t in active_tasks}
             goals_by_id = {g.id: g for g in goal_list}
+            priority_by_id = {t.id: t for t in priority_tasks}
+            goal_state_by_id = {
+                g.id: evaluate_goal(g, all_goal_tasks, current_now.date(), g_settings).state.value
+                for g in goal_list
+            }
+            strength = (
+                p_settings.strength_low
+                if ranking.low_energy
+                else p_settings.strength_normal
+            )
             suggested_by_id = {}
             if goal_list:
                 try:
@@ -349,16 +369,26 @@ def run_prioritization(
                             m = None
                         if m is not None and m.outcome is MatchOutcome.SUGGEST:
                             suggested_by_id[str(t["id"])] = m
-            payload_tasks = [
-                _ranked_task_payload(
-                    scored,
-                    by_id[scored.task_id],
-                    goals_by_id,
-                    ranking.low_energy,
-                    suggested_match=suggested_by_id.get(scored.task_id),
+            payload_tasks = []
+            for scored in ranking.tasks:
+                task_dict = by_id[scored.task_id]
+                task_goal_id = task_dict.get("goal_id")
+                payload_tasks.append(
+                    _ranked_task_payload(
+                        scored,
+                        task_dict,
+                        goals_by_id,
+                        ranking.low_energy,
+                        suggested_match=suggested_by_id.get(scored.task_id),
+                        alignment=priority_by_id[scored.task_id].alignment,
+                        goal_state=goal_state_by_id.get(task_goal_id),
+                        fit=(
+                            1.0
+                            if scored.imminent
+                            else fit_factor(scored.load, strength, p_settings)
+                        ),
+                    )
                 )
-                for scored in ranking.tasks
-            ]
 
             quadrant_tasks = {q: [] for q in QUADRANTS}
             for task in payload_tasks:

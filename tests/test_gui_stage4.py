@@ -197,7 +197,8 @@ def test_tasks_window_add_and_strict_ranking(gui_env):
         task = next(t for t in window._order if t["title"] == item.text())
         assert quadrant == task["quadrant"]
         assert item.data(_RANK_ROLE) == task["rank"]
-        assert item.toolTip() == task["reason"]
+        assert task["reason"] in item.toolTip()
+        assert "I " in item.toolTip() and "DN " in item.toolTip()
 
     window.shutdown(timeout_ms=2000)
     window.close()

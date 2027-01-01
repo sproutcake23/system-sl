@@ -174,33 +174,21 @@ def test_installing_wallust_later_starts_dynamic(manager, monkeypatch):
     assert probes == [1]
 
 
-def test_unknown_system_scheme_is_probed_off_the_gui_thread(manager, monkeypatch):
+def test_default_theme_is_fixed_and_does_not_follow_the_os(manager, monkeypatch):
     from system_sl.frontend.gui import theme_manager as tm
 
-    manager._mode = "system"
-    monkeypatch.setattr(tm, "qt_color_scheme", lambda: None)
+    expected = tm.get_tokens_for_mode("default")
     called = []
-    monkeypatch.setattr(tm, "get_tokens_for_mode", lambda mode: called.append(mode))
-    started = []
+    monkeypatch.setattr(
+        tm, "get_tokens_for_mode", lambda mode: (called.append(mode), expected)[1]
+    )
+    assert not hasattr(manager, "_scheme_timer")
+    assert not hasattr(tm, "_SchemeThread")
 
-    class FakeThread:
-        def __init__(self, parent):
-            self.tokensReady = self.finished = self
-
-        def connect(self, slot):
-            pass
-
-        def deleteLater(self):
-            pass
-
-        def start(self):
-            started.append(1)
-
-    monkeypatch.setattr(tm, "_SchemeThread", FakeThread)
-    manager._check_system_scheme()
-
-    assert called == []
-    assert started == [1]
+    manager.set_mode("default", persist=False)
+    assert called == ["default"]
+    assert manager.mode == "default"
+    assert manager.tokens == expected
 
 
 def test_chosen_wallpaper_is_used_without_detection(manager, tmp_path, monkeypatch):

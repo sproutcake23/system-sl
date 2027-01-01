@@ -22,30 +22,8 @@ try:
 except Exception:  # pragma: no cover - optional dependency
     pillow_heif = None
 
-# The default (System dark) palette: Glass Black (Fey-inspired pure smoked glass).
-DEFAULT_TOKENS = {
-    "sys_color_background": "#050507",
-    "sys_color_surface": "#09090c",
-    "sys_color_surface_raised": "#121216",
-    "sys_color_border": "#1f1f23",
-    "sys_color_border_muted": "#14141a",
-    "sys_color_primary": "#f5f5f7",
-    "sys_color_primary_light": "#f5f5f7",
-    "sys_color_primary_dim": "rgba(245, 245, 247, 0.12)",
-    "sys_color_primary_hover": "rgba(245, 245, 247, 0.18)",
-    "sys_color_primary_pressed": "rgba(245, 245, 247, 0.28)",
-    "sys_color_text_main": "#f5f5f7",
-    "sys_color_text_secondary": "#a1a1aa",
-    "sys_color_text_highlight": "#f5f5f7",
-    "sys_color_text_muted": "#63636b",
-    "sys_color_on_primary": "#09090b",
-    "sys_color_button_text": "#f5f5f7",
-    "sys_color_success": "#30d158",
-    "sys_color_alert": "#ff453a",
-    "sys_color_on_alert": "#09090b",
-    "sys_color_disabled_surface": "rgba(150, 230, 255, 0.04)",
-    "sys_color_selection_text": "#f5f5f7",
-}
+# The fixed Default (Ember / Steel) palette, shared with the GUI theme engine.
+from system_sl.utils.theme_palettes import DEFAULT_TOKENS as DEFAULT_TOKENS
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif",
               ".tif", ".tiff", ".avif", ".jxl", ".heic", ".heif")

@@ -14,6 +14,20 @@ CONTEXT_COLORS: dict[str, str] = {
     "recovery": "#c084fc",
 }
 
+# Lower-chroma variants for light backgrounds. Saturated neon hues on white
+# made the whole Tasks page read as a wall of green.
+CONTEXT_LIGHT_COLORS: dict[str, str] = {
+    "growth": "#2f7d63",
+    "pressure": "#b4534b",
+    "recovery": "#7c5fb0",
+}
+
+
+def context_color(key: str, *, is_dark: bool = True) -> str:
+    palette = CONTEXT_COLORS if is_dark else CONTEXT_LIGHT_COLORS
+    return palette.get(str(key or "growth").lower(), palette["growth"])
+
+
 QUADRANT_DISPLAY: dict[str, dict[str, str]] = {
     "Q1": {
         "title": "DO NOW · FOCUS",
@@ -22,7 +36,7 @@ QUADRANT_DISPLAY: dict[str, dict[str, str]] = {
         "subtitle": "High importance & urgent (or stalled core goal)",
         "icon": "quadrant_q1",
         "dark_accent": "#f87171",
-        "light_accent": "#dc2626",
+        "light_accent": "#b4534b",
     },
     "Q2": {
         "title": "PLAN AHEAD",
@@ -31,7 +45,7 @@ QUADRANT_DISPLAY: dict[str, dict[str, str]] = {
         "subtitle": "High importance, flexible timing",
         "icon": "quadrant_q2",
         "dark_accent": "#4ade80",
-        "light_accent": "#16a34a",
+        "light_accent": "#3f7d6b",
     },
     "Q3": {
         "title": "URGENT · LOW IMPACT",
@@ -40,7 +54,7 @@ QUADRANT_DISPLAY: dict[str, dict[str, str]] = {
         "subtitle": "Time-sensitive, not tied to a goal",
         "icon": "quadrant_q3",
         "dark_accent": "#fbbf24",
-        "light_accent": "#d97706",
+        "light_accent": "#9a6a2f",
     },
     "Q4": {
         "title": "BACKLOG / NOISE",

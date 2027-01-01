@@ -210,8 +210,22 @@ def test_reading_the_theme_mode_never_writes(tmp_path):
     migrate_saved_theme_mode(settings)
     assert settings.value("theme_mode") == "dynamic"
 
+    # Legacy schema 1 called the dark palette "default".
     settings.setValue("theme_mode", "default")
+    settings.setValue("theme_mode_schema", 1)
     assert get_saved_theme_mode(settings) == "dark"
+    assert settings.value("theme_mode") == "default"
+    migrate_saved_theme_mode(settings)
+    assert settings.value("theme_mode") == "dark"
+    assert settings.value("theme_mode_schema") == 2
+
+    # The current schema uses "default" for the ember/steel palette, and
+    # migrates the old "system" value onto it.
+    settings.setValue("theme_mode", "default")
+    assert get_saved_theme_mode(settings) == "default"
+    settings.setValue("theme_mode", "system")
+    assert get_saved_theme_mode(settings) == "default"
+    migrate_saved_theme_mode(settings)
     assert settings.value("theme_mode") == "default"
 
 
@@ -253,7 +267,7 @@ def test_qcolor_parses_css_rgba_instead_of_falling_back():
 # --- Phase 5 regression gates ------------------------------------------------
 
 
-@pytest.mark.parametrize("mode", ["system", "light", "dark"])
+@pytest.mark.parametrize("mode", ["default", "light", "dark"])
 def test_contrast_matrix_builtin_modes(mode):
     from system_sl.frontend.gui.theme import (
         _qcolor,
@@ -296,7 +310,7 @@ def _composite_glass_luminance(glass: str, backdrop: str) -> float:
     return _relative_luminance(blended)
 
 
-@pytest.mark.parametrize("mode", ["system", "light", "dark"])
+@pytest.mark.parametrize("mode", ["default", "light", "dark"])
 def test_petrol_glass_contrast_and_brightness_builtin(mode):
     from system_sl.frontend.gui.theme import _qcolor, derive_tokens, get_tokens_for_mode
     from system_sl.utils import wallust_theme as wallust
@@ -346,7 +360,7 @@ def test_petrol_glass_contrast_and_brightness_dynamic(wallust, accent):
         assert _composite_glass_luminance(t[key], t["sys_color_ambient_b"]) <= 0.18
 
 
-@pytest.mark.parametrize("mode", ["system", "light", "dark"])
+@pytest.mark.parametrize("mode", ["default", "light", "dark"])
 def test_p3_vibrant_derived_tokens(mode):
     from system_sl.frontend.gui.theme import _qcolor, derive_tokens, get_tokens_for_mode
     from system_sl.utils import wallust_theme as wallust
@@ -392,7 +406,7 @@ def test_deadline_clock_pill_states():
     )
 
 
-@pytest.mark.parametrize("mode", ["dark", "system", "light", "dynamic"])
+@pytest.mark.parametrize("mode", ["dark", "default", "light", "dynamic"])
 def test_full_four_mode_contrast_and_luminance_matrix(wallust, mode):
     """Single matrix covering all 4 modes, including Dynamic wallust tokens."""
     from system_sl.frontend.gui.theme import _qcolor, derive_tokens, get_tokens_for_mode
@@ -491,6 +505,26 @@ def test_no_emoji_glyphs_in_gui_source():
     assert hits == []
 
 
+def test_confirm_primary_button_uses_active_theme_primary():
+    """Add Goal / primary confirm buttons follow the palette, not fixed red."""
+    from system_sl.frontend.gui.theme import (
+        derive_tokens,
+        get_stylesheet,
+        get_tokens_for_mode,
+    )
+
+    for mode in ("default", "light", "dark"):
+        tokens = derive_tokens(get_tokens_for_mode(mode))
+        sheet = get_stylesheet(tokens)
+        rule = sheet.split(
+            "QPushButton#intelEnablePrimary, QPushButton#confirmPrimary {", 1
+        )[1].split("}", 1)[0]
+        assert f"background-color: {tokens['sys_color_primary']};" in rule
+        assert f"color: {tokens['sys_color_on_primary']};" in rule
+        if mode == "light":
+            assert tokens["sys_color_accent_cta"] not in rule
+
+
 def test_offscreen_checkbox_tick_and_theme_differentiation():
     from PySide6.QtWidgets import QApplication, QCheckBox
 
@@ -504,7 +538,7 @@ def test_offscreen_checkbox_tick_and_theme_differentiation():
     original = get_current_theme_tokens()
     renders = {}
     try:
-        for mode in ("system", "light", "dark"):
+        for mode in ("default", "light", "dark"):
             apply_theme(app, get_tokens_for_mode(mode))
 
             def grab(checked: bool):
@@ -598,9 +632,7 @@ def test_task_row_chips_render_as_tints_not_black_fills():
             pw._TASK_META_ROLE,
             {"cognitive_weight": "heavy", "stalled_boost_applied": True},
         )
-        item.setData(pw._CATEGORY_ROLE, "study")
         item.setData(pw._DEADLINE_ROLE, "2027-01-05")
-        item.setData(pw._WEIGHT_ROLE, "heavy")
         view.addItem(item)
         view.setFixedSize(460, 48)
         view.show()
@@ -641,4 +673,75 @@ def test_next_up_pill_style_follows_theme_tokens():
     dark_style = btn.styleSheet()
     assert dark["sys_color_text_main"] in dark_style
     assert light_style != dark_style
+
+
+def test_builtin_default_and_dark_character():
+    from PySide6.QtGui import QColor
+
+    from system_sl.frontend.gui.theme import (
+        DARK_TOKENS,
+        DEFAULT_TOKENS,
+        LIGHT_TOKENS,
+        THEME_MODE_LABELS,
+        THEME_MODES,
+        derive_tokens,
+    )
+
+    assert THEME_MODES == ("default", "light", "dark", "dynamic")
+    assert THEME_MODE_LABELS["default"] == "Default"
+    assert "system" not in THEME_MODE_LABELS
+
+    # Dark is readable charcoal instead of pure black.
+    dark_bg = QColor(DARK_TOKENS["sys_color_background"])
+    assert dark_bg.lightness() >= 15
+    assert DARK_TOKENS["sys_color_surface_raised"] != DARK_TOKENS["sys_color_surface"]
+
+    # Default is the artwork-inspired ember/steel dark palette.
+    default = derive_tokens(DEFAULT_TOKENS)
+    assert QColor(DEFAULT_TOKENS["sys_color_background"]).lightness() < 40
+    assert default["sys_color_primary"].lower() == "#f08a35"
+    assert default["sys_color_accent_data"].lower() == "#5bb2ce"
+    assert "92, 178, 206" in default["sys_color_edge_light"]
+    assert LIGHT_TOKENS["sys_color_background"] == "#f7f7f9"
+
+
+def test_appearance_cards_show_full_preview_and_labels():
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtWidgets import QApplication, QLabel
+
+    from system_sl.frontend.gui.theme import get_tokens_for_mode
+    from system_sl.frontend.gui.theme_preview import ThemeModeCards
+
+    class _StubManager(QObject):
+        themeChanged = Signal(dict)
+        modeChanged = Signal(str)
+
+        def __init__(self):
+            super().__init__()
+            self.mode = "default"
+            self.tokens = get_tokens_for_mode("default")
+
+        def set_mode(self, mode):
+            self.mode = mode
+            self.tokens = get_tokens_for_mode(mode)
+            self.modeChanged.emit(mode)
+
+    app = QApplication.instance() or QApplication([])
+    manager = _StubManager()
+    cards = ThemeModeCards(manager)
+    cards.resize(560, cards.sizeHint().height())
+    cards.show()
+    app.processEvents()
+
+    assert [label.text() for label in cards._cards["default"].findChildren(QLabel)] == [
+        "Default",
+        "Ember & steel",
+    ]
+    for mode, card in cards._cards.items():
+        strip = cards._strips[mode]
+        assert strip.geometry().bottom() <= card.height(), mode
+        for label in card.findChildren(QLabel):
+            assert label.geometry().bottom() <= card.height(), (mode, label.text())
+    cards.deleteLater()
+    app.processEvents()
 

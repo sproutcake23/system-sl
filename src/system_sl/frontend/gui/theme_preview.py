@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -24,6 +25,11 @@ from system_sl.frontend.gui.theme import (
     THEME_MODES,
     derive_tokens,
     get_theme_swatch_stylesheet,
+)
+from system_sl.utils.theme_palettes import (
+    DARK_TOKENS,
+    DEFAULT_TOKENS,
+    LIGHT_TOKENS,
 )
 
 # (token, label) for each swatch, in display order.
@@ -41,17 +47,42 @@ SWATCHES = (
 SWATCH_SIZE = 22
 
 # Mini palette previews for the 4 mode cards (Dynamic uses live tokens).
+def _card_preview(tokens: dict, accent_key: str = "sys_color_primary") -> tuple[str, str, str]:
+    return (
+        tokens["sys_color_background"],
+        tokens["sys_color_surface_raised"],
+        tokens[accent_key],
+    )
+
+
 _MODE_PREVIEWS = {
-    "system": ("#0f1319", "#171d27", "#6ea8e5"),
-    "light": ("#f6f7f9", "#ffffff", "#2563eb"),
-    "dark": ("#0c0e12", "#151920", "#5b9bf8"),
+    "default": _card_preview(DEFAULT_TOKENS),
+    "light": _card_preview(LIGHT_TOKENS),
+    "dark": _card_preview(DARK_TOKENS),
 }
 _MODE_SUBTITLES = {
-    "system": "Follows your desktop",
+    "default": "Ember & steel",
     "light": "Crisp daylight",
-    "dark": "Calm graphite",
+    "dark": "Soft charcoal",
     "dynamic": "Colours from your wallpaper",
 }
+
+# QPushButton does not derive its size hint from an embedded layout, so use a
+# small subclass that does — otherwise the preview strip and labels are clipped.
+class _ThemeModeCard(QPushButton):
+    def sizeHint(self):
+        hint = super().sizeHint()
+        layout = self.layout()
+        if layout is not None:
+            hint = hint.expandedTo(layout.sizeHint())
+        return hint
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        layout = self.layout()
+        if layout is not None:
+            hint = hint.expandedTo(layout.minimumSize())
+        return hint
 
 
 class _ThemeSwatchStrip(QWidget):
@@ -93,21 +124,28 @@ class ThemeModeCards(QWidget):
         row.setSpacing(8)
 
         for mode in THEME_MODES:
-            card = QPushButton()
+            card = _ThemeModeCard()
             card.setObjectName("themeModeCard")
             card.setCheckable(True)
             card.setCursor(Qt.PointingHandCursor)
             card.setToolTip(f"Switch to {THEME_MODE_LABELS[mode]} theme")
+            card.setMinimumWidth(96)
+            card.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+            )
 
             card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(8, 8, 8, 8)
-            card_layout.setSpacing(4)
-            strip = _ThemeSwatchStrip(_MODE_PREVIEWS.get(mode, ("#0c0e12", "#151920", "#5b9bf8")))
+            card_layout.setContentsMargins(10, 10, 10, 10)
+            card_layout.setSpacing(5)
+            strip = _ThemeSwatchStrip(_MODE_PREVIEWS.get(mode, _MODE_PREVIEWS["default"]))
             title = QLabel(THEME_MODE_LABELS[mode])
             title.setObjectName("themeModeCardTitle")
             subtitle = QLabel(_MODE_SUBTITLES[mode])
             subtitle.setObjectName("themeModeCardSubtitle")
             subtitle.setWordWrap(True)
+            subtitle.setSizePolicy(
+                QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+            )
             card_layout.addWidget(strip)
             card_layout.addWidget(title)
             card_layout.addWidget(subtitle)

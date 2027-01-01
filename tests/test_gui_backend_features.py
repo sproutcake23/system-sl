@@ -152,8 +152,8 @@ def test_suggest_bar_confirm_and_dismiss_and_description(gui_env):
     window.matrix.set_selected_key(ranked["Docker network notes"]["id"])
     QApplication.processEvents()
     assert not window.details_bar.isHidden()
-    assert "confirmed" in window.details_label.text()
-    assert "Bridge setup" in window.details_label.text()
+    assert "Goal: Learn Docker" in window.details_label.text()
+    assert "Why " in window.details_label.text()
 
     # Header button reflects remaining SUGGEST tasks.
     assert not window.review_suggested_button.isHidden()

@@ -4,9 +4,13 @@ import shutil
 from pathlib import Path
 
 from PySide6.QtCore import QUrl, QEventLoop, QTimer, QtMsgType, qInstallMessageHandler
-from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
 from system_sl.utils.json_client import load_data, save_data
 from system_sl.utils.paths import get_system_data_path, get_tasks_file_path, get_sounds_dir
+
+# Sounds shipped by older versions that were intentionally removed.
+REMOVED_SOUNDS = frozenset({"gta_vice_city_police.mp3", "gtasa_notification.mp3"})
+SOUND_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac")
 
 def _silent_qt_message_handler(mode, context, message):
     if mode in (QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
@@ -36,6 +40,27 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def _cleanup_removed_sounds() -> None:
+    """Delete obsolete bundled cues left in the user's sounds folder.
+
+    ``install_sounds`` used to copy the whole bundle into the user folder, so
+    removing the files from the package alone would leave stale copies behind.
+    """
+    user_sounds_dir = Path(get_tasks_file_path("sounds"))
+    user_sounds_dir.mkdir(parents=True, exist_ok=True)
+    for name in REMOVED_SOUNDS:
+        candidate = user_sounds_dir / name
+        if candidate.exists():
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+    data = load_data(_settings_file())
+    if data.get("notification_sound") in REMOVED_SOUNDS:
+        data["notification_sound"] = "default.mp3"
+        save_data(_settings_file(), data)
+
+
 def initialize_audio() -> None:
     """Apply process-wide audio settings once, not at import time."""
     global _initialized
@@ -47,6 +72,7 @@ def initialize_audio() -> None:
     os.environ["QT_LOGGING_RULES"] = "*=false"
     qInstallMessageHandler(_silent_qt_message_handler)
     os.makedirs(default_sounds_dir(), exist_ok=True)
+    _cleanup_removed_sounds()
     _initialized = True
 
 # The bundled notification cue is default.mp3. There is no default.wav, so the
@@ -66,21 +92,57 @@ def _get_player():
         _player.setAudioOutput(_audio_output)
     return _player
 
+
+def _route_to_default_output() -> None:
+    """Point the shared audio output at the current system default device."""
+    if _audio_output is None:
+        return
+    try:
+        device = QMediaDevices.defaultAudioOutput()
+    except Exception:
+        return
+    if device is None or (hasattr(device, "isNull") and device.isNull()):
+        return
+    try:
+        _audio_output.setDevice(device)
+    except Exception:
+        return
+
+
 def get_current_sound() -> str:
     data = load_data(_settings_file())
     sound_setting = data.get("notification_sound", "default.mp3")
-    
-    # Resolve filename against sounds directory
-    sounds_dir = get_sounds_dir()
-    resolved = os.path.join(sounds_dir, sound_setting)
-    if os.path.exists(resolved):
-        return resolved
-    
-    # Fall back to default.mp3 in sounds dir
-    return os.path.join(sounds_dir, "default.mp3")
+
+    resolved = _resolve_sound_path(sound_setting)
+    if resolved is not None:
+        return str(resolved)
+
+    # Fall back to default.mp3 in any known sounds directory.
+    resolved = _resolve_sound_path("default.mp3")
+    if resolved is not None:
+        return str(resolved)
+    return os.path.join(get_sounds_dir(), "default.mp3")
+
+
+def _resolve_sound_path(name: str) -> Path | None:
+    """Resolve a stored sound filename across user, system and bundled dirs."""
+    if not name:
+        return None
+    candidate = Path(name)
+    if candidate.name.casefold() in REMOVED_SOUNDS:
+        return None
+    if candidate.is_absolute():
+        return candidate if candidate.exists() else None
+    for directory in _known_sounds_dirs():
+        path = directory / candidate
+        if path.exists():
+            return path
+    return None
+
 
 def play_sound(file_path: str):
     player = _get_player()
+    _route_to_default_output()
     player.setSource(QUrl.fromLocalFile(file_path))
     player.play()
 
@@ -117,7 +179,18 @@ def _known_sounds_dirs() -> list[Path]:
     else:
         dirs.append(Path(__file__).parent.parent / "assets" / "sounds")
     # Deduplicate while preserving order.
-    return list(dict.fromkeys(dirs))
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for directory in dirs:
+        try:
+            key = str(directory.resolve())
+        except OSError:
+            key = str(directory)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(directory)
+    return deduped
 
 
 def set_sound_setting(file_path: str):
@@ -133,8 +206,9 @@ def set_sound_setting(file_path: str):
 
     source = Path(file_path)
     if not source.is_absolute() and not source.parent.name:
-        # Bare filename: resolve against the active sounds directory.
-        source = Path(get_sounds_dir()) / source
+        # Bare filename: resolve against the known sounds directories.
+        resolved = _resolve_sound_path(source.name)
+        source = resolved or (Path(get_sounds_dir()) / source)
     source = source.resolve()
     filename = source.name
 
@@ -157,14 +231,27 @@ def set_sound_setting(file_path: str):
 
     save_data(_settings_file(), data)
 
+
 def list_available_sounds() -> list[str]:
-    """Returns a list of available sound files in the sounds directory."""
+    """Return every selectable sound, user customs first then bundled/system ones."""
     initialize_audio()
-    sounds = []
-    sounds_dir = default_sounds_dir()
-    if sounds_dir.exists():
-        for f in sounds_dir.glob("*.mp3"):
-            sounds.append(str(f))
-        for f in sounds_dir.glob("*.wav"):
-            sounds.append(str(f))
+    sounds: list[str] = []
+    seen: set[str] = set()
+    for sounds_dir in _known_sounds_dirs():
+        if not sounds_dir.exists():
+            continue
+        files = sorted(
+            (
+                path
+                for path in sounds_dir.iterdir()
+                if path.is_file() and path.suffix.lower() in SOUND_EXTENSIONS
+            ),
+            key=lambda path: path.name.casefold(),
+        )
+        for path in files:
+            name = path.name.casefold()
+            if name in REMOVED_SOUNDS or name in seen:
+                continue
+            seen.add(name)
+            sounds.append(str(path))
     return sounds

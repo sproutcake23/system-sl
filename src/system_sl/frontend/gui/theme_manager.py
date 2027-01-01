@@ -3,7 +3,6 @@
 The manager is the only place that changes the application stylesheet. It:
 
 * resolves the saved mode and applies it before windows are built;
-* follows OS light/dark changes in System mode;
 * watches the wallpaper in Dynamic mode and refreshes wallust off the GUI
   thread, keeping the last good palette when detection fails;
 * emits ``themeChanged`` so the main window and the theme preview can update
@@ -28,7 +27,6 @@ from system_sl.frontend.gui.theme import (
     normalize_theme_mode,
     set_active_tokens,
 )
-from system_sl.utils.system_theme import qt_color_scheme
 from system_sl.utils.wallpaper_path import (
     WallpaperState,
     get_wallpaper_state,
@@ -51,7 +49,6 @@ LOG = logging.getLogger(__name__)
 # fallback for desktops that change it without touching a watched file. Each
 # poll may run a subprocess, so it is kept slow.
 WALLPAPER_POLL_MS = 60_000
-SYSTEM_POLL_MS = 30_000
 # How often to look for wallust after it was found missing, so installing it
 # takes effect without restarting the app.
 WALLUST_RECHECK_MS = 60_000
@@ -89,21 +86,6 @@ class _ProbeThread(QThread):
         if self.isInterruptionRequested():
             return
         self.stateReady.emit(state)
-
-
-class _SchemeThread(QThread):
-    """Works out the OS light/dark scheme when Qt can't (may run gsettings)."""
-
-    tokensReady = Signal(object)
-
-    def run(self):
-        try:
-            tokens = get_tokens_for_mode("system")
-        except Exception:
-            LOG.exception("Could not detect the system colour scheme")
-            tokens = None
-        if not self.isInterruptionRequested():
-            self.tokensReady.emit(tokens)
 
 
 class _ExtractThread(QThread):
@@ -184,13 +166,6 @@ class ThemeManager(QObject):
         self._retry_timer.setSingleShot(True)
         self._retry_timer.timeout.connect(self._probe)
 
-        self._scheme_timer = QTimer(self)
-        self._scheme_timer.setInterval(SYSTEM_POLL_MS)
-        self._scheme_timer.timeout.connect(self._check_system_scheme)
-
-        self._scheme_connected = False
-        self._scheme_thread: Optional[_SchemeThread] = None
-
         self._wallust_timer = QTimer(self)
         self._wallust_timer.setInterval(WALLUST_RECHECK_MS)
         self._wallust_timer.timeout.connect(self._recheck_wallust)
@@ -216,12 +191,11 @@ class ThemeManager(QObject):
         their own.
         """
         self._timer.stop()
-        self._scheme_timer.stop()
         self._debounce.stop()
         self._retry_timer.stop()
         self._wallust_timer.stop()
         cancel_extractions()
-        for attribute in ("_probe_thread", "_extract_thread", "_scheme_thread"):
+        for attribute in ("_probe_thread", "_extract_thread"):
             thread = getattr(self, attribute, None)
             if thread is None or not thread.isRunning():
                 continue
@@ -300,64 +274,13 @@ class ThemeManager(QObject):
             self._settings.sync()
 
         self._stop_dynamic()
-        self._scheme_timer.stop()
 
         if mode == "dynamic":
             self._start_dynamic()
         else:
-            if mode == "system":
-                self._connect_scheme_signal()
-                self._scheme_timer.start()
             self._set_status("")
             self._apply(get_tokens_for_mode(mode))
         self.modeChanged.emit(mode)
-
-    # ------------------------------------------------------------------
-    # System mode
-    # ------------------------------------------------------------------
-
-    def _connect_scheme_signal(self) -> None:
-        if self._scheme_connected:
-            return
-        try:
-            hints = self._app.styleHints()
-            signal = getattr(hints, "colorSchemeChanged", None)
-            if signal is not None:
-                signal.connect(self._on_scheme_changed)
-                self._scheme_connected = True
-        except Exception:
-            LOG.debug("Could not connect to Qt's colorSchemeChanged", exc_info=True)
-
-    def _on_scheme_changed(self, *_args) -> None:
-        self._check_system_scheme()
-
-    def _check_system_scheme(self) -> None:
-        if self._mode != "system":
-            return
-        if qt_color_scheme() is not None:
-            # Qt knows the scheme: answering is cheap, stay on this thread.
-            self._on_scheme_tokens(get_tokens_for_mode("system"))
-            return
-        # Qt reports Unknown, so detection falls back to probes that may run
-        # gsettings; keep those off the GUI thread.
-        if self._scheme_thread is not None:
-            return
-        thread = _SchemeThread(self)
-        self._scheme_thread = thread
-        thread.tokensReady.connect(self._on_scheme_tokens)
-        thread.finished.connect(lambda t=thread: self._on_scheme_finished(t))
-        thread.finished.connect(thread.deleteLater)
-        thread.start()
-
-    def _on_scheme_finished(self, thread: _SchemeThread) -> None:
-        if self._scheme_thread is thread:
-            self._scheme_thread = None
-
-    def _on_scheme_tokens(self, tokens: Optional[dict]) -> None:
-        if self._mode != "system" or not tokens:
-            return
-        if tokens != self._tokens:
-            self._apply(tokens)
 
     # ------------------------------------------------------------------
     # Dynamic mode

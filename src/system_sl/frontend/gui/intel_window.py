@@ -11,7 +11,7 @@ import html
 from datetime import datetime
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QMessageBox,
     QProgressBar,
@@ -128,6 +129,85 @@ def _label(text: str, object_name: str, *, wrap: bool = True) -> QLabel:
     label.setTextFormat(Qt.TextFormat.PlainText)
     label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
     return label
+
+
+class _FlowLayout(QLayout):
+    """Left-to-right wrapping layout with even gaps, used for topic pills."""
+
+    def __init__(self, parent=None, spacing: int = 6) -> None:
+        super().__init__(parent)
+        self._items = []
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(spacing)
+
+    def addItem(self, item) -> None:  # noqa: N802 - Qt override
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):  # noqa: N802 - Qt override
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int):  # noqa: N802 - Qt override
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):  # noqa: N802 - Qt override
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt override
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt override
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802 - Qt override
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802 - Qt override
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(
+            margins.left() + margins.right(),
+            margins.top() + margins.bottom(),
+        )
+        return size
+
+    def _do_layout(self, rect: QRect, *, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        effective = rect.adjusted(
+            margins.left(), margins.top(), -margins.right(), -margins.bottom()
+        )
+        spacing = self.spacing()
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width() + spacing
+            if (
+                next_x - spacing > effective.right() + 1
+                and line_height > 0
+            ):
+                x = effective.x()
+                y += line_height + spacing
+                next_x = x + hint.width() + spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x = next_x
+            line_height = max(line_height, hint.height())
+        return y + line_height - rect.y() + margins.bottom()
 
 
 class ArticleCard(QFrame):
@@ -862,14 +942,15 @@ class DailyIntelWindow(QWidget):
         root.addLayout(header)
 
         self.topic_container = QWidget()
+        self.topic_container.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         topic_layout = QVBoxLayout(self.topic_container)
         topic_layout.setContentsMargins(0, 0, 0, 0)
-        topic_layout.setSpacing(4)
+        topic_layout.setSpacing(6)
         topic_layout.addWidget(_label("Your topics", "intelMeta", wrap=False))
-        self.topic_grid = QGridLayout()
-        self.topic_grid.setHorizontalSpacing(4)
-        self.topic_grid.setVerticalSpacing(4)
-        topic_layout.addLayout(self.topic_grid)
+        self.topic_layout = _FlowLayout(spacing=6)
+        topic_layout.addLayout(self.topic_layout)
         root.addWidget(self.topic_container)
         self._topic_buttons: dict[str, QPushButton] = {}
         self._topic_timer = QTimer(self)
@@ -933,7 +1014,7 @@ class DailyIntelWindow(QWidget):
         self.retry_button.clicked.connect(self._manual_refresh)
         self.enable_button = QPushButton("Enable Daily Intel")
         self.enable_button.setObjectName("intelEnablePrimary")
-        self.enable_button.setIcon(get_icon("success"))
+        self.enable_button.setIcon(get_icon("success", role="sys_color_on_primary"))
         self.enable_button.setCursor(Qt.PointingHandCursor)
         self.enable_button.clicked.connect(self._enable_daily_intel)
         self.state_preferences_button = QPushButton(_button_text("Sources & Topics"))
@@ -1213,8 +1294,8 @@ class DailyIntelWindow(QWidget):
     # ------------------------------------------------------------------
 
     def _refresh_topic_chips(self) -> None:
-        while self.topic_grid.count():
-            item = self.topic_grid.takeAt(0)
+        while self.topic_layout.count():
+            item = self.topic_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
@@ -1230,19 +1311,18 @@ class DailyIntelWindow(QWidget):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda checked, name=topic: self._on_topic_toggled(name, checked))
             self._topic_buttons[topic] = button
+            self.topic_layout.addWidget(button)
         self._relayout_topics()
 
     def _relayout_topics(self) -> None:
-        """Wrap compact topic pills according to the available width."""
-        buttons = getattr(self, "_topic_buttons", {})
-        order = getattr(self, "_topic_order", ())
-        if not buttons:
+        """Reflow compact topic pills for the current width."""
+        layout = getattr(self, "topic_layout", None)
+        if layout is None:
             return
-        columns = max(2, min(7, self.width() // 115))
-        for index, topic in enumerate(order):
-            button = buttons.get(topic)
-            if button is not None:
-                self.topic_grid.addWidget(button, index // columns, index % columns)
+        layout.invalidate()
+        container = getattr(self, "topic_container", None)
+        if container is not None:
+            container.updateGeometry()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

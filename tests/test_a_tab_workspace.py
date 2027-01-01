@@ -400,6 +400,34 @@ def _check_test_tab_close_button_closes_its_page(main_win):
     assert workspace.tabs.widget(0) is first_page
 
 
+def _check_test_tour_final_step_targets_notification_settings(main_win):
+    """The last tour step opens Settings -> Notifications and spots its page."""
+    from system_sl.frontend.gui.settings_window import SettingsPane
+    from system_sl.frontend.gui.tour import GuidedTour
+
+    main_win._tour_checked = True  # do not auto-start the first-run tour
+    main_win.show()
+    QApplication.processEvents()
+    steps = main_win._build_tour_steps()
+    last = steps[-1]
+    assert "Notification" in last.text or "reminders" in last.text.lower()
+    tour = GuidedTour(main_win, [last])
+    tour.next()
+    QApplication.processEvents()
+
+    pane = main_win.tab_workspace.get_page(SETTINGS)
+    assert pane is not None
+    assert pane.current_tab() == SettingsPane.NOTIFICATION_TAB
+    assert last.target() is pane.notification_page
+    assert pane.notification_page.isVisible()
+    target = tour._overlay._target
+    assert target is not None
+    assert target.width() > 24 and target.height() > 18
+    tour.finish()
+    main_win.hide()
+    QApplication.processEvents()
+
+
 def _check_test_settings_tabs_are_scrollable(main_win):
     from PySide6.QtWidgets import QScrollArea
 
@@ -422,6 +450,7 @@ def test_tab_basics(main_win, monkeypatch):
     _check_test_materialized_tab_keeps_theme_close_button(main_win)
     _check_test_tab_close_button_closes_its_page(main_win)
     _check_test_settings_tabs_are_scrollable(main_win)
+    _check_test_tour_final_step_targets_notification_settings(main_win)
 
 
 def test_tab_wiring(main_win, monkeypatch):
