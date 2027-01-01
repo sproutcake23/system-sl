@@ -103,21 +103,20 @@ def _repair_autostart() -> None:
     """Point the autostart entry at this copy if it launches nothing useful.
 
     The entry used to keep launching a deleted or older copy after a manual
-    install, so the notifier silently stopped or ran the old version.
+    install or an AppImage rename, so the notifier silently stopped or ran
+    the old version. Compare the whole recorded command (not just a version
+    number parsed from the filename) against what this copy should write:
+    renamed AppImages and moved installations often have no parseable version.
     """
-    from system_sl.utils.auto_updater import appimage_version, running_appimage
-
     autostart = CrossPlatformAutostart("SL-Notifier")
     if not autostart.is_enabled():
         return
 
+    desired = autostart.command_args()
+    recorded_args = autostart.recorded_args()
     recorded = autostart.recorded_executable()
-    if recorded is not None and recorded.is_file():
-        current = running_appimage()
-        recorded_version = appimage_version(recorded.name)
-        current_version = appimage_version(current.name) if current else None
-        if recorded_version is None or current_version is None or recorded_version >= current_version:
-            return
+    if recorded_args == desired and recorded is not None and recorded.is_file():
+        return
 
     autostart.enable()
     print("[cleanup] Repointed autostart at this copy")

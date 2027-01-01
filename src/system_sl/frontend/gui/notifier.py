@@ -44,6 +44,16 @@ def main():
     # Swap in a staged AppImage replacement before anything else touches disk.
     apply_pending_update()
 
+    # Stop old copies left over from a previous version (GUI, --bg, --aw-bg)
+    # and restart background helpers on this image. Without this an old
+    # notifier keeps holding the lock and firing notifications from old code.
+    try:
+        from system_sl.utils.process_cleanup import reap_stale_app_processes
+
+        reap_stale_app_processes()
+    except Exception:
+        log.debug("Could not reap stale app processes", exc_info=True)
+
     # Reuse an existing QApplication when one is already alive. Creating a
     # second one aborts with "Please destroy the QApplication singleton".
     app = QApplication.instance() or QApplication(sys.argv)

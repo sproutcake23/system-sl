@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -223,6 +224,134 @@ class NotificationToast(QFrame):
             callback()
 
 
+class UpdateProgressCard(QFrame):
+    """A persistent bottom-right card for an in-progress app update."""
+
+    closed = Signal(object)
+
+    def __init__(
+        self,
+        title: str,
+        status: str,
+        *,
+        parent: QWidget | None = None,
+        floating: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self._floating = floating
+        self._closing = False
+        self._on_layout_changed: Callable[[], None] | None = None
+
+        if floating:
+            self.setWindowFlags(
+                Qt.WindowType.Tool
+                | Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowStaysOnTopHint
+            )
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+
+        self.setObjectName("updateProgressCard")
+        self.setFixedWidth(_TOAST_WIDTH)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Maximum)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 9, 12, 10)
+        root.setSpacing(4)
+
+        self.title_label = QLabel(title)
+        self.title_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.title_label.setWordWrap(True)
+        self.title_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
+        root.addWidget(self.title_label)
+
+        self.status_label = QLabel(status)
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setWordWrap(True)
+        self.status_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
+        root.addWidget(self.status_label)
+
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(5)
+        self.progress.setRange(0, 0)
+        root.addWidget(self.progress)
+
+        self.refresh_theme()
+
+    def set_status(self, text: str, *, indeterminate: bool = True) -> None:
+        self.status_label.setText(text)
+        if indeterminate:
+            self.progress.setRange(0, 0)
+        self._relayout()
+
+    def set_bytes(self, done: int, total: int) -> None:
+        done = max(0, int(done))
+        total = max(0, int(total))
+        if total > 0:
+            self.progress.setRange(0, 100)
+            pct = max(0, min(100, int(done * 100 / total)))
+            self.progress.setValue(pct)
+            text = (
+                f"Downloading update… {done / (1024 * 1024):.1f} / "
+                f"{total / (1024 * 1024):.1f} MB"
+            )
+        else:
+            self.progress.setRange(0, 0)
+            text = f"Downloading update… {done / (1024 * 1024):.1f} MB"
+        self.status_label.setText(text)
+        self._relayout()
+
+    def set_progress(self, percent: int) -> None:
+        self.progress.setRange(0, 100)
+        self.progress.setValue(max(0, min(100, int(percent))))
+        self._relayout()
+
+    def _relayout(self) -> None:
+        self.adjustSize()
+        if self._on_layout_changed is not None:
+            self._on_layout_changed()
+
+    def refresh_theme(self, tokens: dict | None = None) -> None:
+        tokens = tokens or get_current_theme_tokens()
+        surface = tokens.get("sys_color_surface_raised", "#0e1626")
+        border = tokens.get("sys_color_border", "#2b394f")
+        primary = tokens.get("sys_color_primary", "#1fe0ff")
+        text = tokens.get("sys_color_text_main", "#e6eef9")
+        secondary = tokens.get("sys_color_text_secondary", "#9ab0cc")
+        self.setStyleSheet(
+            f"#updateProgressCard {{ background: {surface}; "
+            f"border: 1px solid {border}; border-left: 3px solid {primary}; "
+            "border-radius: 7px; }"
+            f"#updateProgressCard QLabel {{ color: {text}; font-size: 11px; "
+            "background: transparent; border: none; }"
+            f"QProgressBar {{ background: {border}; border: none; "
+            "border-radius: 2px; }"
+            f"QProgressBar::chunk {{ background: {primary}; border-radius: 2px; }}"
+        )
+        self.title_label.setStyleSheet(
+            f"color: {text}; font-weight: 700; font-size: 11px; "
+            "background: transparent; border: none;"
+        )
+        self.status_label.setStyleSheet(
+            f"color: {secondary}; font-size: 10px; "
+            "background: transparent; border: none;"
+        )
+
+    def dismiss(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self.closed.emit(self)
+        self.close()
+        if not self._floating:
+            self.deleteLater()
+
+
 class CornerOverlayHost(QObject):
     """Positions compact toasts and progress cards inside a host window's bottom-right corner."""
 
@@ -251,6 +380,8 @@ class CornerOverlayHost(QObject):
     def add_toast(self, toast: NotificationToast) -> None:
         toast.setParent(self._host)
         toast.closed.connect(self._on_toast_closed)
+        if hasattr(toast, "_on_layout_changed"):
+            toast._on_layout_changed = self.reposition
         self._toasts.append(toast)
         while len(self._toasts) > _MAX_VISIBLE_TOASTS:
             oldest = self._toasts.pop(0)
@@ -436,6 +567,34 @@ def _on_floating_closed(toast: object) -> None:
     if toast in _floating_toasts:
         _floating_toasts.remove(toast)  # type: ignore[arg-type]
     _position_floating_toasts()
+
+
+def show_progress_toast(
+    widget: QWidget | None,
+    title: str,
+    status: str,
+) -> UpdateProgressCard:
+    """Show a persistent bottom-right progress card for an app update."""
+    host = (widget.window() or widget) if widget is not None else None
+    if _host_is_visible(host):
+        assert host is not None
+        card = UpdateProgressCard(title, status, parent=host)
+        overlay = get_corner_overlay(host)
+        card._on_layout_changed = overlay.reposition
+        overlay.add_toast(card)
+        return card
+
+    card = UpdateProgressCard(title, status, parent=None, floating=True)
+    card._on_layout_changed = _position_floating_toasts
+    card.closed.connect(_on_floating_closed)
+    _floating_toasts.append(card)
+    while len(_floating_toasts) > _MAX_VISIBLE_TOASTS:
+        oldest = _floating_toasts.pop(0)
+        oldest.dismiss()
+    card.adjustSize()
+    _position_floating_toasts()
+    card.show()
+    return card
 
 
 def show_toast(

@@ -36,6 +36,16 @@ def main() -> int:
     # Swap in a staged AppImage replacement before spawning child binaries.
     apply_pending_update()
 
+    # Stop old copies left over from a previous version (GUI, --bg, --aw-bg)
+    # and restart background helpers on this image. Without this an old
+    # notifier keeps holding the lock and firing notifications from old code.
+    try:
+        from system_sl.utils.process_cleanup import reap_stale_app_processes
+
+        reap_stale_app_processes()
+    except Exception:
+        log.debug("Could not reap stale app processes", exc_info=True)
+
     # Guard against stale autostart entries if the user explicitly turned AW off.
     if not is_aw_user_enabled():
         log.info("ActivityWatch is disabled; not starting the AW daemon.")

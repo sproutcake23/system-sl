@@ -40,6 +40,7 @@ from system_sl.frontend.gui.settings_window import SettingsPane
 from system_sl.frontend.gui.toast import (
     get_corner_overlay,
     show_center_toast,
+    show_progress_toast,
     show_toast,
 )
 from system_sl.frontend.gui.tab_workspace import (
@@ -94,7 +95,9 @@ from system_sl.utils.i18n import tr
 from system_sl.utils.tab_session import RESTORE_TABS_DEFAULT, RESTORE_TABS_KEY
 from system_sl.utils.auto_updater import (
     UpdateCheckThread,
+    UpdateDownloadThread,
     apply_pending_update,
+    get_current_version,
     load_auto_update_preference,
     save_auto_update_preference,
 )
@@ -318,6 +321,9 @@ class MainWindow(QMainWindow):
         self._intel_service = None
         self._reminders_dialog = None
         self.update_thread = None
+        self._update_check_thread = None
+        self._update_download_thread = None
+        self._update_progress_card = None
         self._sync_thread = None
         self._sync_worker = None
         self._sync_cancel = threading.Event()
@@ -1406,6 +1412,13 @@ class MainWindow(QMainWindow):
         self.auto_update_check.setChecked(load_auto_update_preference())
         self.auto_update_check.clicked.connect(self._toggle_auto_update)
 
+        self.check_updates_btn = QPushButton(tr("Check for Updates"))
+        self.check_updates_btn.setIcon(get_icon("refresh"))
+        self.check_updates_btn.setToolTip(
+            "Check GitHub for a new version and prompt before downloading it."
+        )
+        self.check_updates_btn.clicked.connect(self._manual_check_for_updates)
+
         self.install_desktop_btn = QPushButton("Install App")
         self.install_desktop_btn.setIcon(get_icon("install"))
         self.install_desktop_btn.clicked.connect(self.install_desktop_shortcut)
@@ -1457,6 +1470,7 @@ class MainWindow(QMainWindow):
                     self.restore_tabs_check,
                     self.close_to_tray_toggle,
                     self.auto_update_check,
+                    self.check_updates_btn,
                     self.google_sync_toggle,
                     self.install_desktop_btn,
                     self.about_button,
@@ -2280,6 +2294,14 @@ class MainWindow(QMainWindow):
             dock_panel.shutdown()
         self.hide()
         self._stop_notifier()
+        if self._update_download_thread is not None:
+            self._update_download_thread.cancel()
+            self._update_download_thread.wait(1500)
+        if self._update_check_thread is not None:
+            self._update_check_thread.wait(500)
+        if self._update_progress_card is not None:
+            self._update_progress_card.dismiss()
+            self._update_progress_card = None
         self._sync_cancel.set()
         if self._searxng_action_worker is not None:
             self._searxng_action_worker.cancel()
@@ -2932,19 +2954,140 @@ class MainWindow(QMainWindow):
         enabled = self.auto_update_check.isChecked()
         save_auto_update_preference(enabled)
 
+    def _set_update_controls_busy(self, busy: bool, label: str = "Check for Updates"):
+        button = getattr(self, "check_updates_btn", None)
+        if button is None:
+            return
+        button.setEnabled(not busy)
+        button.setText(tr(label) if busy else tr("Check for Updates"))
+
     def _check_for_updates(self):
+        """Automatic startup check: silent, throttled, installs when enabled."""
         if not load_auto_update_preference():
             return
-        self.update_thread = UpdateCheckThread()
-        self.update_thread.update_complete.connect(self._on_update_complete)
-        self.update_thread.start()
+        if self._update_check_thread is not None or self._update_download_thread is not None:
+            return
+        thread = UpdateCheckThread(force=False, parent=self)
+        self._update_check_thread = thread
+        self.update_thread = thread
+        thread.update_found.connect(self._start_update_download)
+        thread.finished.connect(self._on_update_check_finished)
+        thread.start()
+
+    def _manual_check_for_updates(self):
+        """User-clicked check: bypass throttle and report the outcome."""
+        if self._update_check_thread is not None or self._update_download_thread is not None:
+            return
+        self._set_update_controls_busy(True, "Checking…")
+        thread = UpdateCheckThread(force=True, parent=self)
+        self._update_check_thread = thread
+        self.update_thread = thread
+        thread.update_found.connect(self._on_manual_update_found)
+        thread.up_to_date.connect(self._on_manual_update_up_to_date)
+        thread.check_failed.connect(self._on_manual_update_check_failed)
+        thread.finished.connect(self._on_update_check_finished)
+        thread.start()
+
+    def _on_update_check_finished(self):
+        thread = self._update_check_thread
+        self._update_check_thread = None
+        if thread is not None:
+            thread.deleteLater()
+        if self.update_thread is thread:
+            self.update_thread = None
+        downloading = self._update_download_thread is not None
+        self._set_update_controls_busy(
+            downloading, "Updating…" if downloading else "Check for Updates"
+        )
+
+    def _on_manual_update_found(self, release):
+        if not isinstance(release, dict):
+            return
+        latest = str(release.get("tag_name", "")).lstrip("v")
+        url = str(release.get("html_url", "") or "")
+        current = get_current_version()
+        box = QMessageBox(self)
+        box.setWindowTitle("Update Available")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(
+            f"Version {latest} is available (you have v{current}).\n\nUpdate now?"
+        )
+        if url:
+            box.setInformativeText(f"Release notes: {url}")
+        update_btn = box.addButton("Update Now", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(update_btn)
+        box.exec()
+        if box.clickedButton() is update_btn:
+            self._start_update_download(release)
+
+    def _on_manual_update_up_to_date(self, version):
+        current = str(version or get_current_version()).lstrip("v")
+        show_toast(
+            self,
+            f"You're on the latest version (v{current}).",
+            level="success",
+            title="Up to date",
+            duration_ms=4000,
+        )
+
+    def _on_manual_update_check_failed(self, message):
+        show_toast(
+            self,
+            message,
+            level="warning",
+            title="Update check failed",
+            duration_ms=8000,
+        )
+
+    def _start_update_download(self, release):
+        if not isinstance(release, dict):
+            return
+        if self._update_download_thread is not None:
+            return
+        self._set_update_controls_busy(True, "Updating…")
+        self._update_progress_card = show_progress_toast(
+            self, "Updating THE SYSTEM", "Preparing update…"
+        )
+        thread = UpdateDownloadThread(release, parent=self)
+        self._update_download_thread = thread
+        thread.stage.connect(self._on_update_stage)
+        thread.bytes_progress.connect(self._on_update_bytes_progress)
+        thread.update_complete.connect(self._on_update_complete)
+        thread.finished.connect(self._on_update_download_finished)
+        thread.start()
+
+    def _on_update_stage(self, text):
+        card = self._update_progress_card
+        if card is not None:
+            card.set_status(text, indeterminate=not str(text).startswith("Downloading"))
+
+    def _on_update_bytes_progress(self, done, total):
+        card = self._update_progress_card
+        if card is not None:
+            card.set_bytes(done, total)
 
     def _on_update_complete(self, success, message):
-        if success:
-            show_toast(self, message, level="success", title="Auto Update", duration_ms=6000)
-        else:
-            if "Updated to" not in message:
-                show_toast(self, message, level="warning", title="Auto Update", duration_ms=6000)
+        card = self._update_progress_card
+        if card is not None:
+            card.dismiss()
+            self._update_progress_card = None
+        level = "success" if success else "warning"
+        title = "Update" if success else "Update failed"
+        show_toast(
+            self,
+            message,
+            level=level,
+            title=title,
+            duration_ms=7000 if success else 8000,
+        )
+
+    def _on_update_download_finished(self):
+        thread = self._update_download_thread
+        self._update_download_thread = None
+        if thread is not None:
+            thread.deleteLater()
+        self._set_update_controls_busy(False)
 
 
 def _finish_check(flag, ok, details):
@@ -3254,6 +3397,17 @@ def main():
 
     # Swap in a staged AppImage replacement before anything else touches disk.
     apply_pending_update()
+
+    # Stop old copies left over from a previous version and restart the
+    # background helpers on the new image before the window opens.
+    try:
+        from system_sl.utils.process_cleanup import reap_stale_app_processes
+
+        reap_stale_app_processes()
+    except Exception:
+        logging.getLogger(__name__).debug(
+            "Could not reap stale app processes", exc_info=True
+        )
 
     app = QApplication(sys.argv)
     _mark("QApplication")
