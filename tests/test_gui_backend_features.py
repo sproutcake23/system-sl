@@ -212,7 +212,7 @@ def test_engine_settings_page_save_validate_and_reset(gui_env):
 
     pane = SettingsPane(QWidget())
     assert pane.ENGINE_TAB == 2
-    assert pane.tabs.tabText(pane.ENGINE_TAB) == "Goals & Priority"
+    assert pane.tabs.tabText(pane.ENGINE_TAB) == "Goals"
 
     saved_events = []
     pane.engine_saved.connect(lambda: saved_events.append(True))

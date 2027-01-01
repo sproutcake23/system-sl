@@ -82,7 +82,7 @@ class SettingsPane(QWidget):
         self.tabs.setUsesScrollButtons(True)
         self.tabs.addTab(general_tab, "General")
         self.tabs.addTab(_scrollable(self.llm_page), "LLM")
-        self.tabs.addTab(_scrollable(self.engine_page), "Goals & Priority")
+        self.tabs.addTab(_scrollable(self.engine_page), "Goals")
         self.tabs.addTab(_scrollable(self.knowledge_page), "Knowledge")
         self.tabs.addTab(_scrollable(self.local_model_page), "Local Model")
         self.tabs.addTab(_scrollable(self.notification_page), "Notifications")
