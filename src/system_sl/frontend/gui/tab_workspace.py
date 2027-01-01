@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Callable, Iterator, Optional
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -32,7 +32,6 @@ from PySide6.QtWidgets import (
 )
 
 from system_sl.frontend.gui.icons import get_icon
-from system_sl.frontend.gui.theme import get_current_theme_tokens
 from system_sl.utils.tab_session import load_tab_session, save_tab_session
 
 logger = logging.getLogger(__name__)
@@ -93,20 +92,15 @@ class _TabCloseButton(QToolButton):
 
 
 class TabBar(QTabBar):
-    """Tab bar with permanent Agent toggle and drag-to-detach support.
+    """Tab bar with drag-to-detach support.
 
-    QTabWidget has no API for placing a widget between tabs, so the Agent button
-    is painted directly into the bar just after the last tab. Dragging a tab
-    within the strip still reorders it; dragging it out of the strip requests
-    a separate window instead. The "+" button has been removed (new Agent tabs
-    are created via the dock only).
+    The persistent Agent dock toggle is a real corner widget on the
+    ``QTabWidget`` (see ``MainWindow``), so the bar itself paints nothing:
+    dragging a tab within the strip still reorders it; dragging it out of
+    the strip requests a separate window instead.
     """
 
     tabDetachRequested = Signal(int)
-    agentToggled = Signal(bool)
-
-    _AGENT_BTN_WIDTH = 100
-    _AGENT_BTN_MARGIN = 8
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -117,64 +111,8 @@ class TabBar(QTabBar):
         self._drag_index = -1
         self._drag_origin: Optional[QPoint] = None
         self._detaching = False
-        self._hover_agent = False
-        self._agent_visible = True
-
-    def tabSizeHint(self, index: int) -> QSize:
-        size = super().tabSizeHint(index)
-        if index == self.count() - 1:
-            # Reserve room for the painted Agent button after the last tab.
-            size.setWidth(size.width() + self._AGENT_BTN_WIDTH + 2 * self._AGENT_BTN_MARGIN)
-        return size
-
-    def _agent_rect(self) -> QRect:
-        x = self.tabRect(self.count() - 1).right() + self._AGENT_BTN_MARGIN if self.count() else self._AGENT_BTN_MARGIN
-        height = min(28, self.height() - 4)
-        if height <= 0:
-            return QRect()
-        return QRect(x, (self.height() - height) // 2, self._AGENT_BTN_WIDTH, height)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        agent_rect = self._agent_rect()
-        if agent_rect.isEmpty():
-            return
-        tokens = get_current_theme_tokens()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        # Draw Agent toggle button
-        bg_color = tokens.get(
-            "sys_color_primary_soft" if self._hover_agent else "sys_color_surface",
-            "#5b9bf8" if self._hover_agent else "#0c0e12",
-        )
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(bg_color))
-        painter.drawRoundedRect(agent_rect, 8, 8)
-        painter.setPen(
-            QPen(
-                QColor(
-                    tokens.get(
-                        "sys_color_text_highlight" if self._hover_agent else "sys_color_text_main",
-                        "#ffffff" if self._hover_agent else "#eaf7f7",
-                    )
-                )
-            )
-        )
-        # Inverted label fix: "Hide Agent" when dock IS visible (open), "Show Agent" when dock IS hidden (closed)
-        text = "Hide Agent" if self._agent_visible else "Show Agent"
-        painter.drawText(agent_rect, Qt.AlignmentFlag.AlignCenter, text)
-
-        painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self._agent_rect().contains(
-            event.position().toPoint()
-        ):
-            self._agent_visible = not self._agent_visible
-            self.agentToggled.emit(self._agent_visible)
-            self.update(self._agent_rect())
-            return
         self._drag_index = -1
         self._drag_origin = None
         if event.button() == Qt.MouseButton.LeftButton:
@@ -185,12 +123,6 @@ class TabBar(QTabBar):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        agent_rect = self._agent_rect()
-        agent_hovered = agent_rect.contains(event.position().toPoint())
-        if agent_hovered != self._hover_agent:
-            self._hover_agent = agent_hovered
-            self.update(agent_rect)
-
         if (
             not self._detaching
             and self._drag_index >= 0
@@ -217,12 +149,6 @@ class TabBar(QTabBar):
         self._drag_origin = None
         self._detaching = False
         super().mouseReleaseEvent(event)
-
-    def leaveEvent(self, event) -> None:
-        if self._hover_agent:
-            self._hover_agent = False
-            self.update(self._agent_rect())
-        super().leaveEvent(event)
 
 
 class DetachedTabWindow(QWidget):
