@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLayout,
     QSizePolicy,
+    QSlider,
     QSystemTrayIcon,
     QMenu,
 )
@@ -54,6 +55,17 @@ from system_sl.frontend.gui.tab_workspace import (
 from system_sl.frontend.gui.motion import animate_width
 from system_sl.frontend.gui.theme import THEME_MODE_LABELS, THEME_MODES
 from system_sl.frontend.gui.theme_manager import get_theme_manager
+from system_sl.frontend.gui.transparency import (
+    DEFAULT_TRANSPARENCY,
+    MAX_TRANSPARENCY,
+    MIN_TRANSPARENCY,
+    TRANSPARENCY_STEP,
+    WINDOW_TRANSPARENCY_KEY,
+    apply_window_transparency,
+    clamp_transparency,
+    load_transparency,
+    transparency_tooltip,
+)
 from system_sl.frontend.gui.icons import get_icon, initialize_icons
 from system_sl import __version__
 from system_sl.utils import (
@@ -350,6 +362,7 @@ class MainWindow(QMainWindow):
 
         main_container = AmbientBackdrop()
         self.setCentralWidget(main_container)
+        apply_window_transparency(self, load_transparency(self.settings))
         layout = QHBoxLayout(main_container)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
@@ -1368,6 +1381,34 @@ class MainWindow(QMainWindow):
         )
         self.reduce_motion_check.toggled.connect(self._toggle_reduce_motion)
 
+        self.transparency_slider = QSlider(Qt.Orientation.Horizontal)
+        self.transparency_slider.setRange(MIN_TRANSPARENCY, MAX_TRANSPARENCY)
+        self.transparency_slider.setSingleStep(TRANSPARENCY_STEP)
+        self.transparency_slider.setPageStep(TRANSPARENCY_STEP * 2)
+        self.transparency_slider.setTickInterval(10)
+        self.transparency_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.transparency_slider.setMinimumWidth(180)
+        self.transparency_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.transparency_slider.setToolTip(transparency_tooltip())
+        self.transparency_slider.setAccessibleName("Window transparency")
+        self.transparency_slider.setValue(load_transparency(self.settings))
+        self.transparency_value_label = QLabel()
+        self.transparency_value_label.setMinimumWidth(38)
+        self.transparency_value_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        self._update_transparency_label(self.transparency_slider.value())
+        self.transparency_slider.valueChanged.connect(
+            self._on_transparency_changed
+        )
+        self.transparency_row = QWidget()
+        transparency_layout = QHBoxLayout(self.transparency_row)
+        transparency_layout.setContentsMargins(0, 0, 0, 0)
+        transparency_layout.setSpacing(8)
+        transparency_layout.addWidget(QLabel("Window transparency"))
+        transparency_layout.addWidget(self.transparency_slider)
+        transparency_layout.addWidget(self.transparency_value_label)
+
         self.profile_button = QPushButton("Manage Goals")
         self.profile_button.setIcon(get_icon("goals"))
         self.profile_button.clicked.connect(self._edit_goals_from_settings)
@@ -1447,6 +1488,7 @@ class MainWindow(QMainWindow):
                     self.theme_combo,
                     self.theme_preview,
                     self.reduce_motion_check,
+                    self.transparency_row,
                     self.theme_status,
                 ),
             ),
@@ -1996,6 +2038,12 @@ class MainWindow(QMainWindow):
             self.close_to_tray_enabled = False
             self.close_to_tray_toggle.setChecked(False)
             self.restore_tabs_check.setChecked(RESTORE_TABS_DEFAULT)
+            if hasattr(self, "transparency_slider"):
+                self.transparency_slider.blockSignals(True)
+                self.transparency_slider.setValue(DEFAULT_TRANSPARENCY)
+                self.transparency_slider.blockSignals(False)
+                self._update_transparency_label(DEFAULT_TRANSPARENCY)
+            apply_window_transparency(self, DEFAULT_TRANSPARENCY)
             if hasattr(self, "web_search_combo"):
                 self._revert_web_search_combo("ddgs")
                 self._set_searxng_status_text("", visible=False)
@@ -2901,6 +2949,18 @@ class MainWindow(QMainWindow):
     def _toggle_reduce_motion(self, enabled: bool) -> None:
         self.settings.setValue("reduce_motion", bool(enabled))
         self.settings.sync()
+
+    def _update_transparency_label(self, percent: int) -> None:
+        label = getattr(self, "transparency_value_label", None)
+        if label is not None:
+            label.setText(f"{clamp_transparency(percent)}%")
+
+    def _on_transparency_changed(self, value: int) -> None:
+        percent = clamp_transparency(value)
+        self.settings.setValue(WINDOW_TRANSPARENCY_KEY, percent)
+        self.settings.sync()
+        self._update_transparency_label(percent)
+        apply_window_transparency(self, percent)
 
     def notify(self, message: str, duration_ms: int = 2200) -> None:
         """Show a lightweight non-blocking toast over the main window."""

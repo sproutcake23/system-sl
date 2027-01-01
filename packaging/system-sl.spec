@@ -72,6 +72,8 @@ datas.append((str(ROOT / "packaging/research/browser_manifest.json"), "research"
 # SearXNG templates for the optional managed local search backend. The stack
 # itself is pulled/downloaded on demand (see services/searxng.py).
 datas.append((str(ROOT / "packaging/searxng"), "searxng"))
+# Pinned wallust download metadata, used only if the bundled binary is absent.
+datas.append((str(ROOT / "packaging/wallust/manifest.json"), "wallust"))
 binaries = []
 hiddenimports = ["pytesseract", "pdf2image", "pdf2image.pdf2image"]
 # system_sl.utils and system_sl.core load their exports lazily through

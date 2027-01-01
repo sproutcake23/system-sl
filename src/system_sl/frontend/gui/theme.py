@@ -1095,6 +1095,39 @@ QListWidget::item:selected {{
     border-left: 2px solid {t['sys_color_primary']};
 }}
 
+/* --- Sliders --- */
+QSlider:horizontal {{
+    height: 22px;
+}}
+QSlider::groove:horizontal {{
+    height: 4px;
+    background-color: {t['sys_color_surface_raised']};
+    border: 1px solid {t['sys_color_border_hairline']};
+    border-radius: {t['radius_pill']};
+}}
+QSlider::sub-page:horizontal {{
+    background-color: {t['sys_color_primary']};
+    border-radius: {t['radius_pill']};
+}}
+QSlider::add-page:horizontal {{
+    background-color: {t['sys_color_surface_raised']};
+    border-radius: {t['radius_pill']};
+}}
+QSlider::handle:horizontal {{
+    width: 14px;
+    height: 14px;
+    margin: -6px 0;
+    background-color: {t['sys_color_primary']};
+    border: 1px solid {t['sys_color_edge_light']};
+    border-radius: {t['radius_pill']};
+}}
+QSlider::handle:horizontal:hover {{
+    background-color: {t['sys_color_primary_light']};
+}}
+QSlider::handle:horizontal:disabled {{
+    background-color: {t['sys_color_text_muted']};
+}}
+
 /* --- Progress bar --- */
 QProgressBar {{
     background-color: {t['sys_color_surface_raised']};

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": "3.5.2",
+  "assets": {
+    "linux_x86_64": {
+      "filename": "wallust-3.5.2-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "92e11a841827ea6c2af28290d2cf4908db07dff4aee8dec1b7f1133cbf72c6e2",
+      "size": 2436694,
+      "download_url": "https://codeberg.org/explosion-mental/wallust/releases/download/3.5.2/wallust-3.5.2-x86_64-unknown-linux-musl.tar.gz"
+    },
+    "windows_x86_64": {
+      "filename": "wallust-3.5.2-x86_64-pc-windows-gnu.tar.gz",
+      "sha256": "0f06d38ce329c9d0e26447eef63ba09ab2f3255663814986213cd7061f596e4f",
+      "size": 2307077,
+      "download_url": "https://codeberg.org/explosion-mental/wallust/releases/download/3.5.2/wallust-3.5.2-x86_64-pc-windows-gnu.tar.gz"
+    }
+  }
+}

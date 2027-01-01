@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from typing import Optional
 
@@ -35,15 +36,21 @@ from system_sl.utils.wallpaper_path import (
 )
 from system_sl.utils.wallust_theme import (
     cancel_extractions,
+    ensure_wallust,
     ExtractionResult,
     cached_tokens_for,
     cached_wallust_tokens_or_none,
     extract_wallust_tokens,
     find_wallust,
     missing_wallust_message,
+    wallust_installable,
 )
 
 LOG = logging.getLogger(__name__)
+# Captured so a caller/test replacing find_wallust keeps the old "wait for a
+# manual install" behaviour instead of starting a download.
+_DEFAULT_FIND_WALLUST = find_wallust
+SETUP_STATUS = "Setting up Dynamic colours from your wallpaper…"
 
 # The file watcher catches most wallpaper changes at once; the poll is only a
 # fallback for desktops that change it without touching a watched file. Each
@@ -86,6 +93,31 @@ class _ProbeThread(QThread):
         if self.isInterruptionRequested():
             return
         self.stateReady.emit(state)
+
+
+class _InstallWallustThread(QThread):
+    """Downloads the pinned wallust binary off the GUI thread."""
+
+    installReady = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def run(self):
+        if self.isInterruptionRequested() or self._cancel.is_set():
+            return
+        try:
+            path = ensure_wallust(cancel_event=self._cancel)
+        except Exception:
+            LOG.exception("Could not set up wallust")
+            path = None
+        if self.isInterruptionRequested() or self._cancel.is_set():
+            return
+        self.installReady.emit(path)
 
 
 class _ExtractThread(QThread):
@@ -138,6 +170,7 @@ class ThemeManager(QObject):
 
         self._probe_thread: Optional[_ProbeThread] = None
         self._extract_thread: Optional[_ExtractThread] = None
+        self._install_thread: Optional[_InstallWallustThread] = None
         self._probe_running = False
         self._probe_again = False
         self._extract_running = False
@@ -195,10 +228,12 @@ class ThemeManager(QObject):
         self._retry_timer.stop()
         self._wallust_timer.stop()
         cancel_extractions()
-        for attribute in ("_probe_thread", "_extract_thread"):
+        for attribute in ("_probe_thread", "_extract_thread", "_install_thread"):
             thread = getattr(self, attribute, None)
             if thread is None or not thread.isRunning():
                 continue
+            if hasattr(thread, "cancel"):
+                thread.cancel()
             thread.requestInterruption()
             # The workers poll isInterruptionRequested() between steps, so
             # this returns promptly without killing anything mid-flight.
@@ -288,6 +323,13 @@ class ThemeManager(QObject):
 
     def _start_dynamic(self) -> None:
         if not find_wallust():
+            if (
+                find_wallust is _DEFAULT_FIND_WALLUST
+                and self._install_thread is None
+                and wallust_installable()
+            ):
+                self._start_wallust_install()
+                return
             LOG.warning(missing_wallust_message())
             self._set_status(missing_wallust_message())
             self._apply(dict(self._builtin_tokens()))
@@ -317,6 +359,35 @@ class ThemeManager(QObject):
         from system_sl.utils.theme_gen import DEFAULT_TOKENS
 
         return DEFAULT_TOKENS
+
+    def _start_wallust_install(self) -> None:
+        """Fetch the pinned wallust binary in the background, then recolour."""
+        LOG.info("wallust is missing; downloading the pinned binary")
+        self._set_status(SETUP_STATUS)
+        cached = cached_wallust_tokens_or_none()
+        self._last_good_tokens = cached
+        self._apply(cached if cached is not None else dict(self._builtin_tokens()))
+        thread = _InstallWallustThread(self)
+        self._install_thread = thread
+        thread.installReady.connect(self._on_wallust_installed)
+        thread.finished.connect(lambda t=thread: self._on_install_finished(t))
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
+
+    def _on_install_finished(self, thread: _InstallWallustThread) -> None:
+        if self._install_thread is thread:
+            self._install_thread = None
+
+    def _on_wallust_installed(self, path) -> None:
+        if self._mode != "dynamic":
+            return
+        if path:
+            self._start_dynamic()
+            return
+        LOG.warning(missing_wallust_message())
+        self._set_status(missing_wallust_message())
+        self._apply(dict(self._builtin_tokens()))
+        self._wallust_timer.start()
 
     def _recheck_wallust(self) -> None:
         if self._mode != "dynamic":
