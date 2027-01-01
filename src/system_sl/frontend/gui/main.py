@@ -482,17 +482,16 @@ class MainWindow(QMainWindow):
         dock_layout.setContentsMargins(0, 0, 0, 0)
         dock_layout.setSpacing(0)
 
+        # Minimal dock header: only the toggle button, no "Agent & Search" label
         dock_header = QFrame()
         dock_header.setObjectName("chatCommandBar")
         dock_header_layout = QHBoxLayout(dock_header)
-        dock_header_layout.setContentsMargins(10, 6, 10, 6)
-        dock_label = QLabel("Agent & Search")
-        dock_label.setStyleSheet("font-weight: 600; font-size: 12px;")
-        dock_header_layout.addWidget(dock_label)
+        dock_header_layout.setContentsMargins(10, 4, 10, 4)
+        dock_header_layout.setSpacing(6)
         dock_header_layout.addStretch(1)
         self.dock_toggle = QPushButton("Hide Agent")
         self.dock_toggle.setIcon(get_icon("sidebar_collapse"))
-        self.dock_toggle.setFixedHeight(SIDEBAR_BUTTON_SIZE)
+        self.dock_toggle.setFixedSize(28, 28)
         self.dock_toggle.setToolTip("Hide Agent dock")
         self.dock_toggle.setAccessibleName("Hide Agent dock")
         self.dock_toggle.clicked.connect(self._toggle_agent_dock)
@@ -1064,23 +1063,21 @@ class MainWindow(QMainWindow):
             self.settings.sync()
 
     def _toggle_agent_dock(self) -> None:
-        visible = self.agent_dock.isHidden()
-        self.agent_dock.setHidden(not visible)
-        self._agent_dock_user_collapsed = not visible
-        self.dock_toggle.setText("Show Agent" if visible else "Hide Agent")
+        was_hidden = self.agent_dock.isHidden()
+        self.agent_dock.setHidden(not was_hidden)
+        self._agent_dock_user_collapsed = not was_hidden
+        # After toggle: if dock is now visible, say "Hide Agent"; if now hidden, say "Show Agent"
+        self.dock_toggle.setText("Hide Agent" if not was_hidden else "Show Agent")
         self.dock_toggle.setIcon(
-            get_icon("sidebar_expand" if visible else "sidebar_collapse")
+            get_icon("sidebar_collapse" if not was_hidden else "sidebar_expand")
         )
-        self.settings.setValue("agent_dock_collapsed", not visible)
+        self.settings.setValue("agent_dock_collapsed", not was_hidden)
         self.settings.sync()
-        self.dock_toggle.setIcon(
-            get_icon("sidebar_expand" if not visible else "sidebar_collapse")
-        )
         self.dock_toggle.setToolTip(
-            "Expand Agent dock" if not visible else "Collapse Agent dock"
+            "Collapse Agent dock" if not was_hidden else "Expand Agent dock"
         )
         self.dock_toggle.setAccessibleName(self.dock_toggle.toolTip())
-        if visible:
+        if was_hidden:
             self._apply_splitter_sizes()
 
     def resizeEvent(self, event) -> None:
@@ -3174,6 +3171,14 @@ def main():
 
     app = QApplication(sys.argv)
     _mark("QApplication")
+
+    # Register bundled fonts: Geist and JetBrains Mono
+    from PySide6.QtGui import QFontDatabase
+    from pathlib import Path
+    fonts_dir = Path(__file__).parent / "assets" / "fonts"
+    for font_file in fonts_dir.glob("*.ttf"):
+        QFontDatabase.addApplicationFont(str(font_file))
+    _mark("fonts")
 
     initialize_icons()
     get_theme_manager(app).start()
