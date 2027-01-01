@@ -530,3 +530,64 @@ def test_llm_saved_always_resets_global_agent_cache(main_win, monkeypatch):
     main_win._on_llm_saved()
     assert calls == ["global", "global"]
     assert seen == [False]
+
+
+def test_aw_url_edit_validates_and_reports(main_win, monkeypatch):
+    from system_sl.frontend.gui import main as main_mod
+    from system_sl.services import aw_provider
+
+    class _ExternalProvider:
+        mode = aw_provider.MODE_EXTERNAL
+        base_url = "http://127.0.0.1:5600"
+
+        def is_enabled(self):
+            return False
+
+    saved = []
+    probes = []
+    warnings = []
+    infos = []
+    monkeypatch.setattr(main_mod, "get_provider", lambda: _ExternalProvider())
+    monkeypatch.setattr(main_mod, "set_aw_mode", lambda *a, **kw: saved.append((a, kw)))
+    monkeypatch.setattr(
+        main_mod,
+        "probe_server",
+        lambda url, timeout=1.0: (probes.append((url, timeout)), False)[1],
+    )
+    monkeypatch.setattr(
+        main_mod.QMessageBox, "warning", lambda *_a, **_kw: warnings.append(_a[-1])
+    )
+    monkeypatch.setattr(
+        main_mod.QMessageBox, "information", lambda *_a, **_kw: infos.append(_a[-1])
+    )
+
+    main_win.aw_mode_combo.blockSignals(True)
+    main_win.aw_mode_combo.setCurrentIndex(
+        main_win.aw_mode_combo.findData(aw_provider.MODE_EXTERNAL)
+    )
+    main_win.aw_mode_combo.blockSignals(False)
+
+    main_win.aw_url_field.setText("not-a-url")
+    main_win._on_aw_url_edited()
+    assert saved == []
+    assert probes == []
+    assert warnings == ["Enter an http:// or https:// address."]
+    assert main_win.aw_url_field.text() == "http://127.0.0.1:5600"
+
+    main_win.aw_url_field.setText(" http://127.0.0.1:9999/ ")
+    main_win._on_aw_url_edited()
+    assert saved == [
+        ((aw_provider.MODE_EXTERNAL, "http://127.0.0.1:9999"), {"enabled": main_win.activitywatch_check.isChecked()})
+    ]
+    assert probes == [("http://127.0.0.1:9999", 2.0)]
+    assert len(infos) == 1
+    assert "No server answered at http://127.0.0.1:9999" in infos[0]
+
+
+def test_clean_aw_url_checks_scheme_and_host():
+    from system_sl.frontend.gui.main import _clean_aw_url
+
+    assert _clean_aw_url(" http://127.0.0.1:5600/ ") == "http://127.0.0.1:5600"
+    assert _clean_aw_url("https://aw.example.com") == "https://aw.example.com"
+    for bad in ("", "127.0.0.1:5600", "http://", "ftp://aw.example.com", "javascript:alert(1)"):
+        assert _clean_aw_url(bad) is None

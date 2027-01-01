@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 from system_sl.frontend.gui.desktop_entry import install_desktop_entry
@@ -268,6 +269,15 @@ SIDEBAR_VERTICAL_MARGIN = 9
 SIDEBAR_SPACING = 10
 SETTINGS_SECTION_GAP = 12
 UNCONSTRAINED_WIDTH = 16777215  # QWIDGETSIZE_MAX
+
+
+def _clean_aw_url(raw: str) -> str | None:
+    """Normalize an external ActivityWatch URL, or None when it is unusable."""
+    url = " ".join(str(raw or "").split()).rstrip("/")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    return url
 
 
 class _ClickableLabel(QLabel):
@@ -2116,13 +2126,32 @@ class MainWindow(QMainWindow):
             return
         if self.aw_mode_combo.currentData() != MODE_EXTERNAL:
             return
-        url = self.aw_url_field.text().strip().rstrip("/")
-        if not url.startswith(("http://", "https://")):
+        url = _clean_aw_url(self.aw_url_field.text())
+        if url is None:
+            QMessageBox.warning(
+                self,
+                "Invalid address",
+                "Enter an http:// or https:// address.",
+            )
             self._sync_aw_mode_controls()
+            return
+        provider = get_provider()
+        if (
+            provider.mode == MODE_EXTERNAL
+            and url == (getattr(provider, "base_url", "") or "").rstrip("/")
+        ):
             return
         set_aw_mode(
             MODE_EXTERNAL, url, enabled=self.activitywatch_check.isChecked()
         )
+        if not probe_server(url, timeout=2.0):
+            QMessageBox.information(
+                self,
+                "ActivityWatch server not responding",
+                f"No server answered at {url} yet.\n\n"
+                "Tracking will use it automatically once it is running.",
+            )
+        self._sync_aw_mode_controls()
 
     def _toggle_activitywatch(self, enabled: bool) -> None:
         self.activitywatch_check.setEnabled(False)
@@ -2248,19 +2277,16 @@ class MainWindow(QMainWindow):
             "Server address:",
             text=initial_url,
         )
-        url = url.strip().rstrip("/")
-        if not ok or not url:
+        url = _clean_aw_url(url) if ok else None
+        if url is None:
+            if ok:
+                QMessageBox.warning(
+                    self,
+                    "Invalid address",
+                    "Enter an http:// or https:// address.",
+                )
             mark_install_prompt_dismissed()
             set_aw_mode(MODE_MANAGED, enabled=False)
-            return
-        if not url.startswith(("http://", "https://")):
-            show_toast(
-                self,
-                "Enter an http:// or https:// address.",
-                level="warning",
-                title="Invalid address",
-            )
-            mark_install_prompt_dismissed()
             return
         set_aw_mode(MODE_EXTERNAL, url, enabled=True)
         mark_install_prompt_dismissed()
