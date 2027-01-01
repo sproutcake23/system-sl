@@ -111,9 +111,11 @@ if wallust is None:
     )
 elif IS_WINDOWS:
     # Copy the Rust executable untouched; it has no side-by-side DLLs to scan.
-    datas.append((str(wallust), "."))
+    # Share the "wallust" directory with the pinned manifest below: putting the
+    # Linux binary at "." would collide with that directory in the bundle.
+    datas.append((str(wallust), "wallust"))
 else:
-    binaries.append((str(wallust), "."))
+    binaries.append((str(wallust), "wallust"))
 
 # Persona vectors use all-MiniLM-L6-v2 via ONNX Runtime. spaCy is no
 # longer a dependency; exclude it so a build machine that happens to have it

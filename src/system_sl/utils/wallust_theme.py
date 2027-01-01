@@ -91,10 +91,14 @@ def _bundled_dirs():
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         yield Path(meipass)
+        yield Path(meipass) / "wallust"
         yield Path(meipass) / "_internal"
+        yield Path(meipass) / "_internal" / "wallust"
     executable = Path(sys.executable)
     yield executable.parent
+    yield executable.parent / "wallust"
     yield executable.parent / "_internal"
+    yield executable.parent / "_internal" / "wallust"
     # A source checkout built locally: <repo>/vendor/wallust/wallust.
     yield Path(__file__).resolve().parents[3] / "vendor" / "wallust"
 
