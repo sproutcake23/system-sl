@@ -584,13 +584,19 @@ def install_update(new_binary: Path) -> None:
             f"Exec={target_path}",
             f"Path={target_path.parent}",
             "Terminal=false",
-            "Icon=utilities-terminal",
+            "Icon=system-sl",
             "Categories=Utility;",
             "Comment=Arise, Player.",
         ]
         with open(shortcut_file, "w") as f:
             f.write("\n".join(content))
         os.chmod(shortcut_file, 0o755)
+        try:
+            from system_sl.utils.appimage_install import install_icon
+
+            install_icon()
+        except OSError:
+            pass
     else:
         desktop = Path(os.environ["USERPROFILE"]) / "Desktop"
         write_windows_shortcut(desktop / "THE SYSTEM.lnk", target_path)

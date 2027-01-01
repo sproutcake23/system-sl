@@ -14,9 +14,23 @@ from system_sl.utils.host_env import host_env
 
 APPLICATIONS_DIR = Path.home() / "Applications"
 DESKTOP_FILE = Path.home() / ".local" / "share" / "applications" / "system-sl.desktop"
-ICON_FILE = (
-    Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "system-sl.svg"
-)
+
+
+def user_icon_file() -> Path:
+    """Location of the per-user hicolor app icon."""
+    return (
+        Path.home()
+        / ".local"
+        / "share"
+        / "icons"
+        / "hicolor"
+        / "scalable"
+        / "apps"
+        / "system-sl.svg"
+    )
+
+
+ICON_FILE = user_icon_file()
 
 
 def _quote_exec_arg(arg: str) -> str:
@@ -31,21 +45,24 @@ def _quote_exec_arg(arg: str) -> str:
 
 
 def _find_bundled_icon() -> Path | None:
-    candidates = []
     if os.environ.get("APPDIR"):
-        candidates.append(Path(os.environ["APPDIR"]) / "system-sl.svg")
-    if hasattr(sys, "_MEIPASS"):
-        candidates.append(Path(sys._MEIPASS) / "assets" / "system-sl.svg")
-    candidates.append(Path(__file__).resolve().parents[1] / "assets" / "system-sl.svg")
-    return next((path for path in candidates if path.is_file()), None)
+        appdir_icon = Path(os.environ["APPDIR"]) / "system-sl.svg"
+        if appdir_icon.is_file():
+            return appdir_icon
+    from system_sl.utils.paths import get_asset_path
+
+    icon = get_asset_path("system-sl.svg")
+    return icon if icon.is_file() else None
 
 
-def _install_icon() -> bool:
+def install_icon(destination: Path | None = None) -> bool:
+    """Copy the bundled app icon into the user's hicolor theme."""
     icon = _find_bundled_icon()
     if icon is None:
         return False
-    ICON_FILE.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(icon, ICON_FILE)
+    target = destination or user_icon_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(icon, target)
     return True
 
 
@@ -82,7 +99,7 @@ def _refresh_kde_menu_cache() -> None:
 
 def write_desktop_entry(appimage: Path) -> None:
     """Write the menu entry that launches ``appimage``."""
-    icon = "system-sl" if ICON_FILE.is_file() else "utilities-terminal"
+    icon = "system-sl" if user_icon_file().is_file() else "utilities-terminal"
     DESKTOP_FILE.parent.mkdir(parents=True, exist_ok=True)
     DESKTOP_FILE.write_text(
         "[Desktop Entry]\n"
@@ -128,6 +145,6 @@ def install_appimage(appimage: Path) -> Path:
         APPLICATIONS_DIR.mkdir(parents=True, exist_ok=True)
         shutil.move(appimage, target)
     os.chmod(target, 0o755)
-    _install_icon()
+    install_icon()
     appimage_moved(target, create_entry=True)
     return target

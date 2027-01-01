@@ -104,6 +104,7 @@ from system_sl.utils.worker_threads import (
     shutdown_workers,
 )
 from system_sl.utils.i18n import tr
+from system_sl.utils.paths import get_asset_path
 from system_sl.utils.tab_session import RESTORE_TABS_DEFAULT, RESTORE_TABS_KEY
 from system_sl.utils.auto_updater import (
     UpdateCheckThread,
@@ -326,6 +327,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("Main Menu")
         self.setMinimumSize(QSize(700, 400))
+        icon_path = get_asset_path("system-sl.png")
+        if icon_path.is_file():
+            self.setWindowIcon(QIcon(str(icon_path)))
 
         self.settings = QSettings("system-sl", "AppConfig")
         self.theme_manager = get_theme_manager()
@@ -1487,14 +1491,14 @@ class MainWindow(QMainWindow):
             self._set_searxng_status_text(f"Checking SearXNG at {ws_url}...")
             self._start_searxng_status_probe(ws_url)
 
-        # Theme picker: Default, Light, Dark or Dynamic.
+        # Theme picker: Ember & Steel, Light, Dark or Dynamic.
         self.theme_combo = QComboBox()
         self.theme_combo.setMinimumWidth(170)
         self.theme_combo.setCursor(Qt.PointingHandCursor)
         for mode in THEME_MODES:
             self.theme_combo.addItem(THEME_MODE_LABELS[mode], mode)
         self.theme_combo.setToolTip(
-            "Default is the built-in ember & steel dark palette.\n"
+            "Ember & Steel is the built-in artwork-inspired dark palette.\n"
             "Dark is a softer charcoal palette.\n"
             "Dynamic derives the palette from your wallpaper with wallust."
         )
@@ -2340,7 +2344,19 @@ class MainWindow(QMainWindow):
         button.setToolTip(label if collapsed else "")
 
     def _tray_pixmap(self, tokens: dict) -> QPixmap:
-        """Draw the tray mark with Qt so frozen builds need no SVG plugin."""
+        """Load the app icon for the tray, falling back to a Qt-drawn mark.
+
+        The PNG is bundled, so frozen builds do not need Qt's SVG plugin. The
+        drawn fallback keeps the tray usable if the asset is ever missing.
+        """
+        icon_pixmap = QPixmap(str(get_asset_path("system-sl.png")))
+        if not icon_pixmap.isNull():
+            return icon_pixmap.scaled(
+                64,
+                64,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
         pixmap = QPixmap(64, 64)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
@@ -3102,17 +3118,28 @@ class MainWindow(QMainWindow):
 
     def show_about_dialog(self):
         """Show the About dialog with version information."""
-        QMessageBox.about(
-            self,
-            "About THE SYSTEM",
+        box = QMessageBox(self)
+        box.setWindowTitle("About THE SYSTEM")
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(
             f"<b>THE SYSTEM</b><br>"
             f"Version: {__version__}<br>"
             f"<br>"
             f"A Solo Leveling-inspired task management system.<br>"
             f"<br>"
             f"© 2024–2026 sproutcake23<br>"
-            f"Licensed under GPL-3.0",
+            f"Licensed under GPL-3.0"
         )
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        logo_path = get_asset_path("system-sl-logo.png")
+        logo = QPixmap(str(logo_path)) if logo_path.is_file() else QPixmap()
+        if not logo.isNull():
+            box.setIconPixmap(
+                logo.scaledToHeight(160, Qt.TransformationMode.SmoothTransformation)
+            )
+        elif not self.windowIcon().isNull():
+            box.setIconPixmap(self.windowIcon().pixmap(64, 64))
+        box.exec()
 
     def _on_theme_combo_changed(self, index: int) -> None:
         if index < 0:
@@ -3518,6 +3545,8 @@ def _run_gui_check():
         app.processEvents()
         if get_icon("tasks").pixmap(16, 16).isNull():
             problems.append("icons do not render")
+        if window.windowIcon().isNull():
+            problems.append("window icon is missing")
 
         # Fast visual smoke: every primary v1 view must render non-blank pixels.
         for kind in (ACTIVITY, TASKS, INTEL, GOALS):
@@ -3637,6 +3666,9 @@ def main():
         )
 
     app = QApplication(sys.argv)
+    app_icon = get_asset_path("system-sl.png")
+    if app_icon.is_file():
+        app.setWindowIcon(QIcon(str(app_icon)))
     _mark("QApplication")
 
     # Register bundled fonts: Geist and JetBrains Mono

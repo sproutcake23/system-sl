@@ -61,7 +61,7 @@ _MODE_PREVIEWS = {
     "dark": _card_preview(DARK_TOKENS),
 }
 _MODE_SUBTITLES = {
-    "default": "Ember & steel",
+    "default": "Artwork dark",
     "light": "Crisp daylight",
     "dark": "Soft charcoal",
     "dynamic": "Colours from your wallpaper",

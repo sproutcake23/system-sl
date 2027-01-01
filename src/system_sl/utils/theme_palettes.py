@@ -2,8 +2,8 @@
 
 This is the single source of truth for the three static palettes:
 
-* ``DEFAULT_TOKENS`` – "Default", the dark ember/steel palette inspired by the
-  app's Solo Leveling artwork (fixed, does not follow the OS).
+* ``DEFAULT_TOKENS`` – "Ember & Steel", the dark ember/steel palette inspired
+  by the app's Solo Leveling artwork (fixed, does not follow the OS).
 * ``LIGHT_TOKENS``   – "Light", crisp daylight porcelain.
 * ``DARK_TOKENS``    – "Dark", a softened charcoal rather than pure black.
 """

@@ -23,12 +23,15 @@ from system_sl.utils.theme_palettes import (
 
 THEME_MODES = ("default", "light", "dark", "dynamic")
 THEME_MODE_LABELS = {
-    "default": "Default",
+    "default": "Ember & Steel",
     "light": "Light",
     "dark": "Dark",
     "dynamic": "Dynamic",
 }
 DEFAULT_THEME_MODE = "default"
+# Fresh installs open in Light; the Ember & Steel palette stays selectable in
+# Settings and for existing users who already chose it.
+FIRST_RUN_THEME_MODE = "light"
 # Bump when the meaning of a stored mode string changes. Version 1 used
 # "default" for what is now "dark" and "system" for the OS-following palette.
 THEME_MODE_SCHEMA_VERSION = 2
@@ -70,7 +73,7 @@ def _resolve_saved_mode(settings) -> str:
     raw = settings.value("theme_mode", None, type=str)
     if not raw:
         legacy_dynamic = settings.value("dynamic_theming", False, type=bool)
-        return "dynamic" if legacy_dynamic else DEFAULT_THEME_MODE
+        return "dynamic" if legacy_dynamic else FIRST_RUN_THEME_MODE
     if schema < THEME_MODE_SCHEMA_VERSION and raw == "default":
         # Pre-2.0 configs called the dark palette "default".
         return "dark"
@@ -110,7 +113,7 @@ def migrate_saved_theme_mode(settings=None) -> None:
         log.warning("Could not save the migrated theme mode")
 
 
-def get_tokens_for_mode(mode: str = DEFAULT_THEME_MODE) -> dict:
+def get_tokens_for_mode(mode: str = FIRST_RUN_THEME_MODE) -> dict:
     """Return a complete token dict for *mode*."""
     mode = normalize_theme_mode(mode)
     if mode == "light":
@@ -147,7 +150,7 @@ def apply_theme(app, tokens=None):
     from system_sl.frontend.gui.icons import set_icon_theme
 
     if tokens is None:
-        tokens = _default_tokens()
+        tokens = get_tokens_for_mode(FIRST_RUN_THEME_MODE)
     set_active_tokens(tokens)
     # Icons first: restyling repaints every widget, which is what recolours them.
     # Pass derived tokens too so icon roles can use QSS-only accents.

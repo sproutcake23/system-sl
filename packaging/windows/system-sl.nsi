@@ -30,8 +30,8 @@ VIAddVersionKey "FileVersion" "1.2.0"
 ; MUI Settings
 ;--------------------------------
 !define MUI_ABORTWARNING
-!define MUI_ICON "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
-!define MUI_UNICON "${NSISDIR}\Contrib\Graphics\Icons\modern-uninstall.ico"
+!define MUI_ICON "system-sl.ico"
+!define MUI_UNICON "system-sl.ico"
 
 !define MUI_WELCOMEPAGE_TITLE "Welcome to THE SYSTEM Setup"
 !define MUI_WELCOMEPAGE_TEXT "This wizard will install THE SYSTEM - a Solo Leveling-inspired task management system on your computer."

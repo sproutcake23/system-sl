@@ -115,7 +115,8 @@ def create_desktop_shortcut(target_path: Path, install_dir: Path):
     shortcut_dir.mkdir(parents=True, exist_ok=True)
     shortcut_file = shortcut_dir / "system-sl.desktop"
 
-    # Use system-wide icon if available, fallback to generic
+    # Use a system-wide icon if available; otherwise install the bundled one
+    # into the per-user hicolor theme so Icon=system-sl resolves for this user.
     icon_path = "system-sl"
     system_icons = [
         Path("/usr/share/icons/hicolor/scalable/apps/system-sl.svg"),
@@ -125,6 +126,13 @@ def create_desktop_shortcut(target_path: Path, install_dir: Path):
         if icon.exists():
             icon_path = str(icon)
             break
+    else:
+        try:
+            from system_sl.utils.appimage_install import install_icon
+
+            install_icon()
+        except OSError:
+            pass
 
     content = [
         "[Desktop Entry]",

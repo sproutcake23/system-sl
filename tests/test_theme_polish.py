@@ -200,6 +200,13 @@ def test_reading_the_theme_mode_never_writes(tmp_path):
     )
 
     settings = _settings(tmp_path)
+    # A fresh install opens in Light; the choice is persisted on migration.
+    assert get_saved_theme_mode(settings) == "light"
+    assert not settings.value("theme_mode")
+    migrate_saved_theme_mode(settings)
+    assert settings.value("theme_mode") == "light"
+
+    settings.setValue("dynamic_theming", True)
     settings.setValue("dynamic_theming", True)
     settings.setValue("theme_mode", "")
     settings.sync()
@@ -688,7 +695,7 @@ def test_builtin_default_and_dark_character():
     )
 
     assert THEME_MODES == ("default", "light", "dark", "dynamic")
-    assert THEME_MODE_LABELS["default"] == "Default"
+    assert THEME_MODE_LABELS["default"] == "Ember & Steel"
     assert "system" not in THEME_MODE_LABELS
 
     # Dark is readable charcoal instead of pure black.
@@ -734,8 +741,8 @@ def test_appearance_cards_show_full_preview_and_labels():
     app.processEvents()
 
     assert [label.text() for label in cards._cards["default"].findChildren(QLabel)] == [
-        "Default",
-        "Ember & steel",
+        "Ember & Steel",
+        "Artwork dark",
     ]
     for mode, card in cards._cards.items():
         strip = cards._strips[mode]

@@ -16,6 +16,12 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_sub
 ROOT = Path(SPECPATH).parent
 IS_WINDOWS = os.name == "nt"
 
+
+def exe_icon_kwargs():
+    """Embed the Windows application icon when building on Windows."""
+    ico = ROOT / "packaging" / "windows" / "system-sl.ico"
+    return {"icon": str(ico)} if IS_WINDOWS and ico.is_file() else {}
+
 # Parts of Qt the app never uses. Leave Qt6Quick and Qt6Qml in: the app has no
 # QML, but the FFmpeg media plugin links them, and sounds fail without them.
 UNUSED_FILES = re.compile(
@@ -244,6 +250,7 @@ if os.environ.get("SYSTEM_SL_ONEDIR") == "1":
         name="system-sl",
         console=False,
         upx=False,
+        **exe_icon_kwargs(),
     )
     coll = COLLECT(exe, a.binaries, a.datas, name="system-sl", upx=False)
 else:
@@ -255,4 +262,5 @@ else:
         name="system-sl",
         console=False,
         upx=False,
+        **exe_icon_kwargs(),
     )
