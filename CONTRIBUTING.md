@@ -1,4 +1,4 @@
-# 🤝 Contributing to SL — The SYSTEM
+# 🤝 Contributing to Arise
 
 Thank you for your interest in contributing! This document provides an overview of the project structure and development guidelines to help you get started.
 

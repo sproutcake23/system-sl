@@ -1,4 +1,4 @@
-"""Rich + Questionary CLI frontend for System-SL."""
+"""Rich + Questionary CLI frontend for Arise."""
 
 from system_sl.frontend.cli.app import main
 

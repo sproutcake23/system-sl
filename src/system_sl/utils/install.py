@@ -137,7 +137,7 @@ def create_desktop_shortcut(target_path: Path, install_dir: Path):
     content = [
         "[Desktop Entry]",
         "Type=Application",
-        "Name=THE SYSTEM",
+        "Name=Arise",
         f"Exec={desktop_exec_quote(str(target_path))}",
         # Path is a plain string per the Desktop Entry spec; never quote it.
         f"Path={install_dir}",
@@ -155,7 +155,7 @@ def create_desktop_shortcut(target_path: Path, install_dir: Path):
 
 def create_windows_shortcut(target_path: Path, install_dir: Path):
     """Creates a Windows shortcut on the desktop."""
-    shortcut_file = Path(os.environ["USERPROFILE"]) / "Desktop" / "THE SYSTEM.lnk"
+    shortcut_file = Path(os.environ["USERPROFILE"]) / "Desktop" / "Arise.lnk"
     ps_script = f"""
     $WshShell = New-Object -ComObject WScript.Shell
     $Shortcut = $WshShell.CreateShortcut("{shortcut_file}")

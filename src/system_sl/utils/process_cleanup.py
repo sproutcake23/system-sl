@@ -1,4 +1,4 @@
-"""Find and terminate stale copies of THE SYSTEM after an update.
+"""Find and terminate stale copies of Arise after an update.
 
 An updated AppImage or binary replaces the file on disk, but processes that
 were started from the previous version keep running from the old inode (or
@@ -799,7 +799,7 @@ def reap_app_processes(
             killed_roles.add(proc.role)
     if killed_roles:
         log.info(
-            "Stopped stale THE SYSTEM processes: %s",
+            "Stopped stale Arise processes: %s",
             ", ".join(sorted(killed_roles)),
         )
     if restart_background and killed_roles:

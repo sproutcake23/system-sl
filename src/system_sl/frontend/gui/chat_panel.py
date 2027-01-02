@@ -1,4 +1,4 @@
-"""Chat panel widget for System-SL GUI."""
+"""Chat panel widget for Arise GUI."""
 
 import logging
 import re

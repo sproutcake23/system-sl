@@ -1,4 +1,4 @@
-# System-SL Prioritization Logic
+# Arise Prioritization Logic
 
 > Describes the code running today. Earlier versions of this report covered a
 > `core/scoring.py` ranker and a persona-vector/gravity system; both were

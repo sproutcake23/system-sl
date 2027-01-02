@@ -1,4 +1,4 @@
-"""Secure secret storage for System-SL.
+"""Secure secret storage for Arise.
 
 Secrets (LLM API keys, OAuth access and refresh tokens) are stored
 in the operating system's secret service via the :mod:`keyring` library, which

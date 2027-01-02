@@ -494,7 +494,7 @@ def test_history_budget_leaves_room_for_the_answer():
 
 
 # =============================================================================
-# 7. THE SYSTEM PROMPT
+# 7. ARISE PROMPT
 # =============================================================================
 
 def test_system_prompt_has_a_tool_policy():

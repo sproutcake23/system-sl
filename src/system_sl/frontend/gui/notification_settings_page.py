@@ -58,7 +58,7 @@ class NotificationSettingsPage(QWidget):
         reminders_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         reminders_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
 
-        self.enabled_check = QCheckBox(tr("Show task reminder popups while THE SYSTEM is running"))
+        self.enabled_check = QCheckBox(tr("Show task reminder popups while Arise is running"))
         self.enabled_check.setToolTip(
             tr("Turn this off to stop reminders without changing login autostart.")
         )
@@ -128,7 +128,7 @@ class NotificationSettingsPage(QWidget):
         self.autostart_check = QCheckBox(tr("Launch the background notifier at login"))
         self.autostart_check.setToolTip(
             tr("This is separate from the reminder toggle above: it does not turn "
-               "reminders on or off while THE SYSTEM is running.")
+               "reminders on or off while Arise is running.")
         )
         autostart_layout.addRow("", self.autostart_check)
 

@@ -1,6 +1,6 @@
 # Managed ActivityWatch components
 
-THE SYSTEM does not bundle ActivityWatch executables. It downloads the pinned
+Arise does not bundle ActivityWatch executables. It downloads the pinned
 release for the current platform on first use and verifies it against
 `packaging/activitywatch/manifest.json`.
 
@@ -48,4 +48,4 @@ unmodified except for deterministic repackaging (selecting the server and
 watcher runtime folders, fixed archive metadata/timestamps, and stored
 compression).
 
-ActivityWatch is a separate project and is not affiliated with THE SYSTEM.
+ActivityWatch is a separate project and is not affiliated with Arise.

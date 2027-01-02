@@ -1,4 +1,4 @@
-"""Provider-agnostic LLM factory for System-SL chatbot.
+"""Provider-agnostic LLM factory for Arise chatbot.
 
 Supports:
 - Google Gemini (ChatGoogleGenerativeAI)

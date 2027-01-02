@@ -1,4 +1,4 @@
-"""Chat session management for System-SL."""
+"""Chat session management for Arise."""
 
 import logging
 import threading
@@ -317,7 +317,7 @@ class ChatSession:
             clear_turn_context()
             clear_turn_cancellation()
 
-        reply = "[The System failed to reply]"
+        reply = "[Arise failed to reply]"
         if response is not None and "messages" in response:
             last_message = response["messages"][-1]
             reported = usage_from_message(last_message)

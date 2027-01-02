@@ -1,4 +1,4 @@
-"""Document text extraction for System-SL chatbot attachments.
+"""Document text extraction for Arise chatbot attachments.
 
 Supports: PDF (pypdf + optional OCR), DOCX (stdlib zipfile+xml), HTML (stdlib html.parser),
 and plain text formats (txt, md, csv, etc.).

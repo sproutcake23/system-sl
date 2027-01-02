@@ -62,7 +62,7 @@ def speaker_label(speaker: str) -> str:
     """Turn a stored role into the name shown next to a quote."""
     key = (speaker or "").strip().lower()
     if key in ("assistant", "ai", "system", "bot"):
-        return "System"
+        return "Arise"
     if key in ("player", "user", "human"):
         return "Player"
     return (speaker or "Unknown").replace("_", " ").strip().title()

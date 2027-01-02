@@ -458,7 +458,7 @@ def _upstream_running() -> bool:
 
 
 def _live_daemon_port() -> int | None:
-    """Port of THE SYSTEM's tracker when it is already running, else None."""
+    """Port of Arise's tracker when it is already running, else None."""
     from system_sl.services.aw_daemon import activitywatch_status, is_aw_server_alive
 
     try:
@@ -543,7 +543,7 @@ def run_check(duration: float = 10.0) -> dict:
     if environment.get("upstream_activitywatch"):
         warnings.append(
             "Upstream ActivityWatch is also running on port 5600; it records "
-            "separately from THE SYSTEM's tracker."
+            "separately from Arise's tracker."
         )
     if environment.get("autostart") == "manual":
         warnings.append(

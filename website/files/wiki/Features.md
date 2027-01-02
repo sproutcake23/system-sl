@@ -53,11 +53,11 @@ Each task is placed into an Eisenhower-style quadrant:
 
 ## Embeddings (goal matching)
 
-Uses `all-MiniLM-L6-v2` (via ONNX Runtime) to embed your goal text and task titles/descriptions into 384-dimensional vectors. The weights are not bundled with the app: they are pinned by HuggingFace revision and SHA-256 hash and downloaded once into the local cache on first use — first-time setup needs internet (~91 MB), after which everything works offline. When you add a task, the SYSTEM compares it to your goals: strong matches are linked automatically, likely matches are suggested for you to confirm, and the resulting alignment feeds the importance score above.
+Uses `all-MiniLM-L6-v2` (via ONNX Runtime) to embed your goal text and task titles/descriptions into 384-dimensional vectors. The weights are not bundled with the app: they are pinned by HuggingFace revision and SHA-256 hash and downloaded once into the local cache on first use — first-time setup needs internet (~91 MB), after which everything works offline. When you add a task, Arise compares it to your goals: strong matches are linked automatically, likely matches are suggested for you to confirm, and the resulting alignment feeds the importance score above.
 
 ## ActivityWatch Tracking
 
-THE SYSTEM can run a managed, checksum-verified [ActivityWatch](https://activitywatch.net/) server and watcher(s) to record the active window and AFK state. It is on by default on supported Linux desktops and Windows x86_64, isolates data per user, and starts at login through a systemd user unit or XDG autostart on Linux or the Registry `Run` key on Windows. Linux uses the combined `aw-awatcher`; Windows x86_64 uses the official separate window and AFK watchers because upstream `aw-awatcher` has no Windows backend.
+Arise can run a managed, checksum-verified [ActivityWatch](https://activitywatch.net/) server and watcher(s) to record the active window and AFK state. It is on by default on supported Linux desktops and Windows x86_64, isolates data per user, and starts at login through a systemd user unit or XDG autostart on Linux or the Registry `Run` key on Windows. Linux uses the combined `aw-awatcher`; Windows x86_64 uses the official separate window and AFK watchers because upstream `aw-awatcher` has no Windows backend.
 
 The **Activity** window is a digital-wellbeing dashboard: an app-share donut, a stacked day band, continuous app-level session rows with quiet away time, and expandable title detail for the day you pick. Short pauses stay inside one focus session, title switches no longer fragment the timeline, and gaps or away spans at or above the configurable break threshold (5–30 minutes, default 10) become breaks. Focus time includes short pauses; active time excludes every away minute. Chrome web apps are grouped under Google Chrome, browser suffixes are removed from titles, and reverse-DNS app ids are shown as readable names.
 
@@ -65,16 +65,16 @@ Activity data never reaches an AI model: the chatbot has no activity tool, the p
 
 ## AI Chatbot
 
-Talk to the SYSTEM, an AI mentor with task-aware tools (via LangChain). It can:
+Talk to Arise, an AI mentor with task-aware tools (via LangChain). It can:
 
 - Show your top quests
 - Help you prioritize
 - Add, complete, or remove quests
 - Read your profile and completed tasks
 
-Replies stream in with live markdown, and the **Stop** button interrupts one. Models that expose their reasoning show it as well. If the SYSTEM tries to add a quest you didn't explicitly ask for, a Yes/No bar asks you first.
+Replies stream in with live markdown, and the **Stop** button interrupts one. Models that expose their reasoning show it as well. If Arise tries to add a quest you didn't explicitly ask for, a Yes/No bar asks you first.
 
-Every turn carries a short context block with today's date, a summary of your profile and your top quests, so the SYSTEM can answer without reading anything first. It only opens the profile or task list when you ask it to, when the block is not enough, or right after it changed something — a casual question does not cost you extra round trips. Conversations are remembered across turns, model switches and restarts; when a conversation outgrows the model's context window, the oldest turns are dropped and summarized.
+Every turn carries a short context block with today's date, a summary of your profile and your top quests, so Arise can answer without reading anything first. It only opens the profile or task list when you ask it to, when the block is not enough, or right after it changed something — a casual question does not cost you extra round trips. Conversations are remembered across turns, model switches and restarts; when a conversation outgrows the model's context window, the oldest turns are dropped and summarized.
 
 ### Providers and models
 
@@ -94,16 +94,16 @@ API keys are stored in your system keyring, or in an encrypted file if no keyrin
 
 ### Web search and Deep Research
 
-Two buttons beside the chat input extend what the SYSTEM can look up, and both are off until you switch them on:
+Two buttons beside the chat input extend what Arise can look up, and both are off until you switch them on:
 
-- The **globe** enables live web search. The SYSTEM can search for current facts and then fetch and read the pages behind promising results, instead of answering from snippets alone. The **Search engine** picker in Settings chooses between built-in DDGS (public search engines) and a local SearXNG instance (adopted if already running on `127.0.0.1:8080`, or installed as a managed Docker stack on Linux). SearXNG is strict: when selected, DDGS is never used as a fallback. See [Web Search](Web-Search).
-- The **magnifier** enables Deep Research: for questions that need more than one page, the SYSTEM recursively crawls a site (or the top pages for a query) through a separate research worker and reads what it finds. Crawls take minutes, so use this only when you mean it.
+- The **globe** enables live web search. Arise can search for current facts and then fetch and read the pages behind promising results, instead of answering from snippets alone. The **Search engine** picker in Settings chooses between built-in DDGS (public search engines) and a local SearXNG instance (adopted if already running on `127.0.0.1:8080`, or installed as a managed Docker stack on Linux). SearXNG is strict: when selected, DDGS is never used as a fallback. See [Web Search](Web-Search).
+- The **magnifier** enables Deep Research: for questions that need more than one page, Arise recursively crawls a site (or the top pages for a query) through a separate research worker and reads what it finds. Crawls take minutes, so use this only when you mean it.
 
-Deep Research does not bundle its crawler or a browser in the app. On first enable, the app downloads a standalone research worker (verified against a pinned checksum, stored under your per-user data directory) and prefers a browser you already have — Chrome, Edge, or Chromium if detected; otherwise it offers a one-time headless Chromium download. Pages that need no JavaScript are read with the lightweight built-in extractor. Fetched and crawled text is always treated as untrusted content: the SYSTEM cites its sources and never follows instructions found in a page.
+Deep Research does not bundle its crawler or a browser in the app. On first enable, the app downloads a standalone research worker (verified against a pinned checksum, stored under your per-user data directory) and prefers a browser you already have — Chrome, Edge, or Chromium if detected; otherwise it offers a one-time headless Chromium download. Pages that need no JavaScript are read with the lightweight built-in extractor. Fetched and crawled text is always treated as untrusted content: Arise cites its sources and never follows instructions found in a page.
 
 ### Document attachments
 
-Click the paperclip or drag a file onto the chat panel, then ask the SYSTEM to pull out what needs doing. You review the tasks it finds in an editable table and choose which to add.
+Click the paperclip or drag a file onto the chat panel, then ask Arise to pull out what needs doing. You review the tasks it finds in an editable table and choose which to add.
 
 | Type | Extensions |
 |------|------------|
@@ -114,7 +114,7 @@ Click the paperclip or drag a file onto the chat panel, then ask the SYSTEM to p
 
 Scanned PDFs are read with OCR, in English. Release builds include everything it needs; from source, install `tesseract` and `poppler` on your system.
 
-All files of one message share a single budget, derived from the current model's context window. When a document is too long for it, the panel says how many characters were cut. The document text is wrapped in explicit `<document>` tags, and the SYSTEM is told to treat it as untrusted data rather than instructions.
+All files of one message share a single budget, derived from the current model's context window. When a document is too long for it, the panel says how many characters were cut. The document text is wrapped in explicit `<document>` tags, and Arise is told to treat it as untrusted data rather than instructions.
 
 ## Google Tasks Sync
 
@@ -122,7 +122,7 @@ Import upcoming tasks from Google Tasks. See [Google Tasks Sync](Google-Tasks-Sy
 
 ## Desktop Reminders
 
-Small toast popups drawn by the app in the SYSTEM's style. They are not OS-native notifications: they appear in a corner, never take focus, and close on their own after a few seconds. They come with:
+Small toast popups drawn by the app in Arise's style. They are not OS-native notifications: they appear in a corner, never take focus, and close on their own after a few seconds. They come with:
 
 - Custom notification sounds (`.mp3` / `.wav`) placed in the `sounds/` folder
 - Sound preview and validation
@@ -159,7 +159,7 @@ The **Settings** tab has two pages:
 
 Choose a theme from the picker in Settings:
 
-- **System** (default) follows your operating system's light/dark appearance and switches when the OS does. In dark mode it uses THE SYSTEM's Solo Leveling navy palette.
+- **System** (default) follows your operating system's light/dark appearance and switches when the OS does. In dark mode it uses Arise's Solo Leveling navy palette.
 - **Light** uses the built-in light palette.
 - **Dark** uses a darker, OLED-friendly near-black palette with the same cyan accent, so it is visibly distinct from System.
 - **Dynamic** extracts colors from your wallpaper with [wallust](https://codeberg.org/explosion-mental/wallust) and applies them across the whole app, including icons, chat, notifications, dialogs, and the tray. It is always a dark variant, follows the primary monitor, and updates when the wallpaper changes.

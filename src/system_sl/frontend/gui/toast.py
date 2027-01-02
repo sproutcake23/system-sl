@@ -1,4 +1,4 @@
-"""Compact, non-modal corner notifications for THE SYSTEM.
+"""Compact, non-modal corner notifications for Arise.
 
 When the owning window is visible (not hidden to tray or minimized), toasts
 render *inside* that window in a bottom-right overlay stack rather than

@@ -129,7 +129,7 @@ def unit_content(args: list[str] | None = None) -> str:
     exec_start = " ".join(quote_systemd_arg(part) for part in (args or command_args()))
     return (
         "[Unit]\n"
-        "Description=THE SYSTEM ActivityWatch background tracker\n"
+        "Description=Arise ActivityWatch background tracker\n"
         "Documentation=https://github.com/sproutcake23/System-SL\n"
         "StartLimitIntervalSec=120\n"
         "StartLimitBurst=5\n"

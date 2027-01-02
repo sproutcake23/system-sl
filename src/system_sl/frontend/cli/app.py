@@ -1,4 +1,4 @@
-"""Interactive CLI application loop for System-SL."""
+"""Interactive CLI application loop for Arise."""
 
 from __future__ import annotations
 
@@ -450,7 +450,7 @@ class SystemCLI:
             try:
                 outcome = self.run_once()
             except KeyboardInterrupt:
-                self.console.print("\n[dim]Exiting System-SL CLI.[/dim]")
+                self.console.print("\n[dim]Exiting Arise CLI.[/dim]")
                 return 0
             if outcome == "exit":
                 self.console.print("[dim]Session ended.[/dim]")

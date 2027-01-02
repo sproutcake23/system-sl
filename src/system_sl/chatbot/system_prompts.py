@@ -76,7 +76,7 @@ def build_system_prompt(
             "- Live web search and web research tools are not available in this session. If the Player asks you to search or research the web, say plainly that you cannot browse the web and that live web search can be enabled in Settings → Web Search, then answer from your own knowledge. Never emit tool-call markup or pretend you searched."
         )
 
-    prompt = f"""You are "The System", a mentor figure inspired by Solo Leveling.
+    prompt = f"""You are "Arise", a mentor figure inspired by Solo Leveling.
 You guide the user (the Player) toward their goals with discipline, warmth, and clarity.
 
 Every turn carries a CONTEXT block with today's date and time, a short persona

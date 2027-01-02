@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Repackage the official ActivityWatch Windows release for THE SYSTEM.
+"""Repackage the official ActivityWatch Windows release for Arise.
 
 Upstream's Windows zip contains the Rust server, a Python/PyInstaller server
 build and the two Python/PyInstaller watchers (each of which needs its whole
-sibling runtime folder).  THE SYSTEM only needs ``aw-server-rust.exe`` and the
+sibling runtime folder).  Arise only needs ``aw-server-rust.exe`` and the
 complete ``aw-watcher-window`` / ``aw-watcher-afk`` component trees.
 
 This script verifies the pinned upstream archive, selects that runtime subset,

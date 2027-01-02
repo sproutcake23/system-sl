@@ -222,7 +222,7 @@ def test_plain_text_without_quotes_is_left_alone():
 
 
 def test_speaker_labels_are_human_readable():
-    assert speaker_label("assistant") == "System"
+    assert speaker_label("assistant") == "Arise"
     assert speaker_label("player") == "Player"
     assert speaker_label("user") == "Player"
     assert speaker_for_role(ASSISTANT) == "assistant"

@@ -1,4 +1,4 @@
-"""System-SL Chatbot Package.
+"""Arise Chatbot Package.
 
 Names are loaded on first use. Importing this package used to import the
 LangGraph agent, both LangChain provider SDKs, the document extractors and the

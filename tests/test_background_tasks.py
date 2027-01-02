@@ -234,10 +234,10 @@ def test_progress_toast_updates_and_dismisses(qapp):
     host = QWidget()
     host.resize(500, 400)
     host.show()
-    card = show_progress_toast(host, "Updating THE SYSTEM", "Preparing update…")
+    card = show_progress_toast(host, "Updating Arise", "Preparing update…")
     overlay = get_corner_overlay(host)
     assert card in overlay.toasts()
-    assert card.title_label.text() == "Updating THE SYSTEM"
+    assert card.title_label.text() == "Updating Arise"
 
     card.set_bytes(5 * 1024 * 1024, 10 * 1024 * 1024)
     assert card.progress.value() == 50

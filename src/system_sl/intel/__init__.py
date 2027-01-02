@@ -1,4 +1,4 @@
-"""Daily Intel: personalized, explainable news for THE SYSTEM.
+"""Daily Intel: personalized, explainable news for Arise.
 
 The public surface is intentionally small. GUI code imports the service and
 the topic/source catalog; tests inject fakes into :class:`BriefingService`.
