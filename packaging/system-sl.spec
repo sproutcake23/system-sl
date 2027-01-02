@@ -70,6 +70,15 @@ def windows_ocr_files():
 
 
 datas = [(str(ROOT / "src/system_sl/assets"), "assets")]
+# Legal notices get their own directory in the bundle so NOTICE cannot
+# collide with ActivityWatch's NOTICE.md (both are checked in release.yml).
+datas += [
+    (str(ROOT / "LICENSE"), "licenses"),
+    (str(ROOT / "NOTICE"), "licenses"),
+    (str(ROOT / "TRADEMARK.md"), "licenses"),
+    (str(ROOT / "THIRD_PARTY_NOTICES.md"), "licenses"),
+    (str(ROOT / "src/system_sl/assets/sounds/CREDITS.md"), "licenses"),
+]
 # Deep Research (B2): only the worker manifest ships in the app. The
 # worker binary itself is downloaded on first use (see
 # services/research_installer.py), like the ActivityWatch pair.

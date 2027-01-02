@@ -131,4 +131,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-GPL-3.0-or-later — see [LICENSE](LICENSE) for details.
+GPL-3.0-or-later — see [LICENSE](LICENSE) and [NOTICE](NOTICE) for details.
+
+See also [TRADEMARK.md](TRADEMARK.md) for the project's name and branding policy, [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party component licenses, and [sound credits](src/system_sl/assets/sounds/CREDITS.md) for the bundled notification sounds.

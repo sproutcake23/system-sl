@@ -77,6 +77,26 @@ def build_bundle(project_root: Path) -> Path:
     return bundle
 
 
+LEGAL_NOTICES = (
+    "LICENSE",
+    "NOTICE",
+    "TRADEMARK.md",
+    "THIRD_PARTY_NOTICES.md",
+    "src/system_sl/assets/sounds/CREDITS.md",
+)
+
+
+def bundle_legal_notices(project_root: Path, appdir: Path) -> None:
+    """Copy the project's legal notices into the AppDir's licenses directory."""
+    dst = appdir / "usr" / "share" / "licenses" / "system-sl"
+    dst.mkdir(parents=True, exist_ok=True)
+    for relative in LEGAL_NOTICES:
+        source = project_root / relative
+        if not source.is_file():
+            raise SystemExit(f"Missing legal notice: {source}")
+        shutil.copy2(source, dst / source.name)
+
+
 def bundle_activitywatch(project_root: Path, appdir: Path) -> None:
     """Copy the ActivityWatch manifest, licenses and GNOME extension into AppDir.
 
@@ -132,6 +152,7 @@ def main() -> None:
         app_lib_dir.mkdir(parents=True)
 
         shutil.copytree(bundle, app_lib_dir / "system-sl", symlinks=True)
+        bundle_legal_notices(project_root, appdir)
         bundle_activitywatch(project_root, appdir)
         shutil.copy2(desktop, appdir / "system-sl.desktop")
         shutil.copy2(icon, appdir / "system-sl.svg")

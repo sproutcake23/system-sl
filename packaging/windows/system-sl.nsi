@@ -65,6 +65,14 @@ Section "Main Program" SecMain
     File /r "sounds\*.mp3"
     File /r "sounds\*.wav"
 
+    ; Legal notices
+    SetOutPath "$INSTDIR\licenses"
+    File "LICENSE"
+    File "NOTICE"
+    File "TRADEMARK.md"
+    File "THIRD_PARTY_NOTICES.md"
+    File "sounds\CREDITS.md"
+
     ; Create uninstaller
     WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -106,6 +114,14 @@ Section "Uninstall"
 
     ; Remove sounds directory
     RMDir /r "$INSTDIR\sounds"
+
+    ; Remove legal notices
+    Delete "$INSTDIR\licenses\LICENSE"
+    Delete "$INSTDIR\licenses\NOTICE"
+    Delete "$INSTDIR\licenses\TRADEMARK.md"
+    Delete "$INSTDIR\licenses\THIRD_PARTY_NOTICES.md"
+    Delete "$INSTDIR\licenses\CREDITS.md"
+    RMDir "$INSTDIR\licenses"
 
     ; Remove managed ActivityWatch downloads (binaries and local database)
     RMDir /r "$LOCALAPPDATA\system-sl\activitywatch"

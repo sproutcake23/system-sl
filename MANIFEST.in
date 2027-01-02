@@ -1,4 +1,7 @@
 include README.md
 include LICENSE
-recursive-include src/system_sl/assets *.mp3 *.wav *.html *.css *.svg *.png *.gif
+include NOTICE
+include TRADEMARK.md
+include THIRD_PARTY_NOTICES.md
+recursive-include src/system_sl/assets *.md *.mp3 *.wav *.html *.css *.svg *.png *.gif
 recursive-include src/system_sl/spellchecker *
