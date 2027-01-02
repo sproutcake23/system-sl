@@ -1,6 +1,6 @@
 # Daily Intel
 
-Daily Intel is a personalized news briefing built into THE SYSTEM. It collects recent articles from trusted technology, science, security, and industry feeds, scores each one against your active **goals** and **quests**, and organizes the briefing into four semantic blocks:
+Daily Intel is a personalized news briefing built into Arise. It collects recent articles from trusted technology, science, security, and industry feeds, scores each one against your active **goals** and **quests**, and organizes the briefing into four semantic blocks:
 
 | Block | What it means |
 |---|---|
@@ -212,7 +212,7 @@ Daily Intel treats connectivity and model failures as normal states:
 
 ## Data and privacy
 
-Daily Intel stores its data alongside the rest of your SYSTEM data:
+Daily Intel stores its data alongside the rest of your Arise data:
 
 - Linux: `~/.config/system-sl/`
 - Windows: `%APPDATA%\system-sl`

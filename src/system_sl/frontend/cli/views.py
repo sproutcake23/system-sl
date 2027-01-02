@@ -1,4 +1,4 @@
-"""Rich rendering helpers for the System-SL CLI."""
+"""Rich rendering helpers for the Arise CLI."""
 
 from __future__ import annotations
 
@@ -119,7 +119,7 @@ def render_dashboard(
     console.print(
         Panel(
             header,
-            title="[bold cyan]THE SYSTEM · Priority Dashboard[/bold cyan]",
+            title="[bold cyan]Arise · Priority Dashboard[/bold cyan]",
             border_style="cyan",
             padding=(0, 1),
         )

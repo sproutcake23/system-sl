@@ -676,7 +676,7 @@ def get_stylesheet(t=None):
     arrow_down_muted = _chevron_icon_uri(t["sys_color_text_muted"], up=False)
 
     return f"""
-/* === THE SYSTEM theme === */
+/* === Arise theme === */
 
 QWidget {{
     background-color: {t['sys_color_surface']};

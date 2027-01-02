@@ -1,10 +1,10 @@
 # ActivityWatch Tracking
 
-THE SYSTEM can run [ActivityWatch](https://activitywatch.net/) in the background
+Arise can run [ActivityWatch](https://activitywatch.net/) in the background
 and record which window is active and whether you are at the keyboard. The data
 stays on your machine in a SQLite database; nothing is uploaded.
 
-On first run THE SYSTEM checks whether an ActivityWatch server is already
+On first run Arise checks whether an ActivityWatch server is already
 running or installed on this machine. If one is, it uses it in place and
 leaves its setup untouched. If none is found, it offers a one-time download
 of the managed components (see below), using your own server instead, or
@@ -15,7 +15,7 @@ login autostart entry and stops the running tracker. Turning it back on starts
 it immediately and registers it for the next login.
 
 On Linux the managed tracker is `aw-server-rust` plus `aw-awatcher`. On
-Windows x86_64 THE SYSTEM downloads the official ActivityWatch 0.14.6 server
+Windows x86_64 Arise downloads the official ActivityWatch 0.14.6 server
 and its separate window and AFK watchers (`aw-watcher-window.exe` and
 `aw-watcher-afk.exe`), because upstream `aw-awatcher` has no Windows backend.
 Both platforms record the same two buckets and expose the same Activity view.
@@ -91,7 +91,7 @@ how sessions are built, not just how they are drawn: changing it invalidates
 and rebuilds the derived index from the raw events. The raw database is never
 touched. ActivityWatch's watcher classifies a span as away only after its own
 idle timeout (three minutes by default), so the first minutes of a pause are
-still recorded as active. THE SYSTEM does not try to correct that lead; the
+still recorded as active. Arise does not try to correct that lead; the
 break threshold applies to the away spans and event gaps it actually receives.
 
 The index is derived data, not a second source of truth. The raw ActivityWatch
@@ -117,7 +117,7 @@ change that adds an activity tool or copies window titles into a prompt fails
 the test suite.
 
 This is an in-app boundary. Another process running as the same user — for
-example a local model runtime started outside THE SYSTEM — can still read the
+example a local model runtime started outside Arise — can still read the
 SQLite file or query the localhost API. Protecting against that requires OS
 sandboxing (a separate user or service sandbox), not application code. Use
 **Activity → Delete** to remove what has already been recorded.
@@ -231,7 +231,7 @@ cycle; it only needs one window.
 
 ### GNOME Wayland
 
-GNOME does not expose window titles to normal clients. THE SYSTEM installs and
+GNOME does not expose window titles to normal clients. Arise installs and
 enables the bundled `focused-window-dbus@flexagoon.com` extension. GNOME Shell
 loads extension code at login, so the first enable needs one log out and back
 in; the check reports `needs_relogin` until then. If GNOME is newer than the
@@ -250,7 +250,7 @@ Result: PASS
 
 ## Downloaded binaries
 
-The ActivityWatch executables are **not bundled** in THE SYSTEM. The app ships
+The ActivityWatch executables are **not bundled** in Arise. The app ships
 only `packaging/activitywatch/manifest.json` — version pins, per-platform
 download URLs, SHA-256 hashes and Windows runtime file hashes — plus the
 license texts and, on Linux, the small GNOME extension. At runtime the pinned
@@ -343,9 +343,9 @@ and writes a deterministic stored zip with fixed timestamps and metadata. The
   `Code.exe`; unknown executables are shown without the `.exe` suffix.
 - **GNOME window titles are empty.** Log out and back in once after enabling
   the extension, then rerun the check.
-- **Upstream ActivityWatch is also running.** Both write separately; THE
-  SYSTEM uses its own port and database and does not touch the upstream data
-  directory (`~/.local/share/activitywatch` on Linux, ActivityWatch's own
+- **Upstream ActivityWatch is also running.** Both write separately; Arise
+  uses its own port and database and does not touch the upstream data directory
+  (`~/.local/share/activitywatch` on Linux, ActivityWatch's own
   `%LOCALAPPDATA%` folder on Windows).
 - **The unit points at an old AppImage.** On Linux, installing, updating or
   moving the AppImage repairs the unit automatically. To repair it by hand,
@@ -353,7 +353,7 @@ and writes a deterministic stored zip with fixed timestamps and metadata. The
   login value is repaired the same way when the app path changes.
 - **Opening the port shows "ActivityWatch: web UI missing" but the API works.**
   That Linux server binary was built without the bundled `aw-webui`. Update
-  THE SYSTEM; the shipped `aw-server-rust` embeds the UI. The runtime copies the
+  Arise; the shipped `aw-server-rust` embeds the UI. The runtime copies the
   new binary on the next launch and restarts the tracker, so no reinstall or
   re-login is needed. If it persists, the build is missing Node.js and must be
   rebuilt (see Downloaded binaries above).

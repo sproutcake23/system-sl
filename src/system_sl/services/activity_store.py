@@ -139,8 +139,9 @@ _APP_NAMES = {
     "python3": "Python",
     "python": "Python",
     "pythonw": "Python",
-    "system-sl": "THE SYSTEM",
-    "the system": "THE SYSTEM",
+    "system-sl": "Arise",
+    "the system": "Arise",
+    "arise": "Arise",
 }
 
 # Reverse-DNS ids repeat the vendor name and end in a generic word. When no

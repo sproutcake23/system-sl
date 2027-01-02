@@ -104,7 +104,7 @@ def write_desktop_entry(appimage: Path) -> None:
     DESKTOP_FILE.write_text(
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=THE SYSTEM\n"
+        "Name=Arise\n"
         f"Exec={_quote_exec_arg(str(appimage))}\n"
         "Terminal=false\n"
         f"Icon={icon}\n"

@@ -17,6 +17,7 @@ def cleanup_previous_installs() -> None:
         _remove_old_appimages,
         _remove_stranded_update_files,
         _remove_stray_windows_copy,
+        _remove_old_windows_shortcut,
         _repair_autostart,
         _repair_activitywatch_autostart,
     ):
@@ -94,9 +95,19 @@ def _remove_stray_windows_copy() -> None:
     print(f"[cleanup] Removed stray copy {stray}")
 
     from system_sl.utils.auto_updater import write_windows_shortcut
-    shortcut = Path(os.environ["USERPROFILE"]) / "Desktop" / "THE SYSTEM.lnk"
+    shortcut = Path(os.environ["USERPROFILE"]) / "Desktop" / "Arise.lnk"
     if shortcut.is_file():
         write_windows_shortcut(shortcut, running)
+
+
+def _remove_old_windows_shortcut() -> None:
+    """Delete the pre-rebrand desktop shortcut left behind by upgrading users."""
+    if os.name != "nt":
+        return
+    old = Path(os.environ["USERPROFILE"]) / "Desktop" / "THE SYSTEM.lnk"
+    if old.is_file():
+        old.unlink()
+        print(f"[cleanup] Removed old shortcut {old}")
 
 
 def _repair_autostart() -> None:

@@ -9,7 +9,7 @@
 ;--------------------------------
 ; General Settings
 ;--------------------------------
-Name "THE SYSTEM"
+Name "Arise"
 OutFile "system-sl-setup.exe"
 InstallDir "$LOCALAPPDATA\system-sl"
 InstallDirRegKey HKCU "Software\system-sl" ""
@@ -20,7 +20,7 @@ Unicode true
 ; Version
 ;--------------------------------
 VIProductVersion "1.2.0.0"
-VIAddVersionKey "ProductName" "THE SYSTEM"
+VIAddVersionKey "ProductName" "Arise"
 VIAddVersionKey "CompanyName" "sproutcake23"
 VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 VIAddVersionKey "FileDescription" "Solo Leveling-inspired task management system"
@@ -33,10 +33,10 @@ VIAddVersionKey "FileVersion" "1.2.0"
 !define MUI_ICON "system-sl.ico"
 !define MUI_UNICON "system-sl.ico"
 
-!define MUI_WELCOMEPAGE_TITLE "Welcome to THE SYSTEM Setup"
-!define MUI_WELCOMEPAGE_TEXT "This wizard will install THE SYSTEM - a Solo Leveling-inspired task management system on your computer."
+!define MUI_WELCOMEPAGE_TITLE "Welcome to Arise Setup"
+!define MUI_WELCOMEPAGE_TEXT "This wizard will install Arise - a Solo Leveling-inspired task management system on your computer."
 !define MUI_FINISHPAGE_TITLE "Setup Complete"
-!define MUI_FINISHPAGE_TEXT "THE SYSTEM has been installed. Click Finish to launch the application."
+!define MUI_FINISHPAGE_TEXT "Arise has been installed. Click Finish to launch the application."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "LICENSE"
@@ -77,7 +77,7 @@ Section "Main Program" SecMain
 
     ; Registry for uninstaller
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\system-sl" \
-        "DisplayName" "THE SYSTEM"
+        "DisplayName" "Arise"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\system-sl" \
         "UninstallString" "$INSTDIR\uninstall.exe"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\system-sl" \
@@ -92,13 +92,13 @@ Section "Main Program" SecMain
 SectionEnd
 
 Section "Start Menu Shortcuts" SecStartMenu
-    CreateDirectory "$SMPROGRAMS\THE SYSTEM"
-    CreateShortcut "$SMPROGRAMS\THE SYSTEM\THE SYSTEM.lnk" "$INSTDIR\system-sl.exe" "" "$INSTDIR\system-sl.exe" 0
-    CreateShortcut "$SMPROGRAMS\THE SYSTEM\Uninstall.lnk" "$INSTDIR\uninstall.exe"
+    CreateDirectory "$SMPROGRAMS\Arise"
+    CreateShortcut "$SMPROGRAMS\Arise\Arise.lnk" "$INSTDIR\system-sl.exe" "" "$INSTDIR\system-sl.exe" 0
+    CreateShortcut "$SMPROGRAMS\Arise\Uninstall.lnk" "$INSTDIR\uninstall.exe"
 SectionEnd
 
 Section "Desktop Shortcut" SecDesktop
-    CreateShortcut "$DESKTOP\THE SYSTEM.lnk" "$INSTDIR\system-sl.exe" "" "$INSTDIR\system-sl.exe" 0
+    CreateShortcut "$DESKTOP\Arise.lnk" "$INSTDIR\system-sl.exe" "" "$INSTDIR\system-sl.exe" 0
 SectionEnd
 
 ;--------------------------------
@@ -128,7 +128,11 @@ Section "Uninstall"
     ; Remove main directory
     RMDir "$INSTDIR"
 
-    ; Remove shortcuts
+    ; Remove shortcuts, including pre-rebrand shortcuts left by upgrades
+    Delete "$SMPROGRAMS\Arise\Arise.lnk"
+    Delete "$SMPROGRAMS\Arise\Uninstall.lnk"
+    RMDir "$SMPROGRAMS\Arise"
+    Delete "$DESKTOP\Arise.lnk"
     Delete "$SMPROGRAMS\THE SYSTEM\THE SYSTEM.lnk"
     Delete "$SMPROGRAMS\THE SYSTEM\Uninstall.lnk"
     RMDir "$SMPROGRAMS\THE SYSTEM"
@@ -160,7 +164,7 @@ Function .onInit
     ReadRegStr $0 HKCU "Software\system-sl" ""
     ${If} $0 != ""
         MessageBox MB_YESNO|MB_ICONQUESTION \
-            "THE SYSTEM is already installed. Do you want to reinstall?" \
+            "Arise is already installed. Do you want to reinstall?" \
             IDYES +2
         Abort
     ${EndIf}
@@ -168,5 +172,5 @@ FunctionEnd
 
 Function un.onUninstallSuccess
     HideWindow
-    MessageBox MB_OK|MB_ICONINFORMATION "THE SYSTEM has been successfully uninstalled."
+    MessageBox MB_OK|MB_ICONINFORMATION "Arise has been successfully uninstalled."
 FunctionEnd

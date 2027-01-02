@@ -1,8 +1,8 @@
-# SL — The SYSTEM
+# Arise
 
 > _"Arise, Player."_
 
-SL is a personal progression system inspired by Solo Leveling. You define your daily quests, and the SYSTEM keeps you on track from your desktop.
+Arise is a personal progression system inspired by Solo Leveling. You define your daily quests, and Arise keeps you on track from your desktop.
 
 ## Screenshots
 

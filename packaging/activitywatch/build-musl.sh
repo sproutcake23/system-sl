@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the static Linux ActivityWatch binaries THE SYSTEM ships.
+# Build the static Linux ActivityWatch binaries Arise ships.
 #
 # Usage:
 #   packaging/activitywatch/build-musl.sh [x86_64] [aarch64]

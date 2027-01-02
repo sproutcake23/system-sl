@@ -81,9 +81,9 @@
   var email=(form.querySelector('[name="fbEmail"]').value||'').trim();
   var msg=(msgEl.value||'').trim();
   var first=msg.split(/\r?\n/)[0].replace(/\s+/g,' ').slice(0,64);
-  var subject='['+type+'] '+(first||'Feedback for The System');
+  var subject='['+type+'] '+(first||'Feedback for Arise');
   var from=name||email?(name)+(email?(name?' <':'')+email+(name?'>':''):''):'';
-  var body='Type: '+type+'\n'+(from?'From: '+from+'\n':'')+'\n'+msg+'\n\n—\nSent from The System website';
+  var body='Type: '+type+'\n'+(from?'From: '+from+'\n':'')+'\n'+msg+'\n\n—\nSent from Arise website';
   var url='https://mail.google.com/mail/?view=cm&fs=1&to='+encodeURIComponent(EMAIL)+'&su='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body);
   var preview='To: '+EMAIL+'\nSubject: '+subject+'\n\n'+body;
   return {url:url,preview:preview};

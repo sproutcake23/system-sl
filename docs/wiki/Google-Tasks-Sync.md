@@ -1,6 +1,6 @@
 # Google Tasks Sync
 
-The SYSTEM can import your upcoming Google Tasks as quests.
+Arise can import your upcoming Google Tasks as quests.
 
 ## How it works
 
@@ -17,7 +17,7 @@ https://www.googleapis.com/auth/tasks.readonly
 
 ## Which OAuth client is used
 
-An OAuth client identifies the app to Google. The SYSTEM uses the first one
+An OAuth client identifies the app to Google. Arise uses the first one
 it finds:
 
 1. `credentials.json` in the system-sl data directory: your own client
@@ -48,7 +48,7 @@ five minutes, and it overrides the bundled client.
    **Google Tasks API**, and click **Enable**.
 3. **Configure the consent screen.** Go to **Google Auth Platform** (labelled
    **OAuth consent screen** in some consoles) and click **Get started**:
-   - App name: anything, for example `System-SL`
+   - App name: anything, for example `Arise`
    - Audience: **External**
    - Fill in the support and contact email fields with your own address.
 4. **Add yourself as a test user.** Under **Audience → Test users**, add the

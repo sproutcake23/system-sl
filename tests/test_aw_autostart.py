@@ -260,7 +260,7 @@ def windows_registry(tmp_path, monkeypatch):
     fake.DeleteValue = backend.DeleteValue
     monkeypatch.setitem(sys.modules, "winreg", fake)
     monkeypatch.setattr(sys, "platform", "win32")
-    exe = r"C:\Program Files\THE SYSTEM\system-sl.exe"
+    exe = r"C:\Program Files\Arise\system-sl.exe"
     monkeypatch.setattr(aw_autostart, "command_args", lambda: [exe, "--aw-bg"])
     return fake, exe
 
@@ -294,7 +294,7 @@ def test_windows_disable_removes_registry_value(windows_registry):
 def test_windows_repair_paths_updates_moved_executable(windows_registry, monkeypatch):
     fake, _exe = windows_registry
     aw_autostart.sync(True)
-    moved = r"D:\Apps\THE SYSTEM\system-sl.exe"
+    moved = r"D:\Apps\Arise\system-sl.exe"
     monkeypatch.setattr(aw_autostart, "command_args", lambda: [moved, "--aw-bg"])
     assert aw_autostart.repair_paths() is True
     assert moved in fake.backend.values["SL-ActivityWatch"]

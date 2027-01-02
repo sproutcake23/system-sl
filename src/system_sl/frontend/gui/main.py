@@ -721,7 +721,7 @@ class MainWindow(QMainWindow):
 
         return [
             TourStep(
-                "Welcome to THE SYSTEM",
+                "Welcome to Arise",
                 "This is your quest log: tasks ranked by goal impact and "
                 "urgency, atomic goals, and an AI mentor in chat. This tour "
                 "walks you through every button in about a minute — Skip "
@@ -737,10 +737,10 @@ class MainWindow(QMainWindow):
                 _corner_toggle,
             ),
             TourStep(
-                "Chat with the SYSTEM",
+                "Chat with Arise",
                 "Type here and press Enter. The model dropdown switches "
                 "providers/models for this conversation; the paperclip "
-                "attaches a document (PDF, text…) the SYSTEM can pull "
+                "attaches a document (PDF, text…) Arise can pull "
                 "tasks from. It can also add tasks/goals for you — anything "
                 "it proposes waits for your Yes first.",
                 _dock_input,
@@ -1344,7 +1344,7 @@ class MainWindow(QMainWindow):
         self.activitywatch_check.setChecked(get_provider().is_enabled())
         self.activitywatch_check.setToolTip(
             "Track active window and AFK time locally in the background.\n"
-            "Continues running even when THE SYSTEM window is closed, and starts "
+            "Continues running even when Arise window is closed, and starts "
             "at login until you explicitly turn this off."
         )
         self.activitywatch_check.toggled.connect(self._toggle_activitywatch)
@@ -1360,7 +1360,7 @@ class MainWindow(QMainWindow):
         if aw_mode_index >= 0:
             self.aw_mode_combo.setCurrentIndex(aw_mode_index)
         self.aw_mode_combo.setToolTip(
-            "Managed: THE SYSTEM downloads, runs and updates ActivityWatch for you. "
+            "Managed: Arise downloads, runs and updates ActivityWatch for you. "
             "External: talks to an ActivityWatch server you run yourself. "
             "Off: tracking disabled."
         )
@@ -1466,7 +1466,7 @@ class MainWindow(QMainWindow):
         self.web_search_combo.setToolTip(
             "DDGS: built-in metasearch library (no setup, queries go to public search engines).\n"
             "SearXNG: a local instance queried over its JSON API. If one is already "
-            "running it is used; otherwise THE SYSTEM can install and run a managed "
+            "running it is used; otherwise Arise can install and run a managed "
             "Docker stack on Linux. SearXNG is strict: no DDGS fallback when it is down."
         )
         self.web_search_combo.currentIndexChanged.connect(
@@ -1718,7 +1718,7 @@ class MainWindow(QMainWindow):
             return
         tooltip = (
             "Track active window and AFK time locally in the background.\n"
-            "Continues running even when THE SYSTEM window is closed, and starts "
+            "Continues running even when Arise window is closed, and starts "
             "at login until you explicitly turn this off."
         )
         if not support.supported:
@@ -1776,7 +1776,7 @@ class MainWindow(QMainWindow):
             return
         if status.state == "ok":
             if status.managed_installed and status.managed_url == status.url:
-                text = f"SearXNG is running at {status.url} (managed by THE SYSTEM)."
+                text = f"SearXNG is running at {status.url} (managed by Arise)."
             else:
                 text = f"Using existing SearXNG at {status.url}."
         elif status.state == "json_disabled":
@@ -2008,7 +2008,7 @@ class MainWindow(QMainWindow):
             "Install SearXNG?",
             "No SearXNG instance answered at "
             f"{status.url}.\n\n"
-            "THE SYSTEM can install a managed SearXNG Docker stack (~400 MB image "
+            "Arise can install a managed SearXNG Docker stack (~400 MB image "
             "download, stored under your user data directory). It runs in the "
             "background, starts at boot, and becomes the strict search backend "
             "(no DDGS fallback).\n\nInstall it now?",
@@ -2086,7 +2086,7 @@ class MainWindow(QMainWindow):
             self.web_search_combo.setCurrentIndex(index)
         self._searxng_combo_guard = False
         self._set_searxng_status_text(
-            f"SearXNG is running at {url} (managed by THE SYSTEM)."
+            f"SearXNG is running at {url} (managed by Arise)."
         )
         show_toast(
             self,
@@ -2427,9 +2427,9 @@ class MainWindow(QMainWindow):
             return
 
         self.tray_icon = QSystemTrayIcon(self._tray_pixmap(self.theme_manager.tokens), self)
-        self.tray_icon.setToolTip("THE SYSTEM")
+        self.tray_icon.setToolTip("Arise")
         menu = QMenu()
-        show_action = QAction("Open THE SYSTEM", self)
+        show_action = QAction("Open Arise", self)
         show_action.triggered.connect(self._restore_from_tray)
         exit_action = QAction("Exit", self)
         exit_action.triggered.connect(self._exit_from_tray)
@@ -2489,7 +2489,7 @@ class MainWindow(QMainWindow):
         """Show a tray notification when secure-storage fallback is activated."""
         if self.tray_icon is not None:
             self.tray_icon.showMessage(
-                "THE SYSTEM — Security Notice",
+                "Arise — Security Notice",
                 "Secrets stored in fallback encryption (machine-id based). "
                 "Install gnome-keyring/kwallet for real security.",
                 QSystemTrayIcon.MessageIcon.Warning,
@@ -2852,7 +2852,7 @@ class MainWindow(QMainWindow):
         box.setWindowTitle("Install ActivityWatch?")
         box.setIcon(QMessageBox.Question)
         box.setText(
-            "THE SYSTEM can track which apps and windows you use (and when "
+            "Arise can track which apps and windows you use (and when "
             "you are away) entirely on this machine, giving your goals and "
             "briefings real context.\n\n"
             "ActivityWatch is not installed yet. Install the managed copy "
@@ -3120,10 +3120,10 @@ class MainWindow(QMainWindow):
     def show_about_dialog(self):
         """Show the About dialog with version information."""
         box = QMessageBox(self)
-        box.setWindowTitle("About THE SYSTEM")
+        box.setWindowTitle("About Arise")
         box.setTextFormat(Qt.TextFormat.RichText)
         box.setText(
-            f"<b>THE SYSTEM</b><br>"
+            f"<b>Arise</b><br>"
             f"Version: {__version__}<br>"
             f"<br>"
             f"A Solo Leveling-inspired task management system.<br>"
@@ -3302,7 +3302,7 @@ class MainWindow(QMainWindow):
             return
         self._set_update_controls_busy(True, "Updating…")
         self._update_progress_card = show_progress_toast(
-            self, "Updating THE SYSTEM", "Preparing update…"
+            self, "Updating Arise", "Preparing update…"
         )
         thread = UpdateDownloadThread(release, parent=self)
         self._update_download_thread = thread

@@ -1,4 +1,4 @@
-"""System-SL AI Agent (System Persona).
+"""Arise AI Agent (Arise Persona).
 
 Provides a LangGraph agent with tools for task management,
 using a configurable LLM backend (Google Gemini or OpenAI-compatible).
@@ -1177,7 +1177,7 @@ def build_agent_for_model(model_name: str, session_id: str = "", config_override
 
 
 def get_system_agent():
-    """Return the SYSTEM mentor agent for the saved default model.
+    """Return the Arise mentor agent for the saved default model.
 
     Cached per model by ``build_agent_for_model``, which also notices config
     changes made outside the app; ``reset_agent_cache()`` drops it explicitly.

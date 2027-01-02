@@ -1,4 +1,4 @@
-"""Daily Intel window for THE SYSTEM.
+"""Daily Intel window for Arise.
 
 Aether-styled, card-based briefing with sections, feedback controls and an
 embeddable News preferences page. All external article text is rendered as
@@ -518,7 +518,7 @@ class IntelPreferencesPage(QWidget):
         root.setSpacing(10)
 
         intro = _label(
-            "Choose what the SYSTEM should watch. Personalization from your active goals and quests "
+            "Choose what Arise should watch. Personalization from your active goals and quests "
             "is optional; general discovery works on its own.",
             "intelMeta",
         )

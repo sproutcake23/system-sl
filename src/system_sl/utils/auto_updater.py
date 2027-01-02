@@ -580,7 +580,7 @@ def install_update(new_binary: Path) -> None:
         content = [
             "[Desktop Entry]",
             "Type=Application",
-            "Name=THE SYSTEM",
+            "Name=Arise",
             f"Exec={target_path}",
             f"Path={target_path.parent}",
             "Terminal=false",
@@ -599,7 +599,7 @@ def install_update(new_binary: Path) -> None:
             pass
     else:
         desktop = Path(os.environ["USERPROFILE"]) / "Desktop"
-        write_windows_shortcut(desktop / "THE SYSTEM.lnk", target_path)
+        write_windows_shortcut(desktop / "Arise.lnk", target_path)
 
     # Old background helpers keep running from the old inode/renamed .old;
     # stop and restart them on the freshly installed binary.
@@ -844,7 +844,7 @@ class UpdateDownloadThread(QThread):
                 self.update_complete.emit(
                     True,
                     f"Update to {latest_tag} downloaded. It will be applied the "
-                    "next time you launch THE SYSTEM.",
+                    "next time you launch Arise.",
                 )
             else:
                 self.update_complete.emit(

@@ -1,6 +1,6 @@
 # Command-Line Flags
 
-The SYSTEM is a desktop application with no command-line interface of its own. These are the flags you can launch it with.
+Arise is a desktop application with no command-line interface of its own. These are the flags you can launch it with.
 
 ## Launching the desktop app
 

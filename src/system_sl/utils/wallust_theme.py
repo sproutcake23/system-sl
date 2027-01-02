@@ -1,4 +1,4 @@
-"""Generate THE SYSTEM's theme tokens from the wallpaper with wallust.
+"""Generate Arise's theme tokens from the wallpaper with wallust.
 
 wallust is an external MIT-licensed binary. It is bundled with the released
 app, and ``find_wallust()`` also accepts a system installation or an explicit
