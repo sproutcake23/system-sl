@@ -75,7 +75,8 @@ def test_sound_selection_persists_for_both_test_paths(qapp, tmp_path, monkeypatc
     sounds_dir = tmp_path / ".config" / "system-sl" / "sounds"
     sounds_dir.mkdir(parents=True)
     (sounds_dir / "default.mp3").write_bytes(b"default")
-    (sounds_dir / "death.mp3").write_bytes(b"death")
+    user_sound = "dragon-studio-notification-ping-372479.mp3"
+    (sounds_dir / user_sound).write_bytes(b"user sound")
 
     page = NotificationSettingsPage()
     # Bundled sounds stay available alongside user copies, deduplicated by
@@ -86,14 +87,14 @@ def test_sound_selection_persists_for_both_test_paths(qapp, tmp_path, monkeypatc
         for i in range(page.sound_combo.count())
     ]
     assert len(names) == len({name.casefold() for name in names})
-    idx = page.sound_combo.findData(str(sounds_dir / "death.mp3"))
+    idx = page.sound_combo.findData(str(sounds_dir / user_sound))
     assert idx >= 0
 
     # Selecting by index (not currentTextChanged with a bare filename) saves.
     page.sound_combo.setCurrentIndex(idx)
     settings = json.loads((tmp_path / ".config" / "system-sl" / "settings.json").read_text())
-    assert settings["notification_sound"] == "death.mp3"
-    assert get_current_sound() == str(sounds_dir / "death.mp3")
+    assert settings["notification_sound"] == user_sound
+    assert get_current_sound() == str(sounds_dir / user_sound)
     assert page.sound_combo.currentData() == get_current_sound()
     page.deleteLater()
 
@@ -107,7 +108,7 @@ def test_set_sound_setting_does_not_rename_in_place_or_copy_external(
 
     sounds_dir = tmp_path / ".config" / "system-sl" / "sounds"
     sounds_dir.mkdir(parents=True)
-    in_place = sounds_dir / "perilous_attach.mp3"
+    in_place = sounds_dir / "universfield-new-notification-040-493469.mp3"
     in_place.write_bytes(b"in place")
     set_sound_setting(str(in_place))
     assert list(sounds_dir.glob("*.mp3")) == [in_place]
@@ -248,6 +249,25 @@ def test_removed_sounds_are_deleted_and_selection_falls_back(
         ).exists()
     settings = json.loads(settings_file.read_text())
     assert settings["notification_sound"] == "default.mp3"
+
+
+def test_cleanup_deletes_death_mp3_and_resets_notification_sound(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    from system_sl.utils import audio_manager
+
+    sounds_dir = tmp_path / ".config" / "system-sl" / "sounds"
+    sounds_dir.mkdir(parents=True)
+    stale = sounds_dir / "death.mp3"
+    stale.write_bytes(b"obsolete")
+    settings_file = tmp_path / ".config" / "system-sl" / "settings.json"
+    settings_file.write_text(json.dumps({"notification_sound": "death.mp3"}))
+
+    audio_manager._cleanup_removed_sounds()
+
+    assert not stale.exists()
+    assert audio_manager._resolve_sound_path("death.mp3") is None
+    assert json.loads(settings_file.read_text())["notification_sound"] == "default.mp3"
 
 
 def test_play_sound_routes_to_current_default_output(monkeypatch, tmp_path):

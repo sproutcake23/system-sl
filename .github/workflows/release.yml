@@ -122,6 +122,9 @@ jobs:
               "eng.traineddata",
               # Dynamic theming runs this bundled binary.
               "wallust",
+              # Legal notices shipped in the licenses/ directory.
+              "LICENSE", "NOTICE", "TRADEMARK.md",
+              "THIRD_PARTY_NOTICES.md", "CREDITS.md",
           ]
           # OCR binaries
           ocr_required = [
@@ -171,7 +174,11 @@ jobs:
               name.rsplit("/", 1)[-1]
               for name in CArchiveReader("dist/system-sl").toc
           }
-          required = ["manifest.json", "NOTICE.md", "extension.js", "metadata.json"]
+          required = [
+              "manifest.json", "NOTICE.md", "extension.js", "metadata.json",
+              "LICENSE", "NOTICE", "TRADEMARK.md", "THIRD_PARTY_NOTICES.md",
+              "CREDITS.md",
+          ]
           missing = [name for name in required if name not in bundled]
           if missing:
               raise SystemExit(f"Not bundled in the binary: {', '.join(missing)}")
@@ -194,7 +201,10 @@ jobs:
           test ! -e "$root/usr/bin/aw-awatcher"
           test -f "$root/usr/share/system-sl/activitywatch/manifest.json"
           test -f "$root/usr/share/gnome-shell-extensions/focused-window-dbus@flexagoon.com/metadata.json"
-          echo "AppImage contains the ActivityWatch manifest and extension, and no binaries."
+          for notice in LICENSE NOTICE TRADEMARK.md THIRD_PARTY_NOTICES.md CREDITS.md; do
+            test -f "$root/usr/share/licenses/system-sl/$notice"
+          done
+          echo "AppImage contains the ActivityWatch manifest, extension and legal notices, and no binaries."
 
       - name: Smoke-test AppImage launcher
         run: |
@@ -373,7 +383,11 @@ jobs:
 
           names = {name.replace("\\", "/") for name in CArchiveReader("dist/system-sl.exe").toc}
           bundled = {name.rsplit("/", 1)[-1] for name in names}
-          required = ["manifest.json", "NOTICE.md"]
+          required = [
+              "manifest.json", "NOTICE.md",
+              "LICENSE", "NOTICE", "TRADEMARK.md", "THIRD_PARTY_NOTICES.md",
+              "CREDITS.md",
+          ]
           missing = [name for name in required if name not in bundled]
           if missing:
               raise SystemExit(f"Not bundled in the binary: {', '.join(missing)}")
@@ -481,6 +495,7 @@ jobs:
           Copy-Item -Path "dist/system-sl.exe" -Destination "$nsisDir/system-sl.exe" -Force
           Copy-Item -Path "src/system_sl/assets/sounds" -Destination "$nsisDir/sounds" -Recurse -Force
           Copy-Item -Path "LICENSE" -Destination "$nsisDir/LICENSE" -Force
+          Copy-Item -Path "NOTICE", "TRADEMARK.md", "THIRD_PARTY_NOTICES.md" -Destination "$nsisDir" -Force
 
       - name: Build NSIS installer
         shell: pwsh

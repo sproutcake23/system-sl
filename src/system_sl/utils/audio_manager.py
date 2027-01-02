@@ -8,8 +8,18 @@ from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
 from system_sl.utils.json_client import load_data, save_data
 from system_sl.utils.paths import get_system_data_path, get_tasks_file_path, get_sounds_dir
 
-# Sounds shipped by older versions that were intentionally removed.
-REMOVED_SOUNDS = frozenset({"gta_vice_city_police.mp3", "gtasa_notification.mp3"})
+# Sounds shipped by older versions that were intentionally removed (game-derived
+# or unverified audio). Kept as lowercase filenames for casefold comparisons.
+REMOVED_SOUNDS = frozenset({
+    "gta_vice_city_police.mp3",
+    "gtasa_notification.mp3",
+    "death.mp3",
+    "perilous_attach.mp3",
+    "sekiro_kanji.mp3",
+    "gta_san_andreas_menu.mp3",
+    "notificaci_n_vice_city.mp3",
+    "smb_kick.wav",
+})
 SOUND_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac")
 
 def _silent_qt_message_handler(mode, context, message):
