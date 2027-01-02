@@ -63,7 +63,6 @@ Section "Main Program" SecMain
     ; Assets (sounds)
     SetOutPath "$INSTDIR\sounds"
     File /r "sounds\*.mp3"
-    File /r "sounds\*.wav"
 
     ; Legal notices
     SetOutPath "$INSTDIR\licenses"
